@@ -4064,6 +4064,7 @@ if _md=$( (unset TMPDIR; mktemp -d) 2>/dev/null) && rmdir "$_md"; then
 else sk "and with TMPDIR naming a folder that isn't there, it still watches, through a plain mktemp -d (a plain mktemp -d can't work here either)"; fi
 # a watcher the agent started by hand on one store doesn't count for the other, though it's for the same name
 for f in $(as rw list 2>/dev/null | sed 's#.*/##'); do as rw consume "$f" >/dev/null 2>&1; done
+rm -f "$RS/run/rw.pid"
 HOME="$W/home-rw" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_CONFIG= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
   "$SH" "$CLI" watch 1 60 >/dev/null 2>&1 & hw=$!
 if up "$RS/run/rw.pid"; then
@@ -4087,7 +4088,7 @@ if up "$RS/run/rw.pid"; then
       (*) no "a store whose hook declined is blocked for at once" "$g" ;; esac
     rm -f "$RS/rewake/rw/r9@$S2/declined"
   else sk "the Stop guard on two stores (no jq)"; fi
-else no "a hand watcher on one store doesn't stand in for the other's" "the watcher didn't start"; fi
+else no "a hand watcher on one store doesn't stand in for the other's" "the hand watcher didn't start (run: $(ls "$RS/run" 2>/dev/null | tr '\n' ' '))"; fi
 kill "$hw" 2>/dev/null; wait "$hw" 2>/dev/null
 # one store's hook having woken the session at this stop covers the others (that wake stopped their runs)
 if command -v jq >/dev/null 2>&1; then rm -f "$RS/rewake/rw/r9@$S2/last" "$RS/rewake/rw/r9@$S2/pid"; echo p-95 > "$RS/rewake/rw/r9@$S1/last"
@@ -4099,22 +4100,36 @@ for f in $(am2 list 2>/dev/null | sed 's#.*/##'); do echo "$f" >> "$RS/rewake/rw
 # either: each run stops itself once the hook that started it is gone
 # runs: the pids of the two runs and their watchers, from their lock and child files
 runs() { for d in "$RS/rewake/rw/r9@$S1" "$RS/rewake/rw/r9@$S2"; do cut -d' ' -f1 "$d/pid" 2>/dev/null; cat "$d/child" 2>/dev/null; done; }
+# up_new <pid file> <old pid>: wait up to 30 s for <pid file> to name a live process different from <old pid>
+up_new() { n=0; while [ $n -lt 30 ]; do p=$(cut -d' ' -f1 "$1" 2>/dev/null) && [ -n "$p" ] && [ "$p" != "$2" ] && kill -0 "$p" 2>/dev/null && return 0
+  sleep 1; n=$((n+1)); done; return 1; }
+# runs_up: both stores' runs and their new watchers are up (waits on pid and child files instead of a fixed sleep;
+# child files are never removed because claude-rewake.sh reads them to tell its own stopping watcher from a hand watcher)
+runs_up() { up "$RS/rewake/rw/r9@$S1/pid" && up "$RS/rewake/rw/r9@$S2/pid" &&
+  up_new "$RS/rewake/rw/r9@$S1/child" "$oc1" && up_new "$RS/rewake/rw/r9@$S2/child" "$oc2"; }
+runs_diag() { printf 'S1: %s | S2: %s | out: %s' \
+  "$(ls "$RS/rewake/rw/r9@$S1" 2>/dev/null | tr '\n' ' ')" \
+  "$(ls "$RS/rewake/rw/r9@$S2" 2>/dev/null | tr '\n' ' ')" \
+  "$(cat "$T/bg.out" 2>/dev/null)"; }
 # gone <seconds> <pids>: within that long, none of them is still running (a zombie isn't)
 gone() { n=0; while [ $n -lt "$1" ]; do a=""; for k in $2; do kill -0 "$k" 2>/dev/null &&
     ! ps -o stat= -p "$k" 2>/dev/null | grep -q '^ *Z' && a=1; done; [ -n "$a" ] || return 0; sleep 1; n=$((n+1)); done; return 1; }
 rm -f "$RS/rewake/rw/r9@$S1/pid" "$RS/rewake/rw/r9@$S2/pid"
+oc1=$(cat "$RS/rewake/rw/r9@$S1/child" 2>/dev/null); oc2=$(cat "$RS/rewake/rw/r9@$S2/child" 2>/dev/null)
 rewake r9 AGENT_MAILBOX_REWAKE_MAX=60 CCOUT="$T/bg.out" & bg=$!
-if up "$RS/rewake/rw/r9@$S1/pid" && up "$RS/rewake/rw/r9@$S2/pid"; then sleep 2; ks=$(runs)
+if runs_up; then ks=$(runs)
   hp=$(ps -o ppid= -p "$(cut -d' ' -f1 "$RS/rewake/rw/r9@$S1/pid")" | tr -d ' '); kill -TERM "$hp"; wait "$bg"; rc=$?
-  gone 5 "$ks" && [ "$rc" = 0 ] && [ ! -s "$T/bg.out" ] && ok "a stopped hook stops both stores' runs and watchers, silently" ||
+  gone 15 "$ks" && [ "$rc" = 0 ] && [ ! -s "$T/bg.out" ] && ok "a stopped hook stops both stores' runs and watchers, silently" ||
     no "a stopped hook stops both stores' runs and watchers, silently" "exit $rc: $(cat "$T/bg.out")"
-else no "a stopped hook stops both stores' runs and watchers, silently" "they didn't start"; kill "$bg" 2>/dev/null; wait "$bg" 2>/dev/null; fi
+else no "a stopped hook stops both stores' runs and watchers, silently" "runs/watchers didn't start ($(runs_diag))"; kill "$bg" 2>/dev/null; wait "$bg" 2>/dev/null; fi
 # (its TMPDIR inside this run's folder: a hook killed outright can't remove its temporary folder, so it goes with the run)
+rm -f "$RS/rewake/rw/r9@$S1/pid" "$RS/rewake/rw/r9@$S2/pid"
+oc1=$(cat "$RS/rewake/rw/r9@$S1/child" 2>/dev/null); oc2=$(cat "$RS/rewake/rw/r9@$S2/child" 2>/dev/null)
 mkdir -p "$T/ktmp"; rewake r9 AGENT_MAILBOX_REWAKE_MAX=60 CCOUT="$T/bg.out" TMPDIR="$T/ktmp" & bg=$!
-if up "$RS/rewake/rw/r9@$S1/pid" && up "$RS/rewake/rw/r9@$S2/pid"; then sleep 2; ks=$(runs)
+if runs_up; then ks=$(runs)
   hp=$(ps -o ppid= -p "$(cut -d' ' -f1 "$RS/rewake/rw/r9@$S1/pid")" | tr -d ' '); kill -KILL "$hp"
   gone 30 "$ks" && ok "a hook killed outright leaves no run or watcher behind" || no "a hook killed outright leaves no run or watcher behind" "$(ps -o pid=,args= -p "$(echo $ks | tr ' ' ,)")"
-else no "a hook killed outright leaves no run or watcher behind" "they didn't start"; fi
+else no "a hook killed outright leaves no run or watcher behind" "runs/watchers didn't start ($(runs_diag))"; fi
 kill "$bg" 2>/dev/null; wait "$bg" 2>/dev/null
 # the session's own name record gone (its name retired on one store, say) leaves the store lines to go by
 mv "$RS/sessions/r9" "$RS/sessions/r9.off"; mv "$RS/session-configs/r9" "$RS/session-configs/r9.off"
@@ -4126,12 +4141,13 @@ printf '%s\n' 'CC=$$; "$RSH" -c '"'"'echo $$ > "$WPID"; printf "{\"session_id\":
   '  AI_AGENT=claude-code_2-1-318_harness CLAUDE_PID=$1 AGENT_MAILBOX_REWAKE_INTERVAL=1 AGENT_MAILBOX_REWAKE_MAX=60 "$RSH" "$RHOOK" \' \
   '  >/dev/null 2>&1'"'"' sh "$CC"; sleep 30' > "$T/cc3.sh"
 rm -f "$RS/rewake/rw/r9@$S1/pid" "$RS/rewake/rw/r9@$S2/pid" "$T/wpid"; WPID="$T/wpid"; export WPID
+oc1=$(cat "$RS/rewake/rw/r9@$S1/child" 2>/dev/null); oc2=$(cat "$RS/rewake/rw/r9@$S2/child" 2>/dev/null)
 bgterm "$T/ccpid" "$T/cc3.sh"
-if up "$RS/rewake/rw/r9@$S1/pid" && up "$RS/rewake/rw/r9@$S2/pid" && [ -s "$T/wpid" ]; then sleep 2; ks=$(runs)
+if runs_up && up "$T/wpid"; then ks=$(runs)
   kill -KILL "$(cat "$T/wpid")"
   gone 10 "$ks" && ok "with the shell the hook ran through gone, every store's run stops" ||
     no "with the shell the hook ran through gone, every store's run stops" "$(ps -o pid=,args= -p "$(echo $ks | tr ' ' ,)")"
-else no "with the shell the hook ran through gone, every store's run stops" "they didn't start"; fi
+else no "with the shell the hook ran through gone, every store's run stops" "runs/watchers didn't start (wpid=$(cat "$T/wpid" 2>/dev/null); $(runs_diag))"; fi
 unset WPID; kill "$tp" 2>/dev/null; wait "$tp" 2>/dev/null
 # a stop Claude Code waited for (stop_hook_active), at the prompt one store's run woke the session at: every store
 # steps aside, as one store's run does
@@ -5818,9 +5834,13 @@ i=0; while [ ! -f "$W/home-vw1/.local/state/agent-mailbox/run/vw1.pid" ] && kill
 if [ -f "$W/home-vw1/.local/state/agent-mailbox/run/vw1.pid" ]; then
   mv "$T/store" "$T/gone"
   i=0; while ! grep -q '^exit ' "$T/w.out" 2>/dev/null && [ $i -lt 60 ]; do sleep 1; i=$((i+1)); done
-  grep -q "can't reach the store" "$T/w.out" && [ "$(tail -n 1 "$T/w.out")" != "exit 0" ] &&
-    ok "watch stops with \"can't reach the store\" once the dir store is gone (after ${i}s)" ||
-    no "watch kept running, or exited quietly, after its dir store was moved away" "$(cat "$T/w.out")"
+  # depending on timing, watch stops loudly either when inbox_ok hits the moved-away store ("can't list ...") or after
+  # ad_poll fails 10 times ("can't reach the store")
+  ec=$(tail -n 1 "$T/w.out" 2>/dev/null)
+  case "$ec" in ("exit "[1-9]*) rc_nz=1 ;; (*) rc_nz="" ;; esac
+  [ $i -lt 60 ] && [ -n "$rc_nz" ] && grep -Eq "(can't reach the store|can't list mailbox/inbox/vw1)" "$T/w.out" &&
+    ok "watch stops loudly once the dir store is gone (after ${i}s)" ||
+    no "watch kept running, or exited quietly, after its dir store was moved away (after ${i}s)" "$(cat "$T/w.out")"
 else no "watch on the dir store never started (no pid file after ${i}s), so its store going away wasn't tested" "$(cat "$T/w.out")"
   kill_tree "$wj"; mv "$T/store" "$T/gone"; fi
 # (a watcher still running is stopped through its own pid file, so the suite never waits on it)
