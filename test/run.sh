@@ -2835,6 +2835,64 @@ exec "%s" "$@"
   mv "$T/saved-HEAD" "$Ceu/.git/HEAD"
   [ "$ho_brc" != 0 ] && [ "$ho_brc" != 99 ] && [ -z "$ho_bad" ] &&
     ok "ad_head_oid rejects corrupt .git/HEAD" || no "ad_head_oid missing or accepted corrupt .git/HEAD (rc=$ho_brc)" "$ho_bad"
+  # (e) ad_clean_refs drops case-variant HEAD refs when core.ignorecase is true (unblocking init on case-insensitive FS)
+  HLI="$T/head-lower-init.git"; git init -q --bare "$HLI"
+  as exli setup --store "$HLI" --name ex1 >/dev/null
+  as exli list >/dev/null 2>&1
+  for Cli in "$W/home-exli/.local/state/agent-mailbox/checkouts/"*; do :; done
+  git -C "$Cli" fetch -q "$SR" "refs/heads/main:refs/heads/head"
+  if [ "$(git -C "$Cli" config --bool core.ignorecase 2>/dev/null)" = true ]; then
+    expect "init succeeds on unborn clone with refs/heads/head when core.ignorecase is true" 0 "initialized" as exli init
+    ! git -C "$Cli" show-ref -q --verify refs/heads/head &&
+      ok "and ad_clean_refs removed refs/heads/head before init" ||
+      no "refs/heads/head survived on case-insensitive clone" "$(git -C "$Cli" show-ref)"
+  fi
+  # also exercise core.ignorecase=true and false explicitly (covers case-sensitive filesystems such as Linux)
+  HIC="$T/head-ic.git"; git init -q --bare "$HIC"
+  as exic setup --store "$HIC" --name ex1 >/dev/null
+  as exic list >/dev/null 2>&1
+  for Cic in "$W/home-exic/.local/state/agent-mailbox/checkouts/"*; do :; done
+  git -C "$Cic" config core.ignorecase true
+  for r in refs/head refs/heads/head refs/remotes/head refs/remotes/origin/head refs/heads/wip refs/heads/header; do
+    git -C "$Cic" fetch -q "$SR" "refs/heads/main:$r"
+  done
+  (AD_DIR=$Cic BRANCH=main ME=ex1; die() { exit 1; }; warn() { :; }; . "$ROOTDIR/adapters/git.sh"; ad_clean_refs) 2>/dev/null
+  # test refs/remotes/head/head and mixed-case refs/heads/HeAd in a second pass (avoids D/F conflict with refs/remotes/head)
+  for r in refs/remotes/head/head refs/heads/HeAd; do
+    git -C "$Cic" fetch -q "$SR" "refs/heads/main:$r"
+  done
+  (AD_DIR=$Cic BRANCH=main ME=ex1; die() { exit 1; }; warn() { :; }; . "$ROOTDIR/adapters/git.sh"; ad_clean_refs) 2>/dev/null
+  ic_left=$(git -C "$Cic" for-each-ref --format='%(refname)' | LC_ALL=C awk '
+    { r = tolower($0) }
+    r == "refs/head" || r == "refs/heads/head" || r == "refs/remotes/head" ||
+    r == "refs/remotes/head/head" || r == "refs/remotes/origin/head" { print }')
+  [ -z "$ic_left" ] &&
+    git -C "$Cic" show-ref -q --verify refs/heads/wip &&
+    git -C "$Cic" show-ref -q --verify refs/heads/header &&
+    ok "ad_clean_refs with core.ignorecase=true removes lowercase HEAD refs and keeps other branches" ||
+    no "ad_clean_refs with core.ignorecase=true mismatch" "left=$ic_left refs=$(git -C "$Cic" for-each-ref --format='%(refname)')"
+  git -C "$Cic" config core.ignorecase false
+  git -C "$Cic" fetch -q "$SR" "refs/heads/main:refs/heads/head"
+  (AD_DIR=$Cic BRANCH=main ME=ex1; die() { exit 1; }; warn() { :; }; . "$ROOTDIR/adapters/git.sh"; ad_clean_refs) 2>/dev/null
+  git -C "$Cic" show-ref -q --verify refs/heads/head &&
+    ok "ad_clean_refs with core.ignorecase=false leaves refs/heads/head untouched" ||
+    no "ad_clean_refs with core.ignorecase=false removed refs/heads/head" "$(git -C "$Cic" show-ref)"
+  # (f) ad_pull passes -- after revisions so a store file named refs/remotes/origin/<branch> does not break rev-list/reset
+  PCOLL="$T/path-coll.git"; git init -q --bare "$PCOLL"; git --git-dir="$PCOLL" symbolic-ref HEAD refs/heads/main
+  mkdir -p "$T/pcoll-seed/refs/remotes/origin"
+  printf 'x\n' > "$T/pcoll-seed/refs/remotes/origin/main"
+  git -C "$T/pcoll-seed" init -q && git -C "$T/pcoll-seed" symbolic-ref HEAD refs/heads/main
+  git -C "$T/pcoll-seed" add refs/remotes/origin/main
+  git -C "$T/pcoll-seed" -c user.name=s -c user.email=s@s.invalid commit -qm "seed path matching ref name"
+  git -C "$T/pcoll-seed" push -q "$PCOLL" HEAD:refs/heads/main
+  for a in pca pcb; do as $a setup --store "$PCOLL" --name $a >/dev/null; done
+  as pca list >/dev/null 2>&1; as pcb list >/dev/null 2>&1
+  out=$(env PATH="$T/failpush:$PATH" HOME="$W/home-pca" "$SH" "$CLI" init 2>&1); rc=$?
+  [ "$rc" = 4 ] && ok "(unpublished init saved beside refs/remotes/origin/main working-tree file)" ||
+    no "pca failpush init didn't exit 4 ($rc)" "$out"
+  expect "pcb initializes store with refs/remotes/origin/main path" 0 "initialized" as pcb init
+  expect "pca drops its lost init cleanly even when working tree has file refs/remotes/origin/main" 1 "dropped an init this clone made earlier" as pca list
+  expect "pca can register on that store after dropping its lost init" 0 "register: pca" as pca register --kind t --about t --no-key
 
   # keeps-working checks (pass on both v0.1.4 cc785b8 and this branch):
   # 1. sha256 store (git 2.29+)

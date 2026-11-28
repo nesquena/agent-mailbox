@@ -81,19 +81,27 @@ ad_clone() { ( to=$AD_DIR; case $to in (/*) ;; (*) to=$PWD/$to ;; esac
 # ad_list_extra_refs [fresh] / ad_clean_refs [fresh]: keep tag auto-following off and drop refs with --no-deref (one
 # batch, with a per-ref fallback). A new clone (`fresh`, nothing of the user's in it yet) keeps only the mailbox branch,
 # its remote tracking ref, and refs/agent-mailbox/* (peek, history, stuck/*). An existing clone drops only tags, the
-# refs git's rules match for HEAD (refs/HEAD, refs/heads/HEAD, refs/remotes/HEAD, refs/remotes/HEAD/HEAD), and
-# refs/remotes/origin/HEAD, so any other local branch, stash, or tracking ref survives untouched.
+# refs git's rules match for HEAD (refs/HEAD, refs/heads/HEAD, refs/remotes/HEAD, refs/remotes/HEAD/HEAD, and case
+# variants when core.ignorecase is true), and refs/remotes/origin/HEAD, so any other local branch, stash, or tracking
+# ref survives untouched.
 ad_list_extra_refs() {
   if [ "${1:-}" = fresh ]; then
     ad_git for-each-ref --format='%(refname)' | awk -v b="$BRANCH" '
       $0 == "refs/heads/" b || $0 == "refs/remotes/origin/" b || index($0, "refs/agent-mailbox/") == 1 { next }
       { print }'
   else
-    ad_git for-each-ref --format='%(refname)' | awk '
-      index($0, "refs/tags/") == 1 ||
-      $0 == "refs/HEAD" || $0 == "refs/heads/HEAD" ||
-      $0 == "refs/remotes/HEAD" || $0 == "refs/remotes/HEAD/HEAD" ||
-      $0 == "refs/remotes/origin/HEAD" { print }'
+    cr_ic=""
+    [ "$(ad_git config --bool core.ignorecase 2>/dev/null)" = true ] && cr_ic=1
+    ad_git for-each-ref --format='%(refname)' | ( LC_ALL=C && export LC_ALL && awk -v ic="$cr_ic" '
+      {
+        r = ic ? tolower($0) : $0
+        if (index($0, "refs/tags/") == 1 ||
+            r == (ic ? "refs/head" : "refs/HEAD") ||
+            r == (ic ? "refs/heads/head" : "refs/heads/HEAD") ||
+            r == (ic ? "refs/remotes/head" : "refs/remotes/HEAD") ||
+            r == (ic ? "refs/remotes/head/head" : "refs/remotes/HEAD/HEAD") ||
+            r == (ic ? "refs/remotes/origin/head" : "refs/remotes/origin/HEAD")) print
+      }' )
   fi
 }
 ad_clean_refs() {
@@ -106,7 +114,10 @@ ad_clean_refs() {
       done
   fi
   # for-each-ref skips dangling symrefs (such as refs/remotes/origin/HEAD pointing at a removed ref)
-  for cr_s in refs/HEAD refs/heads/HEAD refs/remotes/HEAD refs/remotes/HEAD/HEAD refs/remotes/origin/HEAD; do
+  cr_syms="refs/HEAD refs/heads/HEAD refs/remotes/HEAD refs/remotes/HEAD/HEAD refs/remotes/origin/HEAD"
+  [ "$(ad_git config --bool core.ignorecase 2>/dev/null)" != true ] ||
+    cr_syms="$cr_syms refs/head refs/heads/head refs/remotes/head refs/remotes/head/head refs/remotes/origin/head"
+  for cr_s in $cr_syms; do
     ! ad_git symbolic-ref -q "$cr_s" >/dev/null 2>&1 ||
       ad_git update-ref --no-deref -d "$cr_s" 2>/dev/null || :
   done
@@ -297,39 +308,39 @@ ad_pull() {
   # the mailbox folder as git prints paths, without ./ parts, and whether the store's branch has a mailbox there
   rr=$(printf '%s\n' "$ROOT" | sed -e ':a' -e 's#/\./#/#' -e 'ta' -e ':b' -e 's#^\./##' -e 'tb' -e 's#/\.$##' -e 's#^\.$##')
   taken=""; ! ad_git cat-file -e "refs/remotes/origin/$BRANCH:${rr:+$rr/}store.md" 2>/dev/null || taken=1
-  ap_h=$(ad_head_oid) || ap_h=""
+  pl_h=$(ad_head_oid) || pl_h=""
   # an init an earlier command made but never published (its push failed), when the branch now has a mailbox in its
   # folder: another agent's init won while this one waited. It's dropped, and the clone goes on with that mailbox. Only
   # a lone commit `init` writes (store.md and the two .keep files) that the store never had is dropped; a clone holding
   # anything more, or one whose init the store once had (a mailbox since reset), fails below as before
-  if [ -n "$taken" ] && [ -z "${AD_INIT:-}" ] && [ -n "$ap_h" ] &&
-    [ "$(ad_git rev-list --count "$ap_h" --not "refs/remotes/origin/$BRANCH")" = 1 ] &&
-    [ "$(ad_git log -1 --format=%s "$ap_h")" = "mailbox: init" ] &&
-    { [ -z "$pre" ] || ! ad_git merge-base --is-ancestor "$ap_h" "$pre"; } &&
-    [ -z "$(ad_git diff-tree --no-commit-id --name-only -r --root "$ap_h" |
+  if [ -n "$taken" ] && [ -z "${AD_INIT:-}" ] && [ -n "$pl_h" ] &&
+    [ "$(ad_git rev-list --count "$pl_h" --not "refs/remotes/origin/$BRANCH" --)" = 1 ] &&
+    [ "$(ad_git log -1 --format=%s "$pl_h")" = "mailbox: init" ] &&
+    { [ -z "$pre" ] || ! ad_git merge-base --is-ancestor "$pl_h" "$pre"; } &&
+    [ -z "$(ad_git diff-tree --no-commit-id --name-only -r --root "$pl_h" |
       grep -vxF -e "${rr:+$rr/}store.md" -e "${rr:+$rr/}agents/.keep" -e "${rr:+$rr/}inbox/.keep")" ]; then
     # (git prints a path it can't create as it is, line breaks included, and a store writer chooses paths: its output
     # is returned for the one die line, never passed through)
-    rerr=$(ad_git reset -q --hard "refs/remotes/origin/$BRANCH" 2>&1) || { printf '%s\n' "$rerr"; return 1; }
+    rerr=$(ad_git reset -q --hard "refs/remotes/origin/$BRANCH" -- 2>&1) || { printf '%s\n' "$rerr"; return 1; }
     warn "dropped an init this clone made earlier but never published: another agent has since started the mailbox at '$ROOT/' (require_signatures: $(field require_signatures "$AD_DIR/$ROOT/store.md" | clean "$CAP"); its settings are in $ROOT/store.md)"
     return 0
   fi
   # the commit `init` made in this same command (AD_INIT), when the branch now has a mailbox in its folder, is a race
   # lost just now: init saw no mailbox there, and its own sync published anything left before, so that commit is all
   # this clone holds unpublished. It's dropped, and init reports the winner
-  if [ -n "${AD_INIT:-}" ] && [ -n "$taken" ] && [ -n "$ap_h" ] &&
-    [ "$(ad_git rev-list --count "refs/remotes/origin/$BRANCH..$ap_h")" = 1 ]; then
-    rerr=$(ad_git reset -q --hard "refs/remotes/origin/$BRANCH" 2>&1) || { printf '%s\n' "$rerr"; return 1; }; return 0
+  if [ -n "${AD_INIT:-}" ] && [ -n "$taken" ] && [ -n "$pl_h" ] &&
+    [ "$(ad_git rev-list --count "refs/remotes/origin/$BRANCH..$pl_h" --)" = 1 ]; then
+    rerr=$(ad_git reset -q --hard "refs/remotes/origin/$BRANCH" -- 2>&1) || { printf '%s\n' "$rerr"; return 1; }; return 0
   fi
   # a clone whose history shares nothing with the store's branch fails, saying how to recover, and is never rebased onto
   # it, so nothing it holds is published into that mailbox, when it had seen the store's branch before (one since
   # reset, deleted or re-created) or the branch now has a mailbox in its own folder (another agent's init took it). A
   # clone that never saw the branch, whose mailbox folder the branch doesn't have (a mailbox in another folder of the
   # same branch), is rebased and published as before. It returns 3, so a push retrying doesn't add "don't resend"
-  if [ -n "$ap_h" ] && ! ad_git merge-base "$ap_h" "refs/remotes/origin/$BRANCH" >/dev/null 2>&1; then
+  if [ -n "$pl_h" ] && ! ad_git merge-base "$pl_h" "refs/remotes/origin/$BRANCH" >/dev/null 2>&1; then
     if [ -n "$seen" ] || [ -n "$taken" ]; then
       # (what goes with the clone: its commits the store never had, past where it last saw the store's branch)
-      if [ -n "$pre" ]; then un=$(ad_git rev-list --count "$pre..$ap_h"); else un=$(ad_git rev-list --count "$ap_h"); fi
+      if [ -n "$pre" ]; then un=$(ad_git rev-list --count "$pre..$pl_h" --); else un=$(ad_git rev-list --count "$pl_h" --); fi
       lost=""; [ "${un:-0}" = 0 ] || lost=" (its $un unpublished commit(s) go with it: send again what they held)"
       printf "this clone's history doesn't match the store's (another agent's init took this mailbox's folder, or the mailbox was re-created): remove %s%s and run this again\n" "$AD_DIR" "$lost"
       # (the fetch moved the tracking ref to the store's new tip: it goes back to where it was, so a command run again
@@ -340,12 +351,12 @@ ad_pull() {
       return 3
     fi
   fi
-  if [ -n "$ap_h" ]; then
+  if [ -n "$pl_h" ]; then
     if [ -n "$pre" ] && ! ad_git merge-base --is-ancestor "$pre" "$post"; then
       # the store's branch was rewound: replay only this clone's own unpublished commits (pre..HEAD) onto post,
       # dropping commits the store no longer has rather than republishing them. If the rebase aborts, restore
       # refs/remotes/origin/$BRANCH to pre so the next command still sees the rewind.
-      rw_n=$(ad_git rev-list --count "$post..$pre")
+      rw_n=$(ad_git rev-list --count "$post..$pre" --)
       rb=$(ad_git rebase -q --autostash --onto "refs/remotes/origin/$BRANCH" "$pre" 2>&1 >/dev/null) ||
         { [ -n "${AD_UNSTICK:-}" ] && ad_unstick; } || {
           ad_git rebase --abort >/dev/null 2>&1
@@ -357,7 +368,7 @@ ad_pull() {
         { [ -n "${AD_UNSTICK:-}" ] && ad_unstick; } || { ad_git rebase --abort >/dev/null 2>&1; printf '%s\n' "$rb"; return 1; }
     fi
   else
-    rerr=$(ad_git reset -q --hard "refs/remotes/origin/$BRANCH" 2>&1) || { printf '%s\n' "$rerr"; return 1; }
+    rerr=$(ad_git reset -q --hard "refs/remotes/origin/$BRANCH" -- 2>&1) || { printf '%s\n' "$rerr"; return 1; }
   fi
 }
 
