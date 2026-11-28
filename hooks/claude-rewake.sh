@@ -254,9 +254,12 @@ child="" dog="" held="" ours=""
 # so none outlives the lock
 stop() { for k in $(pgrep -P "$1" 2>/dev/null); do stop "$k"; done; kill "$1" 2>/dev/null; }
 # (the lock goes only under the mutex that guards replacing it, so a hook that has just taken it over keeps it; when
-# the mutex is busy, the lock stays, and reads as stale once this hook is gone)
-cleanup() { [ -z "$child" ] || stop "$child"; [ -z "$dog" ] || stop "$dog"
-  if [ -n "$held" ] || { [ -n "$ours" ] && claim; }; then
+# the mutex is busy, the lock stays, and reads as stale once this hook is gone. Ignore further stop signals once
+# cleanup starts so a second TERM/INT/HUP cannot re-enter cleanup while it holds the mutex or turn an EXIT pass after
+# exit 2 into exit 0)
+cleanup() { trap '' TERM INT HUP
+  [ -z "$child" ] || stop "$child"; [ -z "$dog" ] || stop "$dog"
+  if [ -n "$held" ] || { [ -n "$ours" ] && claim && held=1; }; then
     [ "$(cut -d' ' -f1 "$run/pid" 2>/dev/null)" != $$ ] || rm -f "$run/pid"; held="" ours=""; unclaim
   fi; }
 # (a deadline file of this pid's, an earlier hook's that had it, is cleared before the traps are set, as they read it as
@@ -266,8 +269,9 @@ rm -f "$run/deadline.$$"
 # once it names this hook. A stop at the watchdog's deadline, below, is the day's end, and the session hears so, as at
 # the limit: the watchdog writes deadline.<this hook's pid>, so a deadline file an earlier run's watchdog wrote, even
 # one landing after this run started, is never read as this run's)
-trap 'if [ -f "$run/deadline.$$" ]; then rm -f "$run/deadline.$$"; cleanup; note last
-  printf "%s\\n" "agent-mailbox: the watcher for $name reached its daily limit; it starts again at this turn'"'"'s end." >&2; exit 2; fi
+trap 'trap "" TERM INT HUP
+  if [ -f "$run/deadline.$$" ]; then rm -f "$run/deadline.$$"; cleanup; note last
+    printf "%s\\n" "agent-mailbox: the watcher for $name reached its daily limit; it starts again at this turn'"'"'s end." >&2; exit 2; fi
   cleanup; exit 0' TERM INT HUP
 trap cleanup EXIT
 # (held is set on the claim's own line: dash and bash run the trap for a stop that lands during claim's subshell (about

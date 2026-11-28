@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Claude Code plugin: a second stop signal arriving while the rewake hook is cleaning up no longer leaves its mutex
+  and pid file behind, and a stop signal during its exit cleanup after waking the session (for new mail, an error, or
+  the daily limit) no longer turns exit 2 into exit 0.**
 - **A local ref in the CLI's clone named like `HEAD` or `REBASE_HEAD` (such as `refs/heads/HEAD`, or `refs/heads/head` on
   a case-insensitive filesystem) no longer stands in for the clone's current commit or the commit a stopped rebase was
   replaying.** Recovering from a conflicted rebase now also works on git older than 2.17, and a command whose clone has
