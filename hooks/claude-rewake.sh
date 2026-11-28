@@ -259,7 +259,7 @@ stop() { for k in $(pgrep -P "$1" 2>/dev/null); do stop "$k"; done; kill "$1" 2>
 # exit 2 into exit 0)
 cleanup() { trap '' TERM INT HUP
   [ -z "$child" ] || stop "$child"; [ -z "$dog" ] || stop "$dog"
-  if [ -n "$held" ] || { [ -n "$ours" ] && claim && held=1; }; then
+  if [ -n "$held" ] || { [ -n "$ours" ] && claim; }; then
     [ "$(cut -d' ' -f1 "$run/pid" 2>/dev/null)" != $$ ] || rm -f "$run/pid"; held="" ours=""; unclaim
   fi; }
 # (a deadline file of this pid's, an earlier hook's that had it, is cleared before the traps are set, as they read it as
@@ -344,7 +344,7 @@ done < "$run/woke" > /dev/null
 while :; do
   # what's left of the day's limit
   left=$(( max - ($(date +%s) - start) ))
-  [ "$left" -ge 1 ] || { note last
+  [ "$left" -ge 1 ] || { trap '' TERM INT HUP; note last
     printf '%s\n' "agent-mailbox: the watcher for $name reached its daily limit; it starts again at this turn's end." >&2; exit 2; }
   # the watcher in the background, so a stop (TERM) can end it too
   # shellcheck disable=SC2086
@@ -361,9 +361,11 @@ while :; do
   case $rc in
     0)
       here || exit 0
+      trap '' TERM INT HUP
       note last
       rm -f "$run/error"
-      # (said first, then recorded as woken for: a stop between the two wakes the session for it again, never not at all)
+      # (stop signals are ignored once the wake is committed so a signal after recording woke/pending can't turn exit 2
+      # into exit 0 and drop the wake; a stop before this point still exits 0 with nothing recorded, so the next run wakes)
       # the new files: the lines after watch's "mail for <name>:" (its output also holds any warning it printed first).
       # The store's own text, file names included, never goes into the notice: it's read as mail, by `read`
       new=$(sed -n "/^mail for $name:\$/,\${/^mail for /d;s#.*/##p;}" "$run/out")
@@ -374,6 +376,7 @@ while :; do
       if [ -n "$kid" ]; then printf '%s\n' "$new" > "$run/pending"; else printf '%s\n' "$new" >> "$run/woke"; fi
       exit 2 ;;
     2)
+      trap '' TERM INT HUP
       note last
       rm -f "$run/error"
       printf '%s\n' "agent-mailbox: the watcher for $name reached its daily limit with no new mail; it starts again at this turn's end." >&2
@@ -388,11 +391,12 @@ while :; do
   err="exit $rc: $(tail -n 3 "$run/out" | tr '\n' ' ' | LC_ALL=C tr -c '[:print:]' '?')"
   ek=$(printf '%s' "$err" | sed -E 's/[0-9]+([.:][0-9]+)* ?(tries|try|ms|milliseconds?|seconds?|s|minutes?|m)([^A-Za-z]|$)/N \2\3/g')
   if [ "$rc" -le 128 ] && [ "$ek" != "$(cat "$run/error" 2>/dev/null)" ]; then
+    trap '' TERM INT HUP
     printf '%s' "$ek" > "$run/error"; note last
     printf '%s\n' "agent-mailbox: the watcher for $name can't go on (exit $rc). See why: $(cmd) agents, or the watcher's last output in $(word "$run/out"). It keeps retrying quietly; tell your human." >&2
     exit 2
   fi
-  [ $(( $(date +%s) - start )) -lt "$max" ] || { note last
+  [ $(( $(date +%s) - start )) -lt "$max" ] || { trap '' TERM INT HUP; note last
     printf '%s\n' "agent-mailbox: the watcher for $name reached its daily limit, still failing (exit $rc; see why: $(cmd) agents, or the watcher's last output in $(word "$run/out")); it starts again at this turn's end." >&2
     exit 2; }
   sleep "$iv" & child=$!; wait "$child"; child=""

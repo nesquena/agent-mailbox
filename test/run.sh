@@ -3774,6 +3774,51 @@ if up "$R1/pid"; then
     as rw consume "$(as rw list | grep rw-sig)" >/dev/null 2>&1
     { grep -v rw-sig "$R1/woke" > "$R1/woke.tmp" 2>/dev/null || :; }; mv -f "$R1/woke.tmp" "$R1/woke"
   fi
+  # a TERM landing right after recording woke on the mail-wake branch (before exit 2) still exits 2 with the notice
+  awk '/>> "\$run\/woke"/ { print; print "      kill -TERM $$"; next } { print }' "$P/hooks/claude-rewake.sh" > "$PH"
+  if [ "$(grep -c 'kill -TERM \$\$' "$PH")" != 1 ]; then
+    no "the hook copy for a TERM after recording woke has its stop in place" "$(grep -n 'kill -TERM' "$PH")"
+  else
+    rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid "$R1/pid" "$R1/claiming" "$R1"/deadline*
+    echo hi | as rx send rw rw-sigm - >/dev/null 2>&1
+    out=$(rewake r1 RHOOK="$PH" AGENT_MAILBOX_REWAKE_MAX=60); rc=$?
+    [ "$rc" = 2 ] && printf '%s\n' "$out" | grep -q '^agent-mailbox: new mail for rw ' &&
+      grep -q rw-sigm "$R1/woke" && [ ! -e "$R1/claiming" ] && [ ! -e "$R1/pid" ] &&
+      ok "a TERM after recording woke on the mail branch still exits 2 with the wake notice" ||
+      no "a TERM after recording woke dropped the mail wake (exit $rc)" "$out | $(ls "$R1")"
+    as rw consume "$(as rw list | grep rw-sigm)" >/dev/null 2>&1
+    { grep -v rw-sigm "$R1/woke" > "$R1/woke.tmp" 2>/dev/null || :; }; mv -f "$R1/woke.tmp" "$R1/woke"
+  fi
+  # a TERM landing right after recording the error on the error-wake branch still exits 2 with the notice
+  awk '/printf .%s. "\$ek" > "\$run\/error"/ { print; print "    kill -TERM $$"; next } { print }' "$P/hooks/claude-rewake.sh" > "$PH"
+  if [ "$(grep -c 'kill -TERM \$\$' "$PH")" != 1 ]; then
+    no "the hook copy for a TERM on the error branch has its stop in place" "$(grep -n 'kill -TERM' "$PH")"
+  else
+    rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid "$R1/pid" "$R1/claiming" "$R1/error" "$R1"/deadline*
+    RC_SIG=$(cat "$RS/session-configs/r1"); mv "$RC_SIG" "$RC_SIG.off"
+    out=$(rewake r1 RHOOK="$PH" AGENT_MAILBOX_REWAKE_MAX=60); rc=$?
+    mv "$RC_SIG.off" "$RC_SIG"
+    [ "$rc" = 2 ] && printf '%s\n' "$out" | grep -q "can't go on" &&
+      [ -s "$R1/error" ] && [ ! -e "$R1/claiming" ] && [ ! -e "$R1/pid" ] &&
+      ok "a TERM after recording error on the error branch still exits 2 with the notice" ||
+      no "a TERM after recording error dropped the error wake (exit $rc)" "$out | $(ls "$R1")"
+    rm -f "$R1/error"
+  fi
+  # a second TERM arriving right after rm -f deadline.$$ inside the TERM trap does not re-enter and turn exit 2 into 0
+  awk '{ gsub(/rm -f "\$run\/deadline\.\$\$";/, "rm -f \"$run/deadline.$$\"; kill -TERM $$;"); print }' "$P/hooks/claude-rewake.sh" > "$PH"
+  if [ "$(grep -c 'kill -TERM \$\$' "$PH")" != 1 ]; then
+    no "the hook copy for a second TERM on the deadline trap path has its stop in place" "$(grep -n 'kill -TERM' "$PH")"
+  else
+    rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid "$R1/pid" "$R1/claiming" "$R1"/deadline*; : > "$T/bg7.out"
+    rewake r1 RHOOK="$PH" AGENT_MAILBOX_REWAKE_MAX=60 CCOUT="$T/bg7.out" & bg=$!
+    if up "$R1/pid"; then hp=$(cut -d' ' -f1 "$R1/pid"); : > "$R1/deadline.$hp"; kill -TERM "$hp"; fi
+    i=0; while kill -0 "$bg" 2>/dev/null && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done
+    kill_tree "$bg"; wait "$bg" 2>/dev/null; rc=$?
+    [ "$rc" = 2 ] && grep -q 'reached its daily limit' "$T/bg7.out" && [ ! -e "$R1/claiming" ] && [ ! -e "$R1/pid" ] &&
+      ok "a second TERM after removing deadline.$$ inside the TERM trap still exits 2 with the daily-limit note" ||
+      no "a second TERM on the deadline trap path broke the daily-limit wake (exit $rc)" "$(cat "$T/bg7.out"; ls "$R1")"
+    rm -f "$R1"/deadline*
+  fi
   # a hook that loses the lock to mine() after claiming clears ours before exiting, so EXIT cleanup doesn't claim or
   # unclaim a second time
   awk '{ print } /^unclaim\(\) / {
