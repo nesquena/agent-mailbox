@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **`init` and the first command on a new clone no longer fail with `"cannot lock ref 'HEAD'"` on a case-insensitive
+  filesystem when the clone holds a ref named `refs/heads/head`.**
+- **A store file at a path named like the clone's tracking ref (such as `refs/remotes/origin/main`) or like a history
+  commit (`<commit>:<path>`) no longer makes a sync or `holds` fail as ambiguous.**
 - **Claude Code plugin: a stop signal arriving while the rewake hook wakes the session or cleans up no longer leaves
   the next turn's watcher stepping aside for about a minute, or the session unwoken for the mail, error or daily limit
   it was waking it for.**
@@ -22,7 +26,8 @@
 - **A mailbox clone now uses only the store's exact mailbox branch, so no other ref in the store can stand in for it,
   even before the branch exists.** A new copy keeps only the mailbox branch, its tracking ref, and the CLI's own refs
   (peek, history, and set-aside stuck refs). An existing copy loses only tags and refs named like `HEAD` (including
-  `origin/HEAD`), and keeps any branch of yours. Each update from the store now makes one extra network round trip to
+  `origin/HEAD`, and on a case-insensitive filesystem case variants such as `head` other than the mailbox branch), and
+  keeps any other branch of yours. Each update from the store now makes one extra network round trip to
   check the branch tip before fetching. If a fetch still does not match the store's mailbox branch tip, the command
   stops with `"fetched commit (...) did not match refs/heads/<branch> (...)"` and names any colliding store ref to
   remove; for `holds`, a fetch mismatch stops with `"can't read this store's full, latest history"`, and for `watch`, it
