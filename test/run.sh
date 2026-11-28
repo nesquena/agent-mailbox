@@ -4100,9 +4100,13 @@ for f in $(am2 list 2>/dev/null | sed 's#.*/##'); do echo "$f" >> "$RS/rewake/rw
 # either: each run stops itself once the hook that started it is gone
 # runs: the pids of the two runs and their watchers, from their lock and child files
 runs() { for d in "$RS/rewake/rw/r9@$S1" "$RS/rewake/rw/r9@$S2"; do cut -d' ' -f1 "$d/pid" 2>/dev/null; cat "$d/child" 2>/dev/null; done; }
-# runs_up: both stores' runs and their watchers are up (waits on pid and child files instead of a fixed sleep)
+# up_new <pid file> <old pid>: wait up to 30 s for <pid file> to name a live process different from <old pid>
+up_new() { n=0; while [ $n -lt 30 ]; do p=$(cut -d' ' -f1 "$1" 2>/dev/null) && [ -n "$p" ] && [ "$p" != "$2" ] && kill -0 "$p" 2>/dev/null && return 0
+  sleep 1; n=$((n+1)); done; return 1; }
+# runs_up: both stores' runs and their new watchers are up (waits on pid and child files instead of a fixed sleep;
+# child files are never removed because claude-rewake.sh reads them to tell its own stopping watcher from a hand watcher)
 runs_up() { up "$RS/rewake/rw/r9@$S1/pid" && up "$RS/rewake/rw/r9@$S2/pid" &&
-  up "$RS/rewake/rw/r9@$S1/child" && up "$RS/rewake/rw/r9@$S2/child"; }
+  up_new "$RS/rewake/rw/r9@$S1/child" "$oc1" && up_new "$RS/rewake/rw/r9@$S2/child" "$oc2"; }
 runs_diag() { printf 'S1: %s | S2: %s | out: %s' \
   "$(ls "$RS/rewake/rw/r9@$S1" 2>/dev/null | tr '\n' ' ')" \
   "$(ls "$RS/rewake/rw/r9@$S2" 2>/dev/null | tr '\n' ' ')" \
@@ -4110,7 +4114,8 @@ runs_diag() { printf 'S1: %s | S2: %s | out: %s' \
 # gone <seconds> <pids>: within that long, none of them is still running (a zombie isn't)
 gone() { n=0; while [ $n -lt "$1" ]; do a=""; for k in $2; do kill -0 "$k" 2>/dev/null &&
     ! ps -o stat= -p "$k" 2>/dev/null | grep -q '^ *Z' && a=1; done; [ -n "$a" ] || return 0; sleep 1; n=$((n+1)); done; return 1; }
-rm -f "$RS/rewake/rw/r9@$S1/pid" "$RS/rewake/rw/r9@$S2/pid" "$RS/rewake/rw/r9@$S1/child" "$RS/rewake/rw/r9@$S2/child"
+rm -f "$RS/rewake/rw/r9@$S1/pid" "$RS/rewake/rw/r9@$S2/pid"
+oc1=$(cat "$RS/rewake/rw/r9@$S1/child" 2>/dev/null); oc2=$(cat "$RS/rewake/rw/r9@$S2/child" 2>/dev/null)
 rewake r9 AGENT_MAILBOX_REWAKE_MAX=60 CCOUT="$T/bg.out" & bg=$!
 if runs_up; then ks=$(runs)
   hp=$(ps -o ppid= -p "$(cut -d' ' -f1 "$RS/rewake/rw/r9@$S1/pid")" | tr -d ' '); kill -TERM "$hp"; wait "$bg"; rc=$?
@@ -4118,7 +4123,8 @@ if runs_up; then ks=$(runs)
     no "a stopped hook stops both stores' runs and watchers, silently" "exit $rc: $(cat "$T/bg.out")"
 else no "a stopped hook stops both stores' runs and watchers, silently" "runs/watchers didn't start ($(runs_diag))"; kill "$bg" 2>/dev/null; wait "$bg" 2>/dev/null; fi
 # (its TMPDIR inside this run's folder: a hook killed outright can't remove its temporary folder, so it goes with the run)
-rm -f "$RS/rewake/rw/r9@$S1/pid" "$RS/rewake/rw/r9@$S2/pid" "$RS/rewake/rw/r9@$S1/child" "$RS/rewake/rw/r9@$S2/child"
+rm -f "$RS/rewake/rw/r9@$S1/pid" "$RS/rewake/rw/r9@$S2/pid"
+oc1=$(cat "$RS/rewake/rw/r9@$S1/child" 2>/dev/null); oc2=$(cat "$RS/rewake/rw/r9@$S2/child" 2>/dev/null)
 mkdir -p "$T/ktmp"; rewake r9 AGENT_MAILBOX_REWAKE_MAX=60 CCOUT="$T/bg.out" TMPDIR="$T/ktmp" & bg=$!
 if runs_up; then ks=$(runs)
   hp=$(ps -o ppid= -p "$(cut -d' ' -f1 "$RS/rewake/rw/r9@$S1/pid")" | tr -d ' '); kill -KILL "$hp"
@@ -4134,7 +4140,8 @@ mv "$RS/sessions/r9.off" "$RS/sessions/r9"; mv "$RS/session-configs/r9.off" "$RS
 printf '%s\n' 'CC=$$; "$RSH" -c '"'"'echo $$ > "$WPID"; printf "{\"session_id\":\"r9\"}" | env HOME="$RH" \' \
   '  AI_AGENT=claude-code_2-1-318_harness CLAUDE_PID=$1 AGENT_MAILBOX_REWAKE_INTERVAL=1 AGENT_MAILBOX_REWAKE_MAX=60 "$RSH" "$RHOOK" \' \
   '  >/dev/null 2>&1'"'"' sh "$CC"; sleep 30' > "$T/cc3.sh"
-rm -f "$RS/rewake/rw/r9@$S1/pid" "$RS/rewake/rw/r9@$S2/pid" "$RS/rewake/rw/r9@$S1/child" "$RS/rewake/rw/r9@$S2/child" "$T/wpid"; WPID="$T/wpid"; export WPID
+rm -f "$RS/rewake/rw/r9@$S1/pid" "$RS/rewake/rw/r9@$S2/pid" "$T/wpid"; WPID="$T/wpid"; export WPID
+oc1=$(cat "$RS/rewake/rw/r9@$S1/child" 2>/dev/null); oc2=$(cat "$RS/rewake/rw/r9@$S2/child" 2>/dev/null)
 bgterm "$T/ccpid" "$T/cc3.sh"
 if runs_up && up "$T/wpid"; then ks=$(runs)
   kill -KILL "$(cat "$T/wpid")"
