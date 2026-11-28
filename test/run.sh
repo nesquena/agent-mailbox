@@ -2846,6 +2846,8 @@ exec "%s" "$@"
     ! git -C "$Cli" show-ref -q --verify refs/heads/head &&
       ok "and ad_clean_refs removed refs/heads/head before init" ||
       no "refs/heads/head survived on case-insensitive clone" "$(git -C "$Cli" show-ref)"
+  else
+    sk "init on unborn clone with refs/heads/head (needs a case-insensitive filesystem)"
   fi
   # also exercise core.ignorecase=true and false explicitly (covers case-sensitive filesystems such as Linux)
   HIC="$T/head-ic.git"; git init -q --bare "$HIC"
@@ -2877,6 +2879,30 @@ exec "%s" "$@"
   git -C "$Cic" show-ref -q --verify refs/heads/head &&
     ok "ad_clean_refs with core.ignorecase=false leaves refs/heads/head untouched" ||
     no "ad_clean_refs with core.ignorecase=false removed refs/heads/head" "$(git -C "$Cic" show-ref)"
+  # (e2) configured mailbox branch named head or Head survives ad_clean_refs when core.ignorecase=true and publishes leftovers
+  hbi=0
+  for hb in head Head; do
+    hbi=$((hbi+1))
+    HBR="$T/hb-$hbi.git"; git init -q --bare "$HBR"; git --git-dir="$HBR" symbolic-ref HEAD "refs/heads/$hb"
+    u1="hb1$hbi"; u2="hb2$hbi"
+    as "$u1" setup --store "$HBR" --branch "$hb" --name hb1 >/dev/null
+    as "$u2" setup --store "$HBR" --branch "$hb" --name hb2 >/dev/null
+    expect "init on --branch $hb succeeds" 0 "initialized" as "$u1" init
+    as "$u1" register --kind t --about t --no-key >/dev/null 2>&1
+    as "$u2" register --kind t --about t --no-key >/dev/null 2>&1
+    for Chb1 in "$W/home-$u1/.local/state/agent-mailbox/checkouts/"*; do :; done
+    git -C "$Chb1" config core.ignorecase true
+    out=$(echo hbmsg | env PATH="$T/failpush:$PATH" HOME="$W/home-$u1" "$SH" "$CLI" send hb2 hb-msg - 2>&1); rc=$?
+    [ "$rc" = 4 ] && ok "(unpublished send saved on --branch $hb with core.ignorecase=true)" ||
+      no "hb1 failpush send on --branch $hb didn't exit 4 ($rc)" "$out"
+    (AD_DIR=$Chb1 BRANCH=$hb ME=hb1; die() { exit 1; }; warn() { :; }; . "$ROOTDIR/adapters/git.sh"; ad_clean_refs) 2>/dev/null
+    git -C "$Chb1" show-ref -q --verify "refs/heads/$hb" &&
+      git -C "$Chb1" show-ref -q --verify "refs/remotes/origin/$hb" &&
+      ok "refs/heads/$hb and refs/remotes/origin/$hb survive ad_clean_refs with core.ignorecase=true" ||
+      no "configured branch refs for --branch $hb were removed by ad_clean_refs" "$(git -C "$Chb1" show-ref)"
+    expect "next command on --branch $hb with core.ignorecase=true publishes leftover" 3 "no mail" as "$u1" list
+    expect "hb2 receives leftover mail published from --branch $hb" 0 "hb1-hb-msg\.md" as "$u2" list
+  done
   # (f) ad_pull passes -- after revisions so a store file named refs/remotes/origin/<branch> does not break rev-list/reset
   PCOLL="$T/path-coll.git"; git init -q --bare "$PCOLL"; git --git-dir="$PCOLL" symbolic-ref HEAD refs/heads/main
   mkdir -p "$T/pcoll-seed/refs/remotes/origin"
@@ -2893,6 +2919,30 @@ exec "%s" "$@"
   expect "pcb initializes store with refs/remotes/origin/main path" 0 "initialized" as pcb init
   expect "pca drops its lost init cleanly even when working tree has file refs/remotes/origin/main" 1 "dropped an init this clone made earlier" as pca list
   expect "pca can register on that store after dropping its lost init" 0 "register: pca" as pca register --kind t --about t --no-key
+  # (f2) ad_show passes -- after <commit>:<path> so a working-tree file named <commit>:<path> does not break holds
+  SCOLL="$T/show-coll.git"; git init -q --bare "$SCOLL"; git --git-dir="$SCOLL" symbolic-ref HEAD refs/heads/main
+  for a in sca scb; do as $a setup --store "$SCOLL" --name $a >/dev/null; done
+  as sca init >/dev/null 2>&1
+  for a in sca scb; do as $a register --kind t --about t --no-key >/dev/null 2>&1; done
+  expect "sca sends release for ad_show path check" 0 "^sent mailbox/inbox/scb/" \
+    sh -c 'echo ok | HOME="$1" "$2" "$3" send scb screl - --release "item#sc v1"' _ "$W/home-sca" "$SH" "$CLI"
+  sc_oid=$(git --git-dir="$SCOLL" show-ref --verify -s refs/heads/main)
+  sc_msg=$(as scb list 2>/dev/null | head -n 1)
+  sc_col="${sc_oid}:${sc_msg}"
+  git clone -q "$SCOLL" "$T/scoll-w"
+  if mkdir -p "$T/scoll-w/${sc_col%/*}" 2>/dev/null && printf 'other\n' > "$T/scoll-w/$sc_col" 2>/dev/null; then
+    git -C "$T/scoll-w" add -- "$sc_col"
+    git -C "$T/scoll-w" -c user.name=s -c user.email=s@s.invalid commit -qm "add file matching commit:path"
+    git -C "$T/scoll-w" push -q origin HEAD:refs/heads/main
+    as scb list >/dev/null 2>&1
+    for Cscb in "$W/home-scb/.local/state/agent-mailbox/checkouts/"*; do :; done
+    [ -f "$Cscb/$sc_col" ] && ok "(working tree holds file named <commit>:<path>)" ||
+      no "scb working tree did not check out <commit>:<path>" "$Cscb/$sc_col"
+    expect "holds reads release cleanly when working tree has file named <commit>:<path>" 0 "item#sc released by sca at v1" \
+      as scb holds "item#sc" --version v1
+  else
+    sk "holds with <commit>:<path> file in working tree (filesystem disallows ':' in paths)"
+  fi
 
   # keeps-working checks (pass on both v0.1.4 cc785b8 and this branch):
   # 1. sha256 store (git 2.29+)
@@ -4830,7 +4880,7 @@ expect "or a shallow checkout can't fetch its full history" 1 "can't read this s
 expect "or a walk fails while the signature lookup fails too" 1 "can't read this store's full, latest history" gf '*--reverse* *cat-file*'
 expect "a failed signature lookup still lists every version" 5 "a#1 is held by k2" gf '*cat-file*'
 # (a version history lists that can't be read, the file there, stops holds naming it)
-expect "holds stops when a listed version can't be read" 1 "^agent-mailbox: can't read mailbox/inbox/k1/[^ ]*-k2-ha\.md as of " gf '*show*-k2-ha.md?'
+expect "holds stops when a listed version can't be read" 1 "^agent-mailbox: can't read mailbox/inbox/k1/[^ ]*-k2-ha\.md as of " gf '*show*-k2-ha.md[[:space:]]*'
 # (and so does one whose signature git can't look up: it's never taken for one that isn't there)
 expect "or whose signature can't be looked up" 1 "^agent-mailbox: can't read mailbox/inbox/k1/[^ ]*-k2-ha\.md\.sig as of " gf '*ls-tree*-k2-ha.md.sig*'
 else sk "strict-stores (no ssh-keygen -Y)"; fi

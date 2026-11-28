@@ -82,8 +82,8 @@ ad_clone() { ( to=$AD_DIR; case $to in (/*) ;; (*) to=$PWD/$to ;; esac
 # batch, with a per-ref fallback). A new clone (`fresh`, nothing of the user's in it yet) keeps only the mailbox branch,
 # its remote tracking ref, and refs/agent-mailbox/* (peek, history, stuck/*). An existing clone drops only tags, the
 # refs git's rules match for HEAD (refs/HEAD, refs/heads/HEAD, refs/remotes/HEAD, refs/remotes/HEAD/HEAD, and case
-# variants when core.ignorecase is true), and refs/remotes/origin/HEAD, so any other local branch, stash, or tracking
-# ref survives untouched.
+# variants when core.ignorecase is true, except the configured mailbox branch and its tracking ref), and
+# refs/remotes/origin/HEAD, so any other local branch, stash, or tracking ref survives untouched.
 ad_list_extra_refs() {
   if [ "${1:-}" = fresh ]; then
     ad_git for-each-ref --format='%(refname)' | awk -v b="$BRANCH" '
@@ -92,7 +92,8 @@ ad_list_extra_refs() {
   else
     cr_ic=""
     [ "$(ad_git config --bool core.ignorecase 2>/dev/null)" = true ] && cr_ic=1
-    ad_git for-each-ref --format='%(refname)' | ( LC_ALL=C && export LC_ALL && awk -v ic="$cr_ic" '
+    ad_git for-each-ref --format='%(refname)' | ( LC_ALL=C && export LC_ALL && awk -v ic="$cr_ic" -v b="$BRANCH" '
+      $0 == "refs/heads/" b || $0 == "refs/remotes/origin/" b { next }
       {
         r = ic ? tolower($0) : $0
         if (index($0, "refs/tags/") == 1 ||
@@ -114,10 +115,17 @@ ad_clean_refs() {
       done
   fi
   # for-each-ref skips dangling symrefs (such as refs/remotes/origin/HEAD pointing at a removed ref)
+  cr_ic=""; [ "$(ad_git config --bool core.ignorecase 2>/dev/null)" = true ] && cr_ic=1
   cr_syms="refs/HEAD refs/heads/HEAD refs/remotes/HEAD refs/remotes/HEAD/HEAD refs/remotes/origin/HEAD"
-  [ "$(ad_git config --bool core.ignorecase 2>/dev/null)" != true ] ||
+  [ -z "$cr_ic" ] ||
     cr_syms="$cr_syms refs/head refs/heads/head refs/remotes/head refs/remotes/head/head refs/remotes/origin/head"
+  cr_bl=$(printf '%s\n' "$BRANCH" | LC_ALL=C tr 'A-Z' 'a-z')
   for cr_s in $cr_syms; do
+    [ "$cr_s" != "refs/heads/$BRANCH" ] && [ "$cr_s" != "refs/remotes/origin/$BRANCH" ] || continue
+    if [ -n "$cr_ic" ]; then
+      cr_sl=$(printf '%s\n' "$cr_s" | LC_ALL=C tr 'A-Z' 'a-z')
+      [ "$cr_sl" != "refs/heads/$cr_bl" ] && [ "$cr_sl" != "refs/remotes/origin/$cr_bl" ] || continue
+    fi
     ! ad_git symbolic-ref -q "$cr_s" >/dev/null 2>&1 ||
       ad_git update-ref --no-deref -d "$cr_s" 2>/dev/null || :
   done
@@ -720,4 +728,4 @@ ad_history() {
 # (one entry, exactly: ls-tree of an exact path lists one line or none, so more than one line can't be told, and is 2)
 ad_show() { as_l=$(ad_git --literal-pathspecs ls-tree "$1" -- "$2" 2>/dev/null) || return 2
   case $as_l in (*"$NL"*) return 2 ;; ([0-7]*" blob "*) ;; (*) return 1 ;; esac
-  ad_git show "$1:$2" 2>/dev/null || return 2; }
+  ad_git show "$1:$2" -- 2>/dev/null || return 2; }
