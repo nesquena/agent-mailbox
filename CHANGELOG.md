@@ -6,6 +6,9 @@
   filesystem when the clone holds a ref named `refs/heads/head`.**
 - **A store file at a path named like the clone's tracking ref (such as `refs/remotes/origin/main`) or like a history
   commit (`<commit>:<path>`) no longer makes a sync or `holds` fail as ambiguous.**
+- **Claude Code plugin: a stop signal arriving while the rewake hook wakes the session or cleans up no longer leaves
+  the next turn's watcher stepping aside for about a minute, or the session unwoken for the mail, error or daily limit
+  it was waking it for.**
 - **A local ref in the CLI's clone named like `HEAD` or `REBASE_HEAD` (such as `refs/heads/HEAD`, or `refs/heads/head` on
   a case-insensitive filesystem) no longer stands in for the clone's current commit or the commit a stopped rebase was
   replaying.** Recovering from a conflicted rebase now also works on git older than 2.17, and a command whose clone has

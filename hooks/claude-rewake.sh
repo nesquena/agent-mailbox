@@ -9,7 +9,8 @@
 #   once per distinct error, then keeps retrying quietly, so the session hears once and still wakes when mail comes;
 # - just before the hook's timeout (a day) it exits 2 with a one-line note, so a session that saw no turn all day
 #   is woken once and its turn end starts a new watcher; otherwise the watcher would stop without a word;
-# - stopped (Claude Code ends the session, or the hook is killed): it exits 0, silently.
+# - stopped (Claude Code ends the session, or the hook is killed): it exits 0, silently (once a wake has passed its
+#   commit point, stop signals are ignored so it finishes exiting 2 instead of dropping the wake).
 # It acts only where it can tell that Claude Code (2.1.69 or later) runs it in the background: a session in a terminal,
 # the cloud's launch, or a session the Claude desktop app starts on macOS (see the checks below). Anywhere else it
 # exits 0 at once, and claude-watch-guard.sh asks for a re-arm as before.
@@ -254,8 +255,11 @@ child="" dog="" held="" ours=""
 # so none outlives the lock
 stop() { for k in $(pgrep -P "$1" 2>/dev/null); do stop "$k"; done; kill "$1" 2>/dev/null; }
 # (the lock goes only under the mutex that guards replacing it, so a hook that has just taken it over keeps it; when
-# the mutex is busy, the lock stays, and reads as stale once this hook is gone)
-cleanup() { [ -z "$child" ] || stop "$child"; [ -z "$dog" ] || stop "$dog"
+# the mutex is busy, the lock stays, and reads as stale once this hook is gone. Ignore further stop signals once
+# cleanup starts so a second TERM/INT/HUP cannot re-enter cleanup while it holds the mutex or turn an EXIT pass after
+# exit 2 into exit 0)
+cleanup() { trap '' TERM INT HUP
+  [ -z "$child" ] || stop "$child"; [ -z "$dog" ] || stop "$dog"
   if [ -n "$held" ] || { [ -n "$ours" ] && claim; }; then
     [ "$(cut -d' ' -f1 "$run/pid" 2>/dev/null)" != $$ ] || rm -f "$run/pid"; held="" ours=""; unclaim
   fi; }
@@ -266,8 +270,9 @@ rm -f "$run/deadline.$$"
 # once it names this hook. A stop at the watchdog's deadline, below, is the day's end, and the session hears so, as at
 # the limit: the watchdog writes deadline.<this hook's pid>, so a deadline file an earlier run's watchdog wrote, even
 # one landing after this run started, is never read as this run's)
-trap 'if [ -f "$run/deadline.$$" ]; then rm -f "$run/deadline.$$"; cleanup; note last
-  printf "%s\\n" "agent-mailbox: the watcher for $name reached its daily limit; it starts again at this turn'"'"'s end." >&2; exit 2; fi
+trap 'trap "" TERM INT HUP
+  if [ -f "$run/deadline.$$" ]; then rm -f "$run/deadline.$$"; cleanup; note last
+    printf "%s\\n" "agent-mailbox: the watcher for $name reached its daily limit; it starts again at this turn'"'"'s end." >&2; exit 2; fi
   cleanup; exit 0' TERM INT HUP
 trap cleanup EXIT
 # (held is set on the claim's own line: dash and bash run the trap for a stop that lands during claim's subshell (about
@@ -340,7 +345,7 @@ done < "$run/woke" > /dev/null
 while :; do
   # what's left of the day's limit
   left=$(( max - ($(date +%s) - start) ))
-  [ "$left" -ge 1 ] || { note last
+  [ "$left" -ge 1 ] || { trap '' TERM INT HUP; note last
     printf '%s\n' "agent-mailbox: the watcher for $name reached its daily limit; it starts again at this turn's end." >&2; exit 2; }
   # the watcher in the background, so a stop (TERM) can end it too
   # shellcheck disable=SC2086
@@ -357,19 +362,23 @@ while :; do
   case $rc in
     0)
       here || exit 0
-      note last
-      rm -f "$run/error"
-      # (said first, then recorded as woken for: a stop between the two wakes the session for it again, never not at all)
       # the new files: the lines after watch's "mail for <name>:" (its output also holds any warning it printed first).
       # The store's own text, file names included, never goes into the notice: it's read as mail, by `read`
       new=$(sed -n "/^mail for $name:\$/,\${/^mail for /d;s#.*/##p;}" "$run/out")
       nm=$(printf '%s\n' "$new" | grep -c .); [ "$nm" = 1 ] && m="1 new message" || m="$nm new messages"
+      # (commit point: ignore stop signals once the notice/record begins so a TERM/INT/HUP cannot turn exit 2 into exit 0
+      # and drop the wake; a stop before this point still exits 0 with nothing recorded, so the next run wakes. Said
+      # first, then recorded as woken for: KILL can't be ignored, so recording first would drop mail if killed then)
+      trap '' TERM INT HUP
+      note last
+      rm -f "$run/error"
       printf '%s\n' "agent-mailbox: new mail for $name ($m). Read it: $(cmd) read" >&2
       # (a run for one of several stores leaves it pending, for the hook that started it to add once it has passed the
       # wake on)
       if [ -n "$kid" ]; then printf '%s\n' "$new" > "$run/pending"; else printf '%s\n' "$new" >> "$run/woke"; fi
       exit 2 ;;
     2)
+      trap '' TERM INT HUP
       note last
       rm -f "$run/error"
       printf '%s\n' "agent-mailbox: the watcher for $name reached its daily limit with no new mail; it starts again at this turn's end." >&2
@@ -384,11 +393,12 @@ while :; do
   err="exit $rc: $(tail -n 3 "$run/out" | tr '\n' ' ' | LC_ALL=C tr -c '[:print:]' '?')"
   ek=$(printf '%s' "$err" | sed -E 's/[0-9]+([.:][0-9]+)* ?(tries|try|ms|milliseconds?|seconds?|s|minutes?|m)([^A-Za-z]|$)/N \2\3/g')
   if [ "$rc" -le 128 ] && [ "$ek" != "$(cat "$run/error" 2>/dev/null)" ]; then
+    trap '' TERM INT HUP
     printf '%s' "$ek" > "$run/error"; note last
     printf '%s\n' "agent-mailbox: the watcher for $name can't go on (exit $rc). See why: $(cmd) agents, or the watcher's last output in $(word "$run/out"). It keeps retrying quietly; tell your human." >&2
     exit 2
   fi
-  [ $(( $(date +%s) - start )) -lt "$max" ] || { note last
+  [ $(( $(date +%s) - start )) -lt "$max" ] || { trap '' TERM INT HUP; note last
     printf '%s\n' "agent-mailbox: the watcher for $name reached its daily limit, still failing (exit $rc; see why: $(cmd) agents, or the watcher's last output in $(word "$run/out")); it starts again at this turn's end." >&2
     exit 2; }
   sleep "$iv" & child=$!; wait "$child"; child=""
