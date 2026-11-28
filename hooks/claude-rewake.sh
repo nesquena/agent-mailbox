@@ -9,7 +9,8 @@
 #   once per distinct error, then keeps retrying quietly, so the session hears once and still wakes when mail comes;
 # - just before the hook's timeout (a day) it exits 2 with a one-line note, so a session that saw no turn all day
 #   is woken once and its turn end starts a new watcher; otherwise the watcher would stop without a word;
-# - stopped (Claude Code ends the session, or the hook is killed): it exits 0, silently.
+# - stopped (Claude Code ends the session, or the hook is killed): it exits 0, silently (once a wake has passed its
+#   commit point, stop signals are ignored so it finishes exiting 2 instead of dropping the wake).
 # It acts only where it can tell that Claude Code (2.1.69 or later) runs it in the background: a session in a terminal,
 # the cloud's launch, or a session the Claude desktop app starts on macOS (see the checks below). Anywhere else it
 # exits 0 at once, and claude-watch-guard.sh asks for a re-arm as before.
@@ -361,15 +362,16 @@ while :; do
   case $rc in
     0)
       here || exit 0
-      trap '' TERM INT HUP
-      note last
-      rm -f "$run/error"
-      # (stop signals are ignored once the wake is committed so a signal after recording woke/pending can't turn exit 2
-      # into exit 0 and drop the wake; a stop before this point still exits 0 with nothing recorded, so the next run wakes)
       # the new files: the lines after watch's "mail for <name>:" (its output also holds any warning it printed first).
       # The store's own text, file names included, never goes into the notice: it's read as mail, by `read`
       new=$(sed -n "/^mail for $name:\$/,\${/^mail for /d;s#.*/##p;}" "$run/out")
       nm=$(printf '%s\n' "$new" | grep -c .); [ "$nm" = 1 ] && m="1 new message" || m="$nm new messages"
+      # (commit point: ignore stop signals once the notice/record begins so a TERM/INT/HUP cannot turn exit 2 into exit 0
+      # and drop the wake; a stop before this point still exits 0 with nothing recorded, so the next run wakes. Said
+      # first, then recorded as woken for: KILL can't be ignored, so recording first would drop mail if killed then)
+      trap '' TERM INT HUP
+      note last
+      rm -f "$run/error"
       printf '%s\n' "agent-mailbox: new mail for $name ($m). Read it: $(cmd) read" >&2
       # (a run for one of several stores leaves it pending, for the hook that started it to add once it has passed the
       # wake on)
