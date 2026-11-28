@@ -114,20 +114,17 @@ ad_clean_refs() {
         [ -z "$cr_r" ] || ad_git update-ref --no-deref -d "$cr_r" 2>/dev/null || :
       done
   fi
-  # for-each-ref skips dangling symrefs (such as refs/remotes/origin/HEAD pointing at a removed ref)
+  # for-each-ref skips dangling symrefs (such as refs/remotes/origin/HEAD pointing at a removed ref);
+  # --no-recurse also catches a case-folded self-loop (refs/remotes/origin/HEAD -> refs/remotes/origin/head),
+  # falling back to plain symbolic-ref on older git (exit 129)
   cr_ic=""; [ "$(ad_git config --bool core.ignorecase 2>/dev/null)" = true ] && cr_ic=1
   cr_syms="refs/HEAD refs/heads/HEAD refs/remotes/HEAD refs/remotes/HEAD/HEAD refs/remotes/origin/HEAD"
   [ -z "$cr_ic" ] ||
     cr_syms="$cr_syms refs/head refs/heads/head refs/remotes/head refs/remotes/head/head refs/remotes/origin/head"
-  cr_bl=$(printf '%s\n' "$BRANCH" | LC_ALL=C tr 'A-Z' 'a-z')
   for cr_s in $cr_syms; do
-    [ "$cr_s" != "refs/heads/$BRANCH" ] && [ "$cr_s" != "refs/remotes/origin/$BRANCH" ] || continue
-    if [ -n "$cr_ic" ]; then
-      cr_sl=$(printf '%s\n' "$cr_s" | LC_ALL=C tr 'A-Z' 'a-z')
-      [ "$cr_sl" != "refs/heads/$cr_bl" ] && [ "$cr_sl" != "refs/remotes/origin/$cr_bl" ] || continue
-    fi
-    ! ad_git symbolic-ref -q "$cr_s" >/dev/null 2>&1 ||
-      ad_git update-ref --no-deref -d "$cr_s" 2>/dev/null || :
+    ad_git symbolic-ref --no-recurse -q "$cr_s" >/dev/null 2>&1; cr_rc=$?
+    [ "$cr_rc" = 129 ] && { ad_git symbolic-ref -q "$cr_s" >/dev/null 2>&1; cr_rc=$?; }
+    [ "$cr_rc" != 0 ] || ad_git update-ref --no-deref -d "$cr_s" 2>/dev/null || :
   done
 }
 

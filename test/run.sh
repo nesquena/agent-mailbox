@@ -2879,6 +2879,25 @@ exec "%s" "$@"
   git -C "$Cic" show-ref -q --verify refs/heads/head &&
     ok "ad_clean_refs with core.ignorecase=false leaves refs/heads/head untouched" ||
     no "ad_clean_refs with core.ignorecase=false removed refs/heads/head" "$(git -C "$Cic" show-ref)"
+  # dangling lowercase symref under core.ignorecase=true is removed (both files and reftable backends)
+  git -C "$Cic" config core.ignorecase true
+  git -C "$Cic" symbolic-ref refs/remotes/origin/head refs/remotes/origin/no-such
+  (AD_DIR=$Cic BRANCH=main ME=ex1; die() { exit 1; }; warn() { :; }; . "$ROOTDIR/adapters/git.sh"; ad_clean_refs) 2>/dev/null
+  ! git -C "$Cic" symbolic-ref --no-recurse -q refs/remotes/origin/head >/dev/null 2>&1 &&
+    ! git -C "$Cic" symbolic-ref -q refs/remotes/origin/head >/dev/null 2>&1 &&
+    ok "ad_clean_refs with core.ignorecase=true removes dangling refs/remotes/origin/head symref" ||
+    no "dangling refs/remotes/origin/head symref survived ad_clean_refs" "$(git -C "$Cic" symbolic-ref --no-recurse -q refs/remotes/origin/head 2>&1)"
+  if git_ge 2 45 && GIT_DEFAULT_REF_FORMAT=reftable git init -q "$T/head-ic-rt" 2>/dev/null; then
+    git -C "$T/head-ic-rt" config core.ignorecase true
+    git -C "$T/head-ic-rt" symbolic-ref refs/remotes/origin/head refs/remotes/origin/no-such
+    (AD_DIR=$T/head-ic-rt BRANCH=main ME=ex1; die() { exit 1; }; warn() { :; }; . "$ROOTDIR/adapters/git.sh"; ad_clean_refs) 2>/dev/null
+    ! git -C "$T/head-ic-rt" symbolic-ref --no-recurse -q refs/remotes/origin/head >/dev/null 2>&1 &&
+      ! git -C "$T/head-ic-rt" symbolic-ref -q refs/remotes/origin/head >/dev/null 2>&1 &&
+      ok "ad_clean_refs with core.ignorecase=true removes dangling refs/remotes/origin/head symref (reftable)" ||
+      no "dangling refs/remotes/origin/head symref survived ad_clean_refs (reftable)" "$(git -C "$T/head-ic-rt" symbolic-ref --no-recurse -q refs/remotes/origin/head 2>&1)"
+  else
+    sk "dangling refs/remotes/origin/head symref on reftable (requires git 2.45+)"
+  fi
   # (e2) configured mailbox branch named head or Head survives ad_clean_refs when core.ignorecase=true and publishes leftovers
   hbi=0
   for hb in head Head; do
@@ -2903,6 +2922,36 @@ exec "%s" "$@"
     expect "next command on --branch $hb with core.ignorecase=true publishes leftover" 3 "no mail" as "$u1" list
     expect "hb2 receives leftover mail published from --branch $hb" 0 "hb1-hb-msg\.md" as "$u2" list
   done
+  # BRANCH=head with dangling refs/remotes/origin/HEAD -> refs/remotes/origin/head: symref goes; real tracking ref survives
+  HBD="$T/hb-dangling"; git init -q "$HBD"
+  git -C "$HBD" config core.ignorecase true
+  git -C "$HBD" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/head
+  (AD_DIR=$HBD BRANCH=head ME=hb1; die() { exit 1; }; warn() { :; }; . "$ROOTDIR/adapters/git.sh"; ad_clean_refs) 2>/dev/null
+  if ! git -C "$HBD" symbolic-ref --no-recurse -q refs/remotes/origin/HEAD >/dev/null 2>&1 &&
+     ! git -C "$HBD" symbolic-ref -q refs/remotes/origin/HEAD >/dev/null 2>&1 &&
+     [ ! -e "$HBD/.git/refs/remotes/origin/HEAD" ]; then
+    ok "BRANCH=head removes dangling refs/remotes/origin/HEAD -> refs/remotes/origin/head symref"
+  else
+    no "dangling refs/remotes/origin/HEAD -> refs/remotes/origin/head survived for BRANCH=head" "$(ls -la "$HBD/.git/refs/remotes/origin" 2>&1)"
+  fi
+  git -C "$HBD" fetch -q "$SR" "refs/heads/main:refs/remotes/origin/head"
+  hbd_oid=$(git -C "$HBD" show-ref --verify -s refs/remotes/origin/head 2>/dev/null)
+  (AD_DIR=$HBD BRANCH=head ME=hb1; die() { exit 1; }; warn() { :; }; . "$ROOTDIR/adapters/git.sh"; ad_clean_refs) 2>/dev/null
+  [ -n "$hbd_oid" ] && [ "$(git -C "$HBD" show-ref --verify -s refs/remotes/origin/head 2>/dev/null)" = "$hbd_oid" ] &&
+    ok "BRANCH=head keeps real refs/remotes/origin/head tracking ref across ad_clean_refs" ||
+    no "BRANCH=head lost real refs/remotes/origin/head tracking ref" "oid=$hbd_oid refs=$(git -C "$HBD" show-ref)"
+  git -C "$HBD" pack-refs --all
+  git -C "$HBD" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/head
+  (AD_DIR=$HBD BRANCH=head ME=hb1; die() { exit 1; }; warn() { :; }; . "$ROOTDIR/adapters/git.sh"; ad_clean_refs) 2>/dev/null
+  if ! git -C "$HBD" symbolic-ref --no-recurse -q refs/remotes/origin/HEAD >/dev/null 2>&1 &&
+     ! git -C "$HBD" symbolic-ref -q refs/remotes/origin/HEAD >/dev/null 2>&1 &&
+     [ ! -e "$HBD/.git/refs/remotes/origin/HEAD" ] &&
+     [ -n "$hbd_oid" ] &&
+     [ "$(git -C "$HBD" show-ref --verify -s refs/remotes/origin/head 2>/dev/null)" = "$hbd_oid" ]; then
+    ok "BRANCH=head removes loose refs/remotes/origin/HEAD symref while keeping packed refs/remotes/origin/head"
+  else
+    no "BRANCH=head packed tracking ref + loose HEAD symref mismatch" "refs=$(git -C "$HBD" show-ref) dir=$(ls -la "$HBD/.git/refs/remotes/origin" 2>&1)"
+  fi
   # (f) ad_pull passes -- after revisions so a store file named refs/remotes/origin/<branch> does not break rev-list/reset
   PCOLL="$T/path-coll.git"; git init -q --bare "$PCOLL"; git --git-dir="$PCOLL" symbolic-ref HEAD refs/heads/main
   mkdir -p "$T/pcoll-seed/refs/remotes/origin"
