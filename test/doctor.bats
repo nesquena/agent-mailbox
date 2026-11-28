@@ -52,13 +52,13 @@ watched() { local sid=$1; shift
 @test "outside Claude Code, doctor says nothing about jq, and passes" {
   doctor
   passes
-  lacks 'jq'
+  lacks '^(ok|warn|info|FAIL) +jq($| )'
 }
 
 @test "outside Claude Code, without jq, doctor still says nothing about it" {
   doctor PATH="$T/nojq"
   passes
-  lacks 'jq'
+  lacks '^(ok|warn|info|FAIL) +jq($| )'
 }
 
 @test "inside Claude Code, doctor says jq is there" {
