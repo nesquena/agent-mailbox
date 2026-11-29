@@ -1,18 +1,24 @@
 # Changelog
 
-## Unreleased
+## 0.1.5 (2026-11-29)
 
-- **`init` and the first command on a new clone no longer fail with `"cannot lock ref 'HEAD'"` on a case-insensitive
-  filesystem when the clone holds a ref named `refs/heads/head`.**
+The git adapter reads its clone's current commit by id, uses only the store's exact mailbox branch, and no longer
+pushes back commits a rewound store branch dropped; the Claude Code plugin's rewake hook no longer loses a wake or
+leaves its lock behind when it's stopped mid-wake.
+
+- **`init` and the first command on a new clone no longer fail with `"cannot lock ref 'HEAD'"` when the clone holds a
+  ref named `refs/heads/head` and `core.ignorecase` is true (git's default on case-insensitive filesystems, such as
+  macOS's and Windows').**
 - **A store file at a path named like the clone's tracking ref (such as `refs/remotes/origin/main`) or like a history
-  commit (`<commit>:<path>`) no longer makes a sync or `holds` fail as ambiguous.**
+  commit (`<commit>:<path>`) is no longer read by git as an ambiguous argument.** Before, a sync then set aside an
+  unpublished `init` under `refs/agent-mailbox/stuck/` instead of dropping it, and `holds` stopped.
 - **Claude Code plugin: a stop signal arriving while the rewake hook wakes the session or cleans up no longer leaves
   the next turn's watcher stepping aside for about a minute, or the session unwoken for the mail, error or daily limit
   it was waking it for.**
-- **A local ref in the CLI's clone named like `HEAD` or `REBASE_HEAD` (such as `refs/heads/HEAD`, or `refs/heads/head` on
-  a case-insensitive filesystem) no longer stands in for the clone's current commit or the commit a stopped rebase was
-  replaying.** Recovering from a conflicted rebase now also works on git older than 2.17, and a command whose clone has
-  no readable current commit stops with exit 4 instead of retrying its push.
+- **A local ref in the CLI's clone named like `HEAD` or `REBASE_HEAD` (such as `refs/heads/HEAD`, or `refs/heads/head`
+  on a case-insensitive filesystem) no longer stands in for the clone's current commit or the commit a stopped rebase
+  was replaying.** Recovering from a conflicted rebase now also works on git older than 2.17, and a command whose clone
+  has no readable current commit stops with exit 4 instead of retrying its push.
 - **When a store's mailbox branch is rewound (force-pushed), an existing clone drops the commits the store's branch no
   longer has instead of pushing them back, including when the rewind lands between a command's sync and its push (but
   not when a command is killed while it syncs).** Unpublished commits the clone made on top are still rebased onto the
@@ -26,15 +32,17 @@
 - **A mailbox clone now uses only the store's exact mailbox branch, so no other ref in the store can stand in for it,
   even before the branch exists.** A new copy keeps only the mailbox branch, its tracking ref, and the CLI's own refs
   (peek, history, and set-aside stuck refs). An existing copy loses only tags and refs named like `HEAD` (including
-  `origin/HEAD`, and on a case-insensitive filesystem case variants such as `head` other than the mailbox branch), and
-  keeps any other branch of yours. Each update from the store now makes one extra network round trip to
-  check the branch tip before fetching. If a fetch still does not match the store's mailbox branch tip, the command
-  stops with `"fetched commit (...) did not match refs/heads/<branch> (...)"` and names any colliding store ref to
-  remove; for `holds`, a fetch mismatch stops with `"can't read this store's full, latest history"`, and for `watch`, it
-  counts as a failed read. Before the mailbox branch first exists, if a store ref collides with `refs/heads/<branch>`,
-  the command stops at once with exit 4 and names the colliding ref(s) to remove from the store (a branch deleted
-  mid-command isn't covered by that pre-check). When git reports `"matches more than one"` on push, the command likewise
-  stops at once with exit 4 and names any colliding ref(s) to remove, or shows git's message if no collider is found.
+  `origin/HEAD`, and, when `core.ignorecase` is true, case variants such as `head` other than the mailbox branch), and
+  keeps any other branch of yours. Each update from the store now makes one extra network round trip to check the branch
+  tip before fetching (and more when a fetch doesn't match, to check again and name any colliding ref). If a fetch still
+  does not match the store's mailbox branch tip, the command stops with
+  `"fetched commit (...) did not match refs/heads/<branch> (...)"` and names any colliding store ref to remove; for
+  `holds`, a fetch mismatch stops with `"can't read this store's full, latest history"`, and for `watch`, it counts as
+  a failed read. Before the mailbox
+  branch first exists, if a store ref collides with `refs/heads/<branch>`, a command that publishes stops at once with
+  exit 4 and names the colliding ref(s) to remove from the store (a branch deleted mid-command isn't covered by that
+  pre-check). When git reports `"matches more than one"` on push, the command likewise stops at once with exit 4 and
+  names any colliding ref(s) to remove, or shows git's message if no collider is found.
 
 ## 0.1.4 (2026-11-27)
 
