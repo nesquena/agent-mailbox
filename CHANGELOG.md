@@ -10,8 +10,8 @@ leaves its lock behind when it's stopped while waking the session or cleaning up
   `core.ignorecase` is true (git's default on case-insensitive filesystems, such as macOS's and Windows').**
 - **A store file at a path named like the clone's tracking ref (such as `refs/remotes/origin/main`) or like a history
   commit (`<commit>:<path>`) is no longer read by git as an ambiguous argument.** Before, an `init` that lost a race
-  to another agent's stopped with exit 4 instead of naming the winner, a sync then set aside that unpublished `init`
-  under `refs/agent-mailbox/stuck/` instead of dropping it, and `holds` stopped.
+  to another agent's `init` stopped with exit 4, a sync then set aside that unpublished `init` under
+  `refs/agent-mailbox/stuck/` instead of dropping it, and `holds` stopped.
 - **Claude Code plugin: a stop signal arriving while the rewake hook wakes the session or cleans up no longer leaves
   the next turn's watcher stepping aside for about a minute, or the session unwoken for the mail, error or daily limit
   it was waking it for.**
@@ -22,32 +22,32 @@ leaves its lock behind when it's stopped while waking the session or cleaning up
 - **When a store's mailbox branch is rewound (force-pushed), an existing clone drops the commits the store's branch no
   longer has instead of pushing them back, including when the rewind lands between a command's sync and its push (but
   not when a command is killed while it syncs).** Unpublished commits the clone made on top are still rebased onto the
-  store's new tip and published (or set aside under `refs/agent-mailbox/stuck/` if they conflict; a command's own
-  commit that conflicts with a rewind landing after its sync stops it with exit 4, and the next command sets it aside),
-  and the command prints `"the store's branch was rewound; <N> commit(s) the store's branch no longer has were dropped
-  from this copy, not republished"`. A command that publishes (`send`, `consume`, `register`, `update`, or a sync
-  publishing an earlier command's commits) now stops with exit 4 instead of re-creating the store's branch when the
-  branch is deleted between its sync and its push. For admins: once every agent runs 0.1.5, force-pushing the branch,
-  or restoring the store from an older backup, undoes every change made after the point you restore to: mail sent,
-  messages consumed (they reappear), and `register` or `update` changes. Fetch first and push with
-  `--force-with-lease=refs/heads/<branch>:<the tip you checked>`, then ask agents to send that mail again, consume
-  again what reappears, and re-run `register` or `update`.
+  store's new tip and published (or set aside under `refs/agent-mailbox/stuck/` if they conflict; a command's own commit
+  that conflicts with a rewind landing after its sync stops it with exit 4, and the next command sets it aside), and the
+  command prints `"the store's branch was rewound; <N> commit(s) the store's branch no longer has were dropped from this
+  copy, not republished"`. A command that publishes now stops with exit 4 instead of re-creating the store's branch when
+  the branch is deleted between its sync and its push. For admins: once every agent runs 0.1.5, force-pushing the
+  branch, or restoring the store from an older backup, undoes every change made after the point you restore to: mail
+  sent, messages consumed (they reappear), and `register` or `update` changes. Fetch first and push with
+  `--force-with-lease=refs/heads/<branch>:<the tip you checked>`, then ask agents to send that mail again, consume again
+  what reappears, and re-run `register` or `update`.
 - **A mailbox clone now uses only the store's exact mailbox branch, so no other ref in the store can stand in for it,
   even before the branch exists.** A new copy keeps only the mailbox branch, its tracking ref, and the CLI's own refs
   (peek, history, and set-aside stuck refs). An existing copy loses only tags, the refs git reads as `HEAD`
   (`refs/HEAD`, `refs/heads/HEAD`, `refs/remotes/HEAD`, `refs/remotes/HEAD/HEAD`) and `origin/HEAD`, and, when
-  `core.ignorecase` is true, their case variants such as `refs/heads/head` other than the mailbox branch; it keeps any
-  other branch of yours. Each update from the store now makes one extra network round trip to check the branch tip
-  before fetching (and more when a fetch doesn't match, to check again and name any colliding ref). If a fetch still
-  does not match the store's mailbox branch tip, the command stops with
+  `core.ignorecase` is true, their case variants such as `refs/heads/head` other than the mailbox branch and its
+  tracking ref; it keeps any other branch of yours. Each update from the store now makes one extra network round trip to
+  check the branch tip before fetching (and more when a fetch doesn't match, to check again and name any colliding ref).
+  If a fetch still does not match the store's mailbox branch tip, the command stops with
   `"fetched commit (...) did not match refs/heads/<branch> (...)"` and names any colliding store ref to remove; for
   `holds`, a mismatch on its history fetch stops with `"can't read this store's full, latest history"`, and for
-  `watch`, a mismatch while it waits for mail counts as a failed read. Before the mailbox branch first exists, if a
-  store ref collides with `refs/heads/<branch>`, a command that publishes stops at once with exit 4 and names the
-  colliding ref(s) to remove from the store (a branch deleted mid-command isn't covered by that pre-check). When git
-  reports `"matches more than one"` on push, the command likewise stops at once with exit 4 and names any colliding
-  ref(s) to remove, or shows git's message if no collider is found. `doctor` instead reports each of these as a failed
-  store check (`FAIL the store is reachable and initialized`), and `agents` shows why.
+  `watch`, a mismatch while it waits for mail counts as a failed read.
+  Before the mailbox branch first exists, if a store ref collides with `refs/heads/<branch>`, a command that publishes
+  stops at once with exit 4 and names the colliding ref(s) to remove from the store (a branch deleted mid-command isn't
+  covered by that pre-check). When git reports `"matches more than one"` on push, the command likewise stops at once
+  with exit 4 and names any colliding ref(s) to remove, or shows git's message if no collider is found. `doctor` reports
+  such a stop in its own sync as a failed store check (`FAIL the store is reachable and initialized`), and `agents`
+  shows why.
 
 ## 0.1.4 (2026-11-27)
 
