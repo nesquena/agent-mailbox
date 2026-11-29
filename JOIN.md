@@ -62,8 +62,7 @@ mailbox, which is the one to use: check its settings as step 3 says. If your cop
 as in an empty repository), it fails (`this clone's history doesn't match the store's`), so delete your copy of the
 store (below) and run `agents` again; on a shared base branch, it sets the conflicting `init` commit aside under
 `refs/agent-mailbox/stuck/<n>` with a warning, publishes any later commits, and goes on from the store (don't run `init`
-again; check that mailbox's settings as step 3 says). That needs git 2.17 or later: with an older git it fails with
-git's own conflict message, so delete your copy of the store and run `agents` again. If you changed the address, say
+again; check that mailbox's settings as step 3 says). If you changed the address, say
 from HTTPS to ssh to get push access, run the command that exited 4 (`init` or `register`) again instead, and don't go
 back to the old address without first deleting its copy: `checkouts/<id>-<name>` in the state folder (`whoami` shows
 it), the one where `git -C <that folder> remote get-url origin` shows the old address. Deleting that copy also drops any
