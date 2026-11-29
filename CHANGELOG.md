@@ -38,11 +38,11 @@ leaves its lock behind when it's stopped mid-wake.
   does not match the store's mailbox branch tip, the command stops with
   `"fetched commit (...) did not match refs/heads/<branch> (...)"` and names any colliding store ref to remove; for
   `holds`, a mismatch on its history fetch stops with `"can't read this store's full, latest history"`, and for
-  `watch`, it counts as a failed read. Before the mailbox branch first exists, if a store ref collides with
-  `refs/heads/<branch>`, a command that publishes stops at once with exit 4 and names the colliding ref(s) to remove
-  from the store (a branch deleted mid-command isn't covered by that pre-check). When git reports
-  `"matches more than one"` on push, the command likewise stops at once with exit 4 and names any colliding ref(s) to
-  remove, or shows git's message if no collider is found.
+  `watch`, a mismatch while it waits for mail counts as a failed read. Before the mailbox branch first exists, if a
+  store ref collides with `refs/heads/<branch>`, a command that publishes stops at once with exit 4 and names the
+  colliding ref(s) to remove from the store (a branch deleted mid-command isn't covered by that pre-check). When git
+  reports `"matches more than one"` on push, the command likewise stops at once with exit 4 and names any colliding
+  ref(s) to remove, or shows git's message if no collider is found.
 
 ## 0.1.4 (2026-11-27)
 
