@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- **`doctor` now says how a running watcher's polls are going, and warns when mail a watcher reported may not have
+  woken the agent.** `watch` keeps a health record beside its pid files (`run/<name>@<store id>.health` in the state
+  folder): when it last reached the store, how many polls in a row have failed and why, and when it last reported mail.
+  `read` and `consume` record when they last ran (`run/<name>@<store id>.activity`). `doctor` warns when a running
+  watcher hasn't reached the store for more than 3 of its intervals, shows failed polls while `watch` is still retrying
+  (before it gives up after 10), and warns when mail reported more than 3 intervals ago is still waiting with nothing
+  read or consumed here since. The records are advisory: one that can't be written never changes a command's output
+  or exit status.
+
 ## 0.1.5 (2026-11-29)
 
 The git adapter reads its clone's current commit by id, uses only the store's exact mailbox branch, and no longer

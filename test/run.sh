@@ -6114,6 +6114,114 @@ for j in "$j1" "$j2" "$j3"; do case $ended in (*" $j "*) ;; (*) kill -TERM $(tre
 wait "$j1" "$j2" "$j3" 2>/dev/null
 }
 section second-watcher sec_second_watcher
+sec_listener_health() {
+echo "== watch keeps a health record, and doctor reads it"
+T="$W/health"; mkdir -p "$T/store" "$T/store2"
+for a in lh1 lh2; do as $a setup --store "$T/store" --adapter dir --name $a >/dev/null; done
+as lh1 init >/dev/null; for a in lh1 lh2; do as $a register --kind t --about t --no-key >/dev/null 2>&1; done
+R="$W/home-lh1/.local/state/agent-mailbox/run"
+# hw <job>: hp is the pid the job's watcher wrote to its pid file, once it has (up to 60 s, or until the job has ended:
+# run in this shell, not in $(...), whose subshell can't reap the job, so an ended one would still answer kill -0)
+hw() { i=0; while [ ! -s "$R/lh1.pid" ] && kill -0 "$1" 2>/dev/null && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done
+  hp=$(cut -d' ' -f1 "$R/lh1.pid" 2>/dev/null); }
+# hval <key>: that key's value in the record H; hfor <value> <key> <seconds>: wait until it is that value
+hval() { sed -n "s/^$1 //p" "$H" 2>/dev/null | head -n 1; }
+hfor() { i=0; while [ "$(hval "$2")" != "$1" ] && [ $i -lt $(($3 * 10)) ]; do sleep 0.1; i=$((i+1)); done; [ "$(hval "$2")" = "$1" ]; }
+# has <description> <pattern> / lacks <description> <pattern>: doctor's output (as lh1, or with the arguments in DA)
+# has a line matching it, or none
+has() { out=$(as lh1 $DA doctor 2>&1); printf '%s\n' "$out" | grep -Eq -- "$2" && ok "$1" || no "$1" "$out"; }
+lacks() { out=$(as lh1 $DA doctor 2>&1); printf '%s\n' "$out" | grep -Eq -- "$2" && no "$1" "$out" || ok "$1"; }
+DA=""; jobs_=""
+# a watch that runs to its limit leaves a record naming it, its interval, and when it last reached the store
+rm -f "$R"/lh1*; out=$(as lh1 watch 1 2 2>&1); rc=$?
+sid=$(ls "$R" 2>/dev/null | sed -n 's/^lh1@\(.*\)\.health$/\1/p' | head -n 1); H="$R/lh1@$sid.health" A="$R/lh1@$sid.activity"
+[ "$rc" = 2 ] && [ -n "$sid" ] && [ "$(hval interval)" = 1 ] && [ "$(hval fails)" = 0 ] &&
+  hval last_ok | grep -Eq '^[0-9]+$' && hval pid | grep -Eq '^[0-9]+$' &&
+  ok "watch leaves a health record: its pid, interval and last reach of the store, with no failures" ||
+  no "watch left no health record, or one without those (exit $rc)" "$out$NL$(ls -l "$R"; cat "$H" 2>&1)"
+lacks "doctor reads no numbers from a record whose watcher has stopped" "polls every|isn't a running watcher"
+# stage 1: a running watcher's polls
+as lh1 watch 1 60 >/dev/null 2>&1 & j1=$!; jobs_="$jobs_ $j1"; hw "$j1"; p1=$hp
+if [ -n "$p1" ] && hfor "$p1" pid 10; then
+  has "doctor says how a running watcher polls, and when it last reached the store" "^info it polls every 1 s, and last reached the store [0-9]+ s ago\$"
+  [ "$(ls -l "$H" | cut -c1-10)" = "$(ls -l "$R/lh1.pid" | cut -c1-10)" ] && ok "the record has the pid files' permissions" ||
+    no "the record's permissions aren't the pid files'" "$(ls -l "$R")"
+  # stage 2: the store stops answering (its store.md is moved away), and the failures show while watch still retries
+  mv "$T/store/mailbox/store.md" "$T/store.md.away"
+  if hfor 3 fails 20; then
+    has "doctor shows a running watcher's failed polls before it gives up" "^warn its last 3 polls failed \\(can't reach the store, [0-9]+ s ago\\); after 10 in a row it stops\$"
+    lacks "and doesn't call a failing watcher stuck" "may be stuck"
+    kill -0 "$p1" 2>/dev/null && ok "(the watcher was still retrying)" || no "the watcher stopped before 10 failures" "$(cat "$H")"
+  else no "the watcher's record never counted 3 failed polls" "$(cat "$H")"; fi
+  mv "$T/store.md.away" "$T/store/mailbox/store.md"
+  hfor 0 fails 10 && ok "the failures clear once the store answers again" || no "the failures didn't clear once the store answered" "$(cat "$H")"
+else no "the watcher never started, or never wrote its record, so stages 1 and 2 weren't tested" "$(ls -l "$R"; cat "$H" 2>&1)"; fi
+kill_tree "$j1"; wait "$j1" 2>/dev/null
+# a watcher that hasn't reached the store for more than 3 of its intervals may be stuck (a record made old by hand,
+# while a watcher with a 30 s interval sleeps); one whose record names a pid that isn't a running watcher is stale
+rm -f "$R"/lh1*.pid; as lh1 watch 30 60 >/dev/null 2>&1 & j2=$!; jobs_="$jobs_ $j2"; hw "$j2"; p2=$hp
+if [ -n "$p2" ] && hfor "$p2" pid 10; then
+  sed "s/^last_ok .*/last_ok $(( $(date +%s) - 100 ))/" "$H" > "$T/h" && mv "$T/h" "$H"
+  has "doctor warns of a watcher that hasn't reached the store for over 3 polls" "^warn that's more than 3 polls ago: the watcher may be stuck"
+  sed "s/^last_ok .*/last_ok $(( $(date +%s) - 80 ))/" "$H" > "$T/h" && mv "$T/h" "$H"
+  lacks "but not before 3 polls have gone" "may be stuck"
+  sh -c 'exit 0' & dead=$!; wait "$dead"
+  sed "s/^pid .*/pid $dead/" "$H" > "$T/h" && mv "$T/h" "$H"
+  has "a record whose pid isn't a running watcher is called stale" "^info the watcher's health record names pid $dead, which isn't a running watcher, so it's stale\$"
+  lacks "and its numbers aren't reported" "polls every|may be stuck"
+else no "the 30 s watcher never started, or never wrote its record, so stuck and stale weren't tested" "$(ls -l "$R"; cat "$H" 2>&1)"; fi
+kill_tree "$j2"; wait "$j2" 2>/dev/null
+# stage 3: mail a watcher reported, nothing read here since, and mail still waiting more than 3 polls later
+echo m1 | as lh2 send lh1 m1 - >/dev/null 2>&1; m1=$(ls "$T/store/mailbox/inbox/lh1" | grep 'm1\.md$')
+out=$(as lh1 watch 1 10 2>&1); rc=$?
+[ "$rc" = 0 ] && hval last_mail | grep -Eq '^[0-9]+ 1$' && ok "a watcher that reports mail records when, and how many" ||
+  no "the record doesn't say when mail was reported (exit $rc)" "$out$NL$(cat "$H")"
+lacks "mail reported under 3 polls ago doesn't warn yet" "may not have woken"
+sleep 4
+has "mail reported over 3 polls ago, unread and still waiting, warns" "^warn mail for lh1 was reported [0-9]+ s ago and nothing has read or consumed mail here since; 1 message is waiting: the agent may not have woken"
+# (a watcher started since, holding that mail back as a harness's does once it has woken the agent for it, keeps the
+# report: the record's other lines carry over)
+as lh1 watch --except "$m1" 1 1 >/dev/null 2>&1
+has "a watcher started since keeps the report, and the warning" "may not have woken"
+as lh1 read >/dev/null 2>&1
+lacks "once it's read here, mail still waiting (held back) doesn't warn" "may not have woken"
+grep -Eq '^last_read [0-9]+$' "$A" && ok "read records when it ran" || no "read didn't record when it ran" "$(cat "$A" 2>&1)"
+# read elsewhere: another state folder (another session or machine) for the name consumes it (times are in whole
+# seconds, and a read in the same second as a report counts as after it, so the report waits for the next second)
+sleep 1; echo m2 | as lh2 send lh1 m2 - >/dev/null 2>&1; m2=$(ls "$T/store/mailbox/inbox/lh1" | grep 'm2\.md$')
+as lh1 watch --except "$m1" 1 10 >/dev/null 2>&1; sleep 4
+has "(mail reported again, and unread here, warns again)" "may not have woken"
+as lh1b setup --store "$T/store" --adapter dir --name lh1 >/dev/null
+as lh1b consume "$m1" "$m2" >/dev/null 2>&1
+lacks "mail read and consumed elsewhere doesn't warn" "may not have woken"
+# each store has its own record: one session watching two stores
+as lh1 --config "$T/c2" setup --store "$T/store2" --adapter dir --name lh1 >/dev/null 2>&1
+as lh1 --config "$T/c2" init >/dev/null 2>&1; as lh1 --config "$T/c2" register --kind t --about t --no-key >/dev/null 2>&1
+rm -f "$R"/lh1@*.health
+HOME="$W/home-lh1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_NAME= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_SESSION=hs1 "$SH" "$CLI" watch 1 1 >/dev/null 2>&1
+HOME="$W/home-lh1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_NAME= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_SESSION=hs1 "$SH" "$CLI" --config "$T/c2" watch --also 1 1 >/dev/null 2>&1
+[ "$(ls "$R" | grep -c '^lh1@.*\.health$')" = 2 ] && [ -f "$H" ] && ok "watching two stores keeps a record for each" || no "two stores didn't get a record each" "$(ls -l "$R")"
+# a record that can't be written changes nothing: the same output and status, nothing on stderr, and no temp left.
+# For watch, a folder stands at its record's path (watch writes its pid files in run/, so run/ itself stays writable);
+# for read and consume, which write nothing else there, run/ can't be written
+rm -f "$H"; mkdir "$H"
+out=$(as lh1 watch 1 1 2>&1); rc=$?
+[ "$rc" = 2 ] && [ "$out" = "no mail for lh1 after 1s" ] && ok "watch is unchanged when its record can't be written" || no "a record that couldn't be written changed watch (exit $rc)" "$out"
+[ -z "$(ls -A "$R" | grep tmp)" ] && [ -z "$(ls -A "$H")" ] && ok "(no temp is left, and nothing went into the folder)" || no "watch left a temp" "$(ls -lAR "$R")"
+rmdir "$H"; rm -f "$A"
+echo m3 | as lh2 send lh1 m3 - >/dev/null 2>&1; m3=$(ls "$T/store/mailbox/inbox/lh1" | grep 'm3\.md$')
+if [ "$(id -u)" = 0 ]; then sk "read and consume with a run/ folder they can't write (root writes anyway)"
+else chmod 555 "$R"
+  out=$(as lh1 read --except "$m3" 2>&1); rc=$?
+  [ "$rc" = 3 ] && [ "$out" = "no mail for lh1" ] && ok "read is unchanged when its record can't be written" || no "a record that couldn't be written changed read (exit $rc)" "$out"
+  out=$(as lh1 consume "$m3" 2>&1); rc=$?
+  [ "$rc" = 0 ] && [ "$out" = "consumed" ] && ok "and so is consume" || no "a record that couldn't be written changed consume (exit $rc)" "$out"
+  chmod 755 "$R"
+  [ ! -e "$A" ] && [ -z "$(ls -A "$R" | grep tmp)" ] && ok "(and they leave no record or temp)" || no "read or consume left a record or temp" "$(ls -lA "$R")"
+fi
+for j in $jobs_; do kill -TERM $(tree "$j") 2>/dev/null; done; wait $jobs_ 2>/dev/null
+}
+section listener-health sec_listener_health
 sec_dir_store_gone() {
 echo "== dir: watch notices a store that's gone"
 T="$W/vanish"; mkdir -p "$T/store"
