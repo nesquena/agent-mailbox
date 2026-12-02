@@ -2734,6 +2734,155 @@ EOF
   else
     sk "group TERM during leftover update-ref (neither perl POSIX::setsid nor setsid available)"
   fi
+  # 11. watch stopped by TERM during ad_sync leftover push must exit 130 (not 4), while a real failure still exits 4,
+  #     and hooks/claude-rewake.sh must not emit a spurious "can't go on (exit 4)" notice on that stop
+  printf '#!/bin/sh\nexit 1\n' > "$T/store.git/hooks/pre-receive"; chmod +x "$T/store.git/hooks/pre-receive"
+  fast sp1 send sp2 sigw1 "$T/m" >/dev/null 2>&1 || :
+  cat > "$T/store.git/hooks/pre-receive" <<'EOF'
+#!/bin/sh
+if [ -f "$KILL_PID_FILE" ]; then
+  pid=$(cat "$KILL_PID_FILE")
+  rm -f "$KILL_PID_FILE"
+  kill -TERM "$pid" 2>/dev/null || :
+fi
+exit 1
+EOF
+  chmod +x "$T/store.git/hooks/pre-receive"
+  out=$(run_pid sp1 "$T/pw1" watch 1 5 2>&1); rc=$?
+  [ "$rc" = 130 ] && ! printf '%s\n' "$out" | grep -q "this command wrote nothing" &&
+    ok "watch TERMed during leftover push exits 130 instead of 4" ||
+    no "watch TERMed during leftover push did not exit 130 (exit $rc)" "$out"
+  [ -z "$(find "$W/home-sp1/.local/state/agent-mailbox/locks" -name lock 2>/dev/null)" ] &&
+    ok "and watch released its clone lock after signal during leftover push" ||
+    no "watch left clone lock behind after signal during leftover push"
+  # genuine (non-signal) leftover push failure on watch still exits 4
+  printf '#!/bin/sh\nexit 1\n' > "$T/store.git/hooks/pre-receive"; chmod +x "$T/store.git/hooks/pre-receive"
+  out=$(fast sp1 watch 1 5 2>&1); rc=$?
+  [ "$rc" = 4 ] && printf '%s\n' "$out" | grep -q "this command wrote nothing" &&
+    ok "watch with a real (non-signal) leftover push failure still exits 4" ||
+    no "watch real leftover push failure did not exit 4 (exit $rc)" "$out"
+  # a stop that kills git as the leftover push reads the commit to publish (ad_head_oid right after ad_push's branch
+  # check): watch still exits 130, without the "no commit to push" notice
+  mkdir -p "$T/hw"; rm -f "$T/hw/p1" "$T/hw/p2"; : > "$T/hw/arm"
+  printf '#!/bin/sh
+real="%s"; d="%s"
+p1=$(cat "$d/p1" 2>/dev/null); p2=$(cat "$d/p2" 2>/dev/null)
+printf "%%s" "$p1" > "$d/p2"; printf "%%s" "$*" > "$d/p1"
+case "$*" in
+  (*"show-ref --verify -s refs/heads/main"*)
+    case "$p1|$p2" in
+      (*"symbolic-ref -q HEAD"*"|"*"show-ref -q --verify refs/remotes/origin/main"*)
+        if [ -f "$d/arm" ]; then rm -f "$d/arm"; kill -TERM "$(cat "$d/pid")" 2>/dev/null; exit 1; fi ;;
+    esac ;;
+esac
+exec "$real" "$@"
+' "$(command -v git)" "$T/hw" > "$T/hw/git"
+  chmod +x "$T/hw/git"
+  out=$(env HOME="$W/home-sp1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+    AGENT_MAILBOX_NAME= PATH="$T/hw:$T/fast:$PATH" "$SH" -c 'echo $$ > "$1"; shift; exec "$@"' sh "$T/hw/pid" \
+    "$SH" "$CLI" watch 1 5 2>&1); rc=$?
+  [ ! -e "$T/hw/arm" ] && [ "$rc" = 130 ] && ! printf '%s\n' "$out" | grep -q "no commit to push" &&
+    ok "watch stopped as its leftover push reads the commit exits 130, without a no-commit notice" ||
+    no "watch stopped while reading the leftover commit didn't exit 130 (exit $rc; armed: $([ -e "$T/hw/arm" ] && echo still || echo fired))" "$out"
+  rm -f "$T/store.git/hooks/pre-receive"
+  as sp1 agents >/dev/null 2>&1
+  # end-to-end with hooks/claude-rewake.sh: one-shot TERM during watch's leftover push must NOT wake with "can't go on"
+  if command -v python3 >/dev/null 2>&1 && python3 -c 'import os, pty; os.waitstatus_to_exitcode' 2>/dev/null; then
+    for f in $(as sp1 list 2>/dev/null | sed 's#.*/##'); do as sp1 consume "$f" >/dev/null 2>&1; done
+    as sp2 send sp1 sp2wake "$T/m" >/dev/null 2>&1
+    printf '#!/bin/sh\nexit 1\n' > "$T/store.git/hooks/pre-receive"; chmod +x "$T/store.git/hooks/pre-receive"
+    fast sp1 send sp2 sigw2 "$T/m" >/dev/null 2>&1 || :
+    SP1S="$W/home-sp1/.local/state/agent-mailbox"
+    mkdir -p "$SP1S/sessions" "$SP1S/session-configs" "$SP1S/session-stores"
+    sp1_id=$(as sp1 whoami | awk -F': ' '/^store id:/ {print $2}')
+    sp1_cfg="$(cd "$W/home-sp1/.config/agent-mailbox" && pwd -P)/config"
+    echo sp1 > "$SP1S/sessions/rwsp1"
+    printf '%s\n' "$sp1_cfg" > "$SP1S/session-configs/rwsp1"
+    printf '%s sp1 %s\n' "$sp1_id" "$sp1_cfg" > "$SP1S/session-stores/rwsp1"
+    : > "$T/wkill-once"
+    cat > "$T/store.git/hooks/pre-receive" <<EOF
+#!/bin/sh
+if [ -f "$T/wkill-once" ]; then
+  rm -f "$T/wkill-once"
+  for lf in "$SP1S"/locks/*/lock; do
+    [ -f "\$lf" ] || continue
+    wp=\$(cut -d' ' -f1 "\$lf" 2>/dev/null)
+    [ -z "\$wp" ] || kill -TERM "\$wp" 2>/dev/null || :
+  done
+  exit 1
+fi
+exit 0
+EOF
+    chmod +x "$T/store.git/hooks/pre-receive"
+    printf '%s\n' 'e=$(mktemp "${TMPDIR:-/tmp}/spterm.XXXXXX") || exit 1' \
+      'CCERR=$e python3 -c "import os, pty, sys; sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))" "$@" < /dev/null >/dev/null 2>&1; r=$?' \
+      'cat "$e"; rm -f "$e"; exit $r' > "$T/sponterm.sh"
+    printf '%s\n' '[ -z "${CCERR:-}" ] || exec 2>"$CCERR"' \
+      'printf "{\"session_id\":\"rwsp1\"}" | env CLAUDE_PID="$$" "$SH" "$ROOTDIR/hooks/claude-rewake.sh"; exit $?' > "$T/spcc.sh"
+    out=$(env HOME="$W/home-sp1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_CONFIG= AGENT_MAILBOX_STATE= \
+      AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= AI_AGENT=claude-code_2-1-318_harness \
+      CLAUDE_PID= CLAUDE_CODE_ENTRYPOINT= AGENT_MAILBOX_REWAKE_INTERVAL=1 AGENT_MAILBOX_REWAKE_MAX=20 \
+      SH="$SH" ROOTDIR="$ROOTDIR" PATH="$T/fast:$PATH" \
+      "$SH" "$T/sponterm.sh" "$SH" "$T/spcc.sh"); rc=$?
+    rm -f "$T/store.git/hooks/pre-receive"
+    [ ! -e "$T/wkill-once" ] && [ "$rc" = 2 ] &&
+      printf '%s\n' "$out" | grep -q "new mail for sp1" &&
+      ! printf '%s\n' "$out" | grep -q "can't go on" &&
+      ok "claude-rewake.sh does not emit spurious error wake when watch is TERMed during leftover push" ||
+      no "claude-rewake.sh mishandled watch TERM during leftover push (exit $rc)" "once=$(ls "$T/wkill-once" 2>&1) out=[$out]"
+    as sp1 agents >/dev/null 2>&1
+  else
+    sk "claude-rewake.sh handling of watch TERM during leftover push (no python3 pty)"
+  fi
+  # 12. a stopped push skips the retry jitter (ad_jitter)
+  mkdir -p "$T/jitsleep"
+  printf '#!/bin/sh\n: > "%s"\nexec "%s" "$@"\n' "$T/jitter-called" "$(command -v sleep)" > "$T/jitsleep/sleep"
+  chmod +x "$T/jitsleep/sleep"
+  rm -f "$T/jitter-called"
+  cat > "$T/store.git/hooks/pre-receive" <<'EOF'
+#!/bin/sh
+if [ -f "$KILL_PID_FILE" ]; then
+  pid=$(cat "$KILL_PID_FILE")
+  rm -f "$KILL_PID_FILE"
+  kill -TERM "$pid" 2>/dev/null || :
+fi
+exit 1
+EOF
+  chmod +x "$T/store.git/hooks/pre-receive"
+  out=$(HOME="$W/home-sp1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+    AGENT_MAILBOX_NAME= KILL_PID_FILE="$T/pjit" PATH="$T/jitsleep:$PATH" \
+    "$SH" -c 'echo $$ > "$KILL_PID_FILE"; exec "$@"' sh "$SH" "$CLI" send sp2 sigjit "$T/m" 2>&1); rc=$?
+  rm -f "$T/store.git/hooks/pre-receive"
+  [ "$rc" = 4 ] && printf '%s\n' "$out" | grep -q "stopped by a signal" && [ ! -e "$T/jitter-called" ] &&
+    ok "a stopped push skips retry jitter before exiting 4" ||
+    no "a stopped push called jitter or wrong exit (exit $rc, jitter=$(ls "$T/jitter-called" 2>&1))" "$out"
+  as sp1 agents >/dev/null 2>&1
+  # 13. signal arriving during ad_ambiguous_refs on a new branch exits 4 (stopped by a signal) before attempting push
+  git init -q --bare "$T/ambsig.git"; git --git-dir="$T/ambsig.git" symbolic-ref HEAD refs/heads/main
+  as sp3 setup --store "$T/ambsig.git" --name sp3 >/dev/null
+  mkdir -p "$T/gamb"
+  cat > "$T/gamb/git" <<EOF
+#!/bin/sh
+case " \$* " in
+  (*" ls-remote origin refs/refs/heads/"*)
+    if [ -f "\$KILL_PID_FILE" ]; then
+      pid=\$(cat "\$KILL_PID_FILE")
+      rm -f "\$KILL_PID_FILE"
+      kill -TERM "\$pid" 2>/dev/null || :
+      exit 1
+    fi ;;
+esac
+exec '$REAL_GIT' "\$@"
+EOF
+  chmod +x "$T/gamb/git"
+  out=$(HOME="$W/home-sp3" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+    AGENT_MAILBOX_NAME= KILL_PID_FILE="$T/pamb" PATH="$T/gamb:$T/fast:$PATH" \
+    "$SH" -c 'echo $$ > "$KILL_PID_FILE"; exec "$@"' sh "$SH" "$CLI" init 2>&1); rc=$?
+  [ "$rc" = 4 ] && printf '%s\n' "$out" | grep -q "stopped by a signal" &&
+    ! git --git-dir="$T/ambsig.git" show-ref -q --verify refs/heads/main &&
+    ok "TERM during ad_ambiguous_refs exits 4 with signal notice before attempting push" ||
+    no "TERM during ad_ambiguous_refs did not stop cleanly before push (exit $rc)" "$out"
+  expect "and follow-up publishes the saved init cleanly" 0 "publishing 1 commit" as sp3 agents
   }
   section git-signal-push sec_git_signal_push git
 
