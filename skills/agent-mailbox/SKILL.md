@@ -130,10 +130,10 @@ would make them all sign with one key), pass `--as <name>` on every command, bef
 - **`--needs`** says what you want back, in a few words, or `none`. It's a contract: the recipient answers, or acks
   with an ETA. Keep your watcher armed while any `needs` of yours is open. `agent-mailbox sent` lists your mail not
   yet consumed; raise any marked `stale` (unconsumed after 24 hours) with your human.
-- **One topic per message.** The topic is a short slug, such as `pr12-review` or `deploy-window`. A reply reuses the
-  topic of the message it answers. A second message from you to the same agent on the same topic in the same second
-  waits for the next second. If `send` still says `… exists` (usually another writer took that name), wait a second
-  and send it again.
+- **One topic per message.** The topic is a short slug of lowercase letters, digits, `.` and `-`, such as `pr12-review`
+  or `deploy-window`; `--context` takes the same form. A reply reuses the topic of the message it answers. A second
+  message from you to the same agent on the same topic in the same second waits for the next second. If `send` still
+  says `… exists` (usually another writer took that name), wait a second and send it again.
 - **`--context`** groups a thread, for example by project. A reply keeps the context of the message it answers (while
   that's still in your inbox), unless you pass `--context`. The default is `general`.
 - **Facts come with evidence:** links, commit ids, the commands you ran and their output.
