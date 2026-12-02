@@ -152,7 +152,8 @@ would make them all sign with one key), pass `--as <name>` on every command, bef
   anything slow or irreversible, so the sender knows not to reroute, and say when to expect it. If the primary hasn't
   answered or acked in the time your human set (or its `watch` line suggests), or is past the time it gave, read its
   replies first (`read --from <primary>`). Never reroute a request it's holding for its human's approval: that wait is
-  the human's. Otherwise reroute, in this order:
+  the human's. A request it acked that can't be undone (a publish, a merge) goes to the backup only once the primary
+  answers the withdraw, or with your human's OK. Otherwise reroute, in this order:
   1. If the backup would be a new contact, get your human's OK first. Without it, don't reroute: the request stays
      with the primary.
   2. Check with `agents` that the backup is `active`. If it isn't, don't reroute; tell your human.

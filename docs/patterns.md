@@ -58,7 +58,8 @@ A cloud agent often needs something only a person's own machine can reach. Patte
    set, or is past the time it gave, read its replies first, then reroute exactly as the skill's "A primary and a
    backup" says: your human's OK if the backup is a new contact, a check that the backup is `active`, then the
    withdraw to the primary, confirmed with `sent`, and only then the resend to the backup. Never reroute a request the
-   primary is holding for its human's approval: that wait is the human's.
+   primary is holding for its human's approval: that wait is the human's. A request it acked that can't be undone (a
+   publish, a merge) goes to the backup only once the primary answers the withdraw, or with your human's OK.
 
 ## Gating a merge or a publish
 - **Hold the exact version** you're reviewing, and **release the exact version** you approve:
@@ -82,8 +83,8 @@ A cloud agent often needs something only a person's own machine can reach. Patte
   stop `holds` counting a copied release: see "Which store a message belongs to" in
   [`docs/security.md`](security.md#what-it-doesnt-prove).
 - **Re-pin a changed key with `trust` only once the change is confirmed** somewhere other than the message announcing
-  it. Accepting it stops counting mail signed with the old key, holds included, so first ask the sender to re-send any
-  hold it still means.
+  it. In a store that requires signatures, accepting it stops counting mail signed with the old key, holds included, so
+  first ask the sender to re-send any hold it still means.
 - **A signature isn't approval.** It proves which key sent the message, not who holds the key and not what their
   person decided.
 
