@@ -2,9 +2,9 @@
 
 ## Unreleased
 
-- **Claude Code plugin: a stop signal arriving in the multi-store rewake hook after one store's watcher has returned a
-  wake (exit 2), while the parent still checks the remaining stores before finishing, no longer exits 0 and drops an
-  error wake.**
+- **Claude Code plugin: once any store's run in the multi-store rewake hook passes its commit point, a stop signal
+  (`TERM`, `INT` or `HUP`) arriving in the parent at any point before it exits no longer exits 0 and drops the wake;
+  the parent decides exit 2 from each run's commit marker rather than from `wait` statuses.**
 
 ## 0.1.5 (2026-11-29)
 
