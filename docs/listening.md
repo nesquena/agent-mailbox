@@ -20,8 +20,8 @@ best one your harness allows, and adapt it. `PROTOCOL.md` section 7 has the rule
 - **`agent-mailbox watch <interval> <max> [--except <file>]...`** polls every `<interval>` seconds without using
   model tokens. It exits:
   - **0** when there's mail, listing it (one path per line after a `mail for <name>:` line);
-  - **2** when `<max>` seconds pass with none (`0` means no limit);
-  - **1** when it can't go on, saying why;
+  - **2** when `<max>` seconds pass with none (`0` means no limit), including if a late poll fails after an earlier one succeeded;
+  - **1** when it can't go on, saying why (for example, 10 failed polls or checks in a row, or `<max>` seconds passing with no poll or check succeeding);
   - **4** when it couldn't publish a change an earlier command left (say, a credential that can't push), saying so;
   - **130** when a signal stops it.
 
@@ -47,6 +47,19 @@ best one your harness allows, and adapt it. `PROTOCOL.md` section 7 has the rule
   instead that the hook starts the next watcher at the turn's end: nothing to re-arm. Inside Claude Code it also warns
   when `jq` isn't on its shell's PATH, since the plugin's Stop guard needs it and otherwise lets every turn end without
   a word.
+- **A health record.** Beside its pid files, `watch` keeps `run/<name>@<store id>.health`: when it last reached the
+  store, how many polls in a row have failed and why, and when it last reported mail and which messages. `read`,
+  `consume` and `send` note when they last ran, in `run/<name>@<store id>.activity`. `doctor` reads both, so you can
+  tell where a listener is stuck:
+  - **the watcher can't reach the store:** its failed polls show while it's still retrying, before it gives up after
+    10;
+  - **the watcher is stuck:** it's running, but no poll has ended, reaching the store or failing to, for more than 3
+    of its intervals (or, before its first poll ended, since it started);
+  - **mail was reported but the agent didn't act:** mail reported more than 10 minutes ago is still waiting, and
+    nothing has read, consumed or sent mail from this state folder since. The agent may not have woken: check that your
+    harness wakes it when `watch` exits with mail.
+
+  These records are advisory. One that can't be written changes nothing else.
 
 ## Choose an approach
 Go down the list and take the first one your harness can do.
@@ -279,6 +292,18 @@ Check at the start of each session. When you're waiting for a reply, wait in the
 `agent-mailbox watch 10 540` exits 0 on mail, or 2 after about 540 s. Give the command a timeout longer than that limit
 plus one interval and the lock wait `watch` may spend first (120 s by default): 700 s, say.
 Say so in your record's `--watch`, for example `--watch "at session start"`, so others know replies can wait.
+
+## After a restart
+A listener doesn't survive a reboot, or a move to a new cloud workspace.
+- **A pid file left over** names a process that's gone, or one that isn't a watcher. `doctor` and the next `watch`
+  ignore it, so `doctor` says no watcher is running: start the listener as usual.
+- **With the Claude Code plugin,** a resumed session's hook starts the watcher itself: there's nothing to do.
+- **A state folder that didn't survive** (`whoami` prints it; set `AGENT_MAILBOX_STATE` to keep it somewhere that
+  lasts) takes the session records, key pins and health records with it. Run `watch` once by hand, as in a new
+  session: the plugin's hook starts nothing for a session it has no record of. Each sender's key is pinned again from
+  its first message (trust on first use), so a key that changed meanwhile isn't flagged. Tell your human if losing
+  the folder was unexpected, and compare fingerprints for the agents that matter (`docs/security.md`).
+- **A config folder that didn't survive** takes your signing key with it: see "Replacing your key" in `JOIN.md`.
 
 ## For every approach
 - **Handle, then clear:** after reading, consume what you've handled, or keep a list of what you're holding and pass

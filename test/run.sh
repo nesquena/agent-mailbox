@@ -20,7 +20,7 @@ SH="${TEST_SHELL:-sh}"
 # each simulated agent's HOME must decide its config and state: clear anything the host sets (CI runners set XDG_*)
 unset XDG_CONFIG_HOME XDG_STATE_HOME AGENT_MAILBOX_CONFIG AGENT_MAILBOX_STATE AGENT_MAILBOX_NAME AGENT_MAILBOX_STORE \
   AGENT_MAILBOX_ADAPTER AGENT_MAILBOX_ROOT AGENT_MAILBOX_BRANCH AGENT_MAILBOX_KEY AGENT_MAILBOX_SESSION CLAUDE_CODE_SESSION_ID \
-  AI_AGENT CLAUDE_PID CLAUDE_CODE_ENTRYPOINT RWMAX
+  AI_AGENT CLAUDE_PID CLAUDE_CODE_ENTRYPOINT RWMAX CLAUDE_CONFIG_DIR
 LIST="" ONLY="" SHARD="" ORDER="" ADAPTERS="" BAD=""
 while [ $# -gt 0 ]; do
   case $1 in
@@ -345,11 +345,15 @@ i=0; while [ -z "$(sed -n 's/^dir //p' "$W/sig.out")" ] && [ $i -lt 50 ]; do sle
 # (a signal that was ignored when this suite began stays ignored in every shell it starts, which can't trap it: a
 # harness or sandbox that starts the suite with HUP ignored can't test this, and it's skipped there, saying so)
 if "$SH" -c 'trap "exit 0" HUP; kill -HUP $$; sleep 1; exit 1' 2>/dev/null; then
+  sd0=$(sed -n 's/^dir //p' "$W/sig.out")
   kill -HUP "$sp"; i=0; while kill -0 "$sp" 2>/dev/null && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done
-  ! kill -0 "$sp" 2>/dev/null || kill -KILL "$sp" 2>/dev/null; wait "$sp"; rc=$?
+  sk_poll="exited within poll"; ! kill -0 "$sp" 2>/dev/null || { sk_poll="still alive after poll (sent KILL)"; kill -KILL "$sp" 2>/dev/null; }
+  wait "$sp"; rc=$?
   sd=$(sed -n 's/^dir //p' "$W/sig.out")
   [ "$rc" = 130 ] && [ -n "$sd" ] && [ ! -d "$sd" ] && [ -z "$(procs_naming "$sd")" ] &&
-    ok "a run stopped by a signal stops what it started and removes its folder" || no "a run stopped by a signal left something behind (exit $rc)" "$(cat "$W/sig.out")"
+    ok "a run stopped by a signal stops what it started and removes its folder" ||
+    no "a run stopped by a signal left something behind (exit $rc)" \
+      "dir before HUP: ${sd0:-no}; poll: $sk_poll; sig.out:${NL}$(cat "$W/sig.out")"
 else
   sd=$(sed -n 's/^dir //p' "$W/sig.out"); kill_tree "$sp"; wait "$sp" 2>/dev/null
   for p in $(procs_naming "${sd:-/nonexistent}" | awk '{ print $1 }'); do kill_tree "$p"; done; rm -rf "${sd:-/nonexistent}"
@@ -1284,6 +1288,24 @@ for AD in $ADAPTERS; do section "adapter-$AD" sec_adapter "$AD"; done
   [ ! -s "$T/overlaps" ] && [ "$(cat "$T/lw1.rc" "$T/lw2.rc" "$T/lw3.rc" "$T/lw4.rc" "$T/lw5.rc" | tr -d '\n')" = 33333 ] &&
     ok "five waiters on a dead holder's lock take turns, never two at once" ||
     no "five waiters on a dead holder's lock take turns, never two at once" "overlaps: $(wc -l < "$T/overlaps"); exits: $(cat "$T/lw"*.rc | tr '\n' ' ')"
+  # doctor's count of reported mail still waiting (its last look at the store) waits only briefly for a lock another
+  # command took after doctor's own sync, as the sync does, rather than the default 2 minutes. (A git on PATH puts a
+  # live holder's lock in place as doctor opens the clone the third time: the sync, the name's record, then the count)
+  echo m > "$T/m"; as lr send lp hl-mail "$T/m" >/dev/null 2>&1; hm=$(as lp list 2>/dev/null | grep -- '-lr-hl-mail\.md$' | sed 's#.*/##')
+  sid=${ck##*/}; sid=${sid%-lp}; hr="$W/home-lp/.local/state/agent-mailbox/run"; mkdir -p "$hr"
+  printf 'pid 1\nstarted 1\ninterval 120\nlast_ok -\nfails 0\nlast_error -\nlast_mail %s 1\nmail_files %s\n' \
+    "$(( $(date +%s) - 700 ))" "$hm" > "$hr/lp@$sid.health"; printf 'last_send 1\n' > "$hr/lp@$sid.activity"
+  sleep 120 & sp=$!; printf '%s %s %s %s\n' "$sp" "$(date +%s)" "$host" "$(started "$sp")" > "$T/lockline"; : > "$T/revs"
+  mkdir -p "$T/lk3"; printf '%s\n' '#!/bin/sh' 'case " $* " in (*" rev-parse --local-env-vars "*) echo x >> "$LOCKT/revs"' \
+    '  [ "$(grep -c . < "$LOCKT/revs")" != 3 ] || cp "$LOCKT/lockline" "$LK" ;; esac' 'exec "$REAL_GIT" "$@"' > "$T/lk3/git"
+  chmod +x "$T/lk3/git"
+  out=$(time_cap 40 alp PATH="$T/lk3:$PATH" REAL_GIT="$(command -v git)" LOCKT="$T" LK="$lk" AGENT_MAILBOX_LOCK_WAIT= "$SH" "$CLI" doctor 2>&1); rc=$?
+  if [ -n "$hm" ] && [ "$(grep -c . < "$T/revs")" -ge 3 ] && [ "$rc" != 124 ] &&
+     printf '%s\n' "$out" | grep -q '^ok   the store is reachable'; then
+    ok "doctor's count of reported mail waits only briefly for a lock taken after its sync"
+  else no "doctor's count of reported mail waited long for a lock taken after its sync (exit $rc, $(grep -c . < "$T/revs") opens)" "$out"; fi
+  kill "$sp" 2>/dev/null; wait "$sp" 2>/dev/null; rm -f "$lk" "$hr/lp@$sid.health" "$hr/lp@$sid.activity"
+  [ -z "$hm" ] || as lp consume "$hm" >/dev/null 2>&1
   # a lock that can't be made, or a stale one that can't be removed, stops the command, saying so, instead of waiting
   chmod a-w "$ld"
   if (true > "$ld/probe") 2>/dev/null; then rm -f "$ld/probe"; chmod u+w "$ld"
@@ -1421,6 +1443,168 @@ for AD in $ADAPTERS; do section "adapter-$AD" sec_adapter "$AD"; done
   git --git-dir="$T/store.git" update-ref -d refs/heads/main
   expect "a published init whose branch was deleted isn't published again" 1 "no longer has the branch main" as fi2 agents
   [ -z "$(git --git-dir="$T/store.git" for-each-ref)" ] && ok "and the store still has no branch" || no "the deleted branch was published again"
+  # an init stopped by a group signal right as git commit starts on an unborn clone (no commits yet) must not leave
+  # store.md and the .keep files staged and blocking every later command or init
+  T="$W/firstinit-sig"; mkdir -p "$T/gbin"
+  git init -q --bare "$T/store.git"; git --git-dir="$T/store.git" symbolic-ref HEAD refs/heads/main
+  as fi3 setup --store "$T/store.git" --name fi3 >/dev/null
+  REAL_GIT=$(command -v git); REAL_RM=$(command -v rm)
+  cat > "$T/gbin/git" <<EOF
+#!/bin/sh
+case " \$* " in
+  (*" commit "*)
+    if [ -f "\$KILL_PID_FILE" ]; then
+      pg=\$(cat "\$KILL_PID_FILE"); '$REAL_RM' -f "\$KILL_PID_FILE"
+      kill -INT -"\$pg" 2>/dev/null || :
+      exit 130
+    fi ;;
+esac
+exec '$REAL_GIT' "\$@"
+EOF
+  chmod +x "$T/gbin/git"
+  if command -v perl >/dev/null 2>&1; then
+    out=$(HOME="$W/home-fi3" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+      AGENT_MAILBOX_NAME= KILL_PID_FILE="$T/pg" PATH="$T/gbin:$PATH" \
+      perl -e '$p = fork; defined $p or exit 127; if (!$p) { setpgrp(0, 0); exec @ARGV or exit 127 }
+        waitpid $p, 0; exit($? & 127 ? 128 + ($? & 127) : $? >> 8)' \
+      "$SH" -c 'echo $$ > "$KILL_PID_FILE"; exec "$@"' sh "$SH" "$CLI" init --title first 2>&1); rc=$?
+    cl=$(find "$W/home-fi3/.local/state/agent-mailbox/checkouts" -maxdepth 1 -mindepth 1 -type d | head -n 1)
+    staged=$(git -C "$cl" ls-files 2>/dev/null | tr '\n' ' ')
+    [ "$rc" = 130 ] && printf '%s\n' "$staged" | grep -q 'mailbox/store\.md' &&
+      ok "(init stopped as commit starts on an unborn clone leaves store.md staged)" ||
+      no "init-commit interrupt setup didn't produce expected staged unborn state (rc=$rc)" "staged=[$staged] out=[$out]"
+    expect "init after an interrupted unborn init starts the mailbox cleanly" 0 "initialized a mailbox at 'mailbox/'" as fi3 init --title second
+    expect "and the store has the second init's settings" 0 "^title: second$" git --git-dir="$T/store.git" show main:mailbox/store.md
+    # and a non-init command (agents) after an interrupted unborn init clears the staged debris too
+    git init -q --bare "$T/store2.git"; git --git-dir="$T/store2.git" symbolic-ref HEAD refs/heads/main
+    as fi4 setup --store "$T/store2.git" --name fi4 >/dev/null
+    HOME="$W/home-fi4" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+      AGENT_MAILBOX_NAME= KILL_PID_FILE="$T/pg2" PATH="$T/gbin:$PATH" \
+      perl -e '$p = fork; defined $p or exit 127; if (!$p) { setpgrp(0, 0); exec @ARGV or exit 127 }
+        waitpid $p, 0; exit($? & 127 ? 128 + ($? & 127) : $? >> 8)' \
+      "$SH" -c 'echo $$ > "$KILL_PID_FILE"; exec "$@"' sh "$SH" "$CLI" init --title first >/dev/null 2>&1
+    expect "agents after an interrupted unborn init doesn't mistake staged debris for a mailbox" 1 "no mailbox at 'mailbox/' yet" as fi4 agents
+  else
+    sk "init stopped as commit starts on an unborn clone (no perl)"
+  fi
+  # a damaged clone (empty .git/HEAD) inside a parent git repository (such as `git init ~`) must never let git walk
+  # upward into the parent repo and reset its staged changes, clear its unborn index, or delete its tags
+  T="$W/damaged-clone"; mkdir -p "$T/p1" "$T/p2"
+  git init -q --bare "$T/store.git"; git --git-dir="$T/store.git" symbolic-ref HEAD refs/heads/main
+  # case 1: parent repo with a commit, a staged change, and a tag (RED on main for reset --hard + tag cleanup)
+  git -C "$T/p1" init -q
+  git -C "$T/p1" config user.name p; git -C "$T/p1" config user.email p@example.invalid
+  echo base > "$T/p1/base.txt"; git -C "$T/p1" add base.txt; git -C "$T/p1" commit -q -m base
+  git -C "$T/p1" tag keep-tag
+  echo staged > "$T/p1/base.txt"; git -C "$T/p1" add base.txt
+  p1_head=$(git -C "$T/p1" rev-parse HEAD)
+  HOME="$T/p1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+    "$SH" "$CLI" setup --store "$T/store.git" --name fi5 >/dev/null
+  HOME="$T/p1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+    "$SH" "$CLI" init >/dev/null
+  cl1=$(find "$T/p1/.local/state/agent-mailbox/checkouts" -maxdepth 1 -mindepth 1 -type d | head -n 1)
+  : > "$cl1/.git/HEAD"
+  out=$(HOME="$T/p1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+    "$SH" "$CLI" agents 2>&1); rc=$?
+  [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "is damaged: remove it and run again; anything it hadn't published goes with it" &&
+    [ "$(git -C "$T/p1" rev-parse HEAD)" = "$p1_head" ] &&
+    [ "$(git -C "$T/p1" diff --cached --name-only)" = "base.txt" ] &&
+    [ "$(cat "$T/p1/base.txt")" = "staged" ] &&
+    git -C "$T/p1" show-ref -q --verify refs/tags/keep-tag &&
+    ok "a damaged clone inside a parent git repo fails cleanly without touching its HEAD, index or tags" ||
+    no "a damaged clone touched the parent repo or didn't report damaged (exit $rc)" \
+      "out=[$out] diff=[$(git -C "$T/p1" diff --cached --name-only)] tag=[$(git -C "$T/p1" tag)]"
+  # case 2: parent repo with NO commit yet and a staged file (.myrc)
+  git -C "$T/p2" init -q
+  echo rc > "$T/p2/.myrc"; git -C "$T/p2" add .myrc
+  HOME="$T/p2" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+    "$SH" "$CLI" setup --store "$T/store.git" --name fi6 >/dev/null
+  HOME="$T/p2" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+    "$SH" "$CLI" agents >/dev/null 2>&1
+  cl2=$(find "$T/p2/.local/state/agent-mailbox/checkouts" -maxdepth 1 -mindepth 1 -type d | head -n 1)
+  : > "$cl2/.git/HEAD"
+  out=$(HOME="$T/p2" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+    "$SH" "$CLI" agents 2>&1); rc=$?
+  [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "is damaged: remove it and run again; anything it hadn't published goes with it" &&
+    [ "$(git -C "$T/p2" ls-files)" = ".myrc" ] &&
+    ok "a damaged clone inside an unborn parent git repo fails cleanly without emptying its index" ||
+    no "a damaged clone emptied the unborn parent repo's index or didn't report damaged (exit $rc)" \
+      "out=[$out] ls-files=[$(git -C "$T/p2" ls-files)]"
+  # case 3: damaged clone under a state path containing ':' (where GIT_CEILING_DIRECTORIES can't be set)
+  mkdir -p "$T/p3"
+  git -C "$T/p3" init -q
+  git -C "$T/p3" config user.name p; git -C "$T/p3" config user.email p@example.invalid
+  echo base > "$T/p3/base.txt"; git -C "$T/p3" add base.txt; git -C "$T/p3" commit -q -m base
+  git -C "$T/p3" tag keep-tag
+  echo staged > "$T/p3/base.txt"; git -C "$T/p3" add base.txt
+  p3_head=$(git -C "$T/p3" rev-parse HEAD)
+  HOME="$T/p3" XDG_CONFIG_HOME= XDG_STATE_HOME="$T/p3/st:1" AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+    "$SH" "$CLI" setup --store "$T/store.git" --name fi7 >/dev/null
+  HOME="$T/p3" XDG_CONFIG_HOME= XDG_STATE_HOME="$T/p3/st:1" AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+    "$SH" "$CLI" agents >/dev/null 2>&1
+  cl3=$(find "$T/p3/st:1/agent-mailbox/checkouts" -maxdepth 1 -mindepth 1 -type d | head -n 1)
+  : > "$cl3/.git/HEAD"
+  out=$(HOME="$T/p3" XDG_CONFIG_HOME= XDG_STATE_HOME="$T/p3/st:1" AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+    "$SH" "$CLI" agents 2>&1); rc=$?
+  [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "is damaged: remove it and run again; anything it hadn't published goes with it" &&
+    [ "$(git -C "$T/p3" rev-parse HEAD)" = "$p3_head" ] &&
+    [ "$(git -C "$T/p3" diff --cached --name-only)" = "base.txt" ] &&
+    [ "$(cat "$T/p3/base.txt")" = "staged" ] &&
+    git -C "$T/p3" show-ref -q --verify refs/tags/keep-tag &&
+    ok "a damaged clone under a state path with ':' fails cleanly without touching the parent repo" ||
+    no "a damaged clone under a ':' state path touched the parent repo or didn't report damaged (exit $rc)" \
+      "out=[$out] diff=[$(git -C "$T/p3" diff --cached --name-only)] tag=[$(git -C "$T/p3" tag)]"
+  # case 3b: git printing warnings or a trace on stderr doesn't make a healthy clone look damaged
+  mkdir -p "$T/p5"
+  HOME="$T/p5" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+    "$SH" "$CLI" setup --store "$T/store.git" --name fi9 >/dev/null
+  HOME="$T/p5" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+    "$SH" "$CLI" agents >/dev/null 2>&1
+  out=$(HOME="$T/p5" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+    GIT_TRACE=1 "$SH" "$CLI" agents 2>&1); rc=$?
+  [ "$rc" = 0 ] && ! printf '%s\n' "$out" | grep -q "is damaged" &&
+    ok "a healthy clone works when git writes a trace to stderr" ||
+    no "a healthy clone failed under GIT_TRACE=1 (exit $rc)" "$(printf '%s\n' "$out" | grep -v '^[0-9:. ]*trace' | head -n 5)"
+  # case 3c: a damaged clone with no repository above it is reported damaged; a healthy clone git refuses for another
+  # reason (here a broken config line) gets git's own message, not "damaged: remove it"
+  mkdir -p "$T/p6"
+  HOME="$T/p6" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+    "$SH" "$CLI" setup --store "$T/store.git" --name fi10 >/dev/null
+  HOME="$T/p6" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+    "$SH" "$CLI" agents >/dev/null 2>&1
+  cl6=$(find "$T/p6/.local/state/agent-mailbox/checkouts" -maxdepth 1 -mindepth 1 -type d | head -n 1)
+  cp "$cl6/.git/config" "$T/p6/config.keep"
+  printf '[core\n' >> "$cl6/.git/config"
+  out=$(HOME="$T/p6" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+    "$SH" "$CLI" agents 2>&1); rc=$?
+  [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "bad config" && ! printf '%s\n' "$out" | grep -q "is damaged" &&
+    ok "a clone git refuses over a broken config line reports git's reason, not that the clone is damaged" ||
+    no "a broken config line was reported as a damaged clone, or without git's reason (exit $rc)" "$out"
+  cp "$T/p6/config.keep" "$cl6/.git/config"
+  : > "$cl6/.git/HEAD"
+  out=$(HOME="$T/p6" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+    "$SH" "$CLI" agents 2>&1); rc=$?
+  [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "is damaged: remove it and run again" &&
+    ok "a damaged clone with no repository above it is reported damaged" ||
+    no "a damaged clone with no parent repo wasn't reported damaged (exit $rc)" "$out"
+  # case 4: git keeps its usual repository-ownership check on clones owned by another account
+  if [ "$(id -u)" = 0 ]; then
+    mkdir -p "$T/p4"
+    HOME="$T/p4" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+      "$SH" "$CLI" setup --store "$T/store.git" --name fi8 >/dev/null
+    HOME="$T/p4" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+      "$SH" "$CLI" agents >/dev/null 2>&1
+    cl4=$(find "$T/p4/.local/state/agent-mailbox/checkouts" -maxdepth 1 -mindepth 1 -type d | head -n 1)
+    chown -R 1000:1000 "$cl4"
+    out=$(HOME="$T/p4" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+      GIT_CONFIG_NOSYSTEM=1 "$SH" "$CLI" agents 2>&1); rc=$?
+    [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -Eq "fatal: (detected dubious ownership|unsafe repository)" &&
+      printf '%s\n' "$out" | grep -q "safe.directory" &&
+      ok "a clone owned by another account is refused by git's repository-ownership check, saying why" ||
+      no "a clone owned by another account wasn't refused with dubious ownership (exit $rc)" "out=[$out]"
+  else
+    sk "a clone owned by another account is refused by git's repository-ownership check (not root)"
+  fi
   }
   section git-first-init sec_git_first_init git
   sec_git_foreign_history() {
@@ -1434,11 +1618,17 @@ for AD in $ADAPTERS; do section "adapter-$AD" sec_adapter "$AD"; done
   else
     as ir1 init --title loser >/dev/null 2>&1; chmod -R u+w "$T/store.git/objects" "$T/store.git/refs"
     as ir2 init --title winner >/dev/null; tip=$(git --git-dir="$T/store.git" rev-parse main)
-    expect "the loser's next command drops its unpublished init, saying so, and works" 0 \
-      "dropped an init this clone made earlier but never published.*started the mailbox at 'mailbox/'" as ir1 agents
+    out_di=$(as ir1 agents 2>&1); rc_di=$?
+    [ "$rc_di" = 0 ] && printf '%s\n' "$out_di" | grep -q "dropped an init this clone made earlier but never published.*started the mailbox at 'mailbox/'" &&
+      ! printf '%s\n' "$out_di" | grep -q "publishing" &&
+      ok "the loser's next command drops its unpublished init, saying so, and works without publishing" ||
+      no "dropped init command failed or printed publishing (exit $rc_di)" "$out_di"
     [ "$(git --git-dir="$T/store.git" rev-parse main)" = "$tip" ] && ok "and leaves the store as it was" ||
       no "a dropped init changed the store" "$(git --git-dir="$T/store.git" log --format=%s main)"
-    expect "after which commands work" 0 "^register: ir1 " as ir1 register --kind t --about t --no-key
+    out_ir=$(as ir1 register --kind t --about t --no-key 2>&1); rc_ir=$?
+    [ "$rc_ir" = 0 ] && printf '%s\n' "$out_ir" | grep -q "^register: ir1 " && ! printf '%s\n' "$out_ir" | grep -q "publishing" &&
+      ok "after which commands work without trying to republish" ||
+      no "command after dropped init failed or tried to publish (exit $rc_ir)" "$out_ir"
     expect "on the winner's mailbox" 0 "^title: winner$" git --git-dir="$T/store.git" show main:mailbox/store.md
   fi
   # the same on a branch that already had a commit (a repository made with a README): the lost init would conflict
@@ -1764,8 +1954,8 @@ agent-mailbox: another agent-mailbox command (pid 1) x" "$SH" "$CLI" doctor
   echo real | as rw1 send rw3 real-s1 - >/dev/null 2>&1
   out=$(as rw3 list 2>&1); rc=$?
   [ "$rc" = 0 ] && printf '%s\n' "$out" | grep -q "rw1-real-s1\.md" &&
-    ! printf '%s\n' "$out" | grep -q "extra-e" &&
-    printf '%s\n' "$out" | grep -q "the store's branch was rewound; 1 commit(s) the store's branch no longer has were dropped from this copy, not republished" &&
+    ! printf '%s\n' "$out" | grep -q "rw1-extra-e\.md" &&
+    printf '%s\n' "$out" | grep -q "the store's branch was rewound; 1 commit(s) the store's branch no longer has were dropped from this copy, not republished (extra-e)" &&
     ! printf '%s\n' "$out" | grep -q "publishing" &&
     ok "diverged rewind drops the old ref's commit and reads the restored store's branch" ||
     no "diverged rewind failed or republished E (exit $rc)" "$out"
@@ -1905,6 +2095,287 @@ exec "$real" "$@"
     ok "ad_push does not use --force-with-lease when HEAD does not descend from origin/main" ||
     no "ad_push overwrote the store from a non-descendant HEAD" "$(git --git-dir="$S" rev-parse refs/heads/main) vs $t_oid"
   git -C "$Crw3" reset -q --hard "$t_oid"
+  # (j) send whose store branch is deleted between sync and push exits 4 with consistent recovery advice (not both
+  # "delete <clone>" and "don't resend"), does not recreate the branch, and restoring the branch publishes the message
+  r_pre_j=$(git --git-dir="$S" rev-parse refs/heads/main)
+  mkdir -p "$T/delpush"
+  printf '#!/bin/sh
+real="%s"; store="%s"; stamp="%s/done"
+case " $* " in
+  (*" push "*)
+    if [ ! -e "$stamp" ]; then
+      : > "$stamp"
+      "$real" --git-dir="$store" update-ref -d refs/heads/main
+    fi ;;
+esac
+exec "$real" "$@"
+' "$(command -v git)" "$S" "$T/delpush" > "$T/delpush/git"
+  chmod +x "$T/delpush/git"
+  out=$(echo delsend | env PATH="$T/delpush:$PATH" HOME="$W/home-rw1" "$SH" "$CLI" send rw2 del-mid - 2>&1); rc=$?
+  [ "$rc" = 4 ] &&
+    printf '%s\n' "$out" | grep -q "the store no longer has the branch main" &&
+    printf '%s\n' "$out" | grep -q "keep .* and re-run" &&
+    printf '%s\n' "$out" | grep -q "delete .* and send again" &&
+    ! printf '%s\n' "$out" | grep -q "don't resend" &&
+    ! git --git-dir="$S" show-ref -q --verify refs/heads/main &&
+    ok "send whose store branch is deleted between sync and push exits 4 with consistent recovery advice" ||
+    no "branch-deleted mid-send failed or contradicted itself (exit $rc)" "$out | refs=$(git --git-dir="$S" show-ref)"
+  git --git-dir="$S" update-ref refs/heads/main "$r_pre_j"
+  expect "keeping the clone and re-running after the branch is restored publishes the saved send" 0 "publishing 1 commit" as rw1 agents
+  expect "rw2 receives the message saved when the branch was deleted mid-send" 0 "rw1-del-mid\.md" as rw2 list
+  # (k) kill between ad_pull's fetch and rebase keeps refs/remotes/origin/main at pre so the next command still drops
+  # the rewound commit instead of republishing it
+  r_pre_k=$(git --git-dir="$S" rev-parse refs/heads/main)
+  echo dropkill | as rw1 send rw2 drop-kill - >/dev/null 2>&1
+  as rw2 list >/dev/null 2>&1
+  k_pre=$(git --git-dir="$S" rev-parse refs/heads/main)
+  git -C "$T/admin" fetch -q && git -C "$T/admin" reset -q --hard "$r_pre_k" && git -C "$T/admin" push -q --force origin main
+  mkdir -p "$T/killrb"
+  printf '#!/bin/sh
+real="%s"; kp="%s/pid"; stamp="%s/done"
+case " $* " in
+  (*" rebase "*)
+    if [ ! -e "$stamp" ]; then
+      : > "$stamp"
+      p=$(cat "$kp" 2>/dev/null)
+      gp=$(ps -o ppid= -p "$PPID" 2>/dev/null | tr -d " ")
+      [ -z "$gp" ] || kill -KILL "$gp" 2>/dev/null
+      [ -z "$p" ] || kill -KILL "$p" 2>/dev/null
+      kill -KILL "$PPID" 2>/dev/null
+      exit 137
+    fi ;;
+esac
+exec "$real" "$@"
+' "$(command -v git)" "$T/killrb" "$T/killrb" > "$T/killrb/git"
+  chmod +x "$T/killrb/git"
+  env PATH="$T/killrb:$PATH" HOME="$W/home-rw2" "$SH" -c 'echo $$ > "$1"; exec "$2" "$3" list' _ "$T/killrb/pid" "$SH" "$CLI" >/dev/null 2>&1
+  [ -e "$T/killrb/done" ] && [ "$(git -C "$Crw2" show-ref --verify -s refs/remotes/origin/main)" = "$k_pre" ] &&
+    ok "a kill between ad_pull fetch and rebase leaves refs/remotes/origin/main at pre" ||
+    no "kill between fetch and rebase moved refs/remotes/origin/main" "done=$(ls "$T/killrb/done" 2>&1) origin=$(git -C "$Crw2" show-ref --verify -s refs/remotes/origin/main) want=$k_pre"
+  out=$(as rw2 agents 2>&1); rc=$?
+  [ "$rc" = 0 ] &&
+    printf '%s\n' "$out" | grep -q "the store's branch was rewound; 1 commit(s) the store's branch no longer has were dropped from this copy, not republished" &&
+    ! printf '%s\n' "$out" | grep -q "publishing" &&
+    [ "$(git --git-dir="$S" rev-parse refs/heads/main)" = "$r_pre_k" ] &&
+    [ -z "$(git --git-dir="$S" ls-tree -r --name-only main | grep drop-kill)" ] &&
+    ok "and the next command after a mid-sync kill still drops the rewound commit instead of republishing" ||
+    no "next command after mid-sync kill republished or missed rewind (exit $rc)" "$out | tip=$(git --git-dir="$S" rev-parse refs/heads/main)"
+  # (l) rewind warning lists dropped commit subjects (cleaned and capped), and says "made under this name" with
+  # ad_unstick's re-run wording only for commits under this name (singular & plural)
+  r_pre_l=$(git --git-dir="$S" rev-parse refs/heads/main)
+  echo own1 | as rw1 send rw2 own-drop - >/dev/null 2>&1
+  as rw2 list >/dev/null 2>&1
+  git -C "$T/admin" fetch -q && git -C "$T/admin" reset -q --hard "$r_pre_l" && git -C "$T/admin" push -q --force origin main
+  out1=$(as rw1 agents 2>&1); rc1=$?
+  [ "$rc1" = 0 ] &&
+    printf '%s\n' "$out1" | grep -q "mail(to-rw2): own-drop" &&
+    printf '%s\n' "$out1" | grep -q "1 of them was made under this name: send that mail again, consume it again, or re-run update or register if still needed" &&
+    ok "rewind warning names dropped commit subject and says 1 of them was made under this name" ||
+    no "own dropped commit warning missing subject or updated wording (exit $rc1)" "$out1"
+  out2=$(as rw2 agents 2>&1); rc2=$?
+  [ "$rc2" = 0 ] &&
+    printf '%s\n' "$out2" | grep -q "mail(to-rw2): own-drop" &&
+    ! printf '%s\n' "$out2" | grep -q "made under this name" &&
+    ok "rewind warning lists another agent's dropped subject without saying made under this name" ||
+    no "other agent's dropped commit warning wrong (exit $rc2)" "$out2"
+  # plural: 2 commits made under this name say "2 of them were made under this name"
+  r_pre_lp=$(git --git-dir="$S" rev-parse refs/heads/main)
+  echo own2a | as rw1 send rw2 own-drop2a - >/dev/null 2>&1
+  echo own2b | as rw1 send rw2 own-drop2b - >/dev/null 2>&1
+  git -C "$T/admin" fetch -q && git -C "$T/admin" reset -q --hard "$r_pre_lp" && git -C "$T/admin" push -q --force origin main
+  outp=$(as rw1 agents 2>&1); rcp=$?
+  [ "$rcp" = 0 ] &&
+    printf '%s\n' "$outp" | grep -q "2 of them were made under this name: send that mail again, consume it again, or re-run update or register if still needed" &&
+    ok "rewind warning uses plural when 2 dropped commits were made under this name" ||
+    no "plural own dropped commits warning wrong (exit $rcp)" "$outp"
+  # control characters and long subjects from the store are cleaned and capped in the rewind warning
+  r_pre_lc=$(git --git-dir="$S" rev-parse refs/heads/main)
+  git -C "$T/admin" fetch -q && git -C "$T/admin" reset -q --hard "$r_pre_lc"
+  longs="subj-$(printf 'a%.0s' $(seq 1 240))"
+  printf 'x\n' > "$T/admin/mailbox/inbox/rw2/note-esc.txt"
+  git -C "$T/admin" add mailbox/inbox/rw2/note-esc.txt
+  git -C "$T/admin" -c user.name=ext -c user.email=ext@example.invalid commit -qm "$(printf '\033[31m%s' "$longs")"
+  git -C "$T/admin" push -q origin main
+  as rw2 list >/dev/null 2>&1
+  git -C "$T/admin" reset -q --hard "$r_pre_lc" && git -C "$T/admin" push -q --force origin main
+  outc=$(as rw2 agents 2>&1); rcc=$?
+  rwline=$(printf '%s\n' "$outc" | grep "the store's branch was rewound")
+  [ "$rcc" = 0 ] && [ -n "$rwline" ] &&
+    printf '%s\n' "$rwline" | grep -q '\\x1b\[31msubj-' &&
+    printf '%s\n' "$rwline" | grep -q '\.\.\.)' &&
+    ! printf '%s\n' "$rwline" | LC_ALL=C grep -q "$(printf '\033')" &&
+    ok "rewind warning escapes control bytes and caps long dropped commit subjects" ||
+    no "rewind warning did not clean/cap dropped subject (exit $rcc)" "$outc"
+  # (m) fresh refs/remotes/origin/main.lock makes ad_pull fail loudly (exit 1 with git's error), NOT false "publishing" + exit 4
+  echo lk1 | as rw2 send rw1 lk-msg - >/dev/null 2>&1
+  mkdir -p "$Crw1/.git/refs/remotes/origin"
+  : > "$Crw1/.git/refs/remotes/origin/main.lock"
+  outlk=$(echo lk2 | as rw1 send rw2 lk-fail - 2>&1); rclk=$?
+  rm -f "$Crw1/.git/refs/remotes/origin/main.lock"
+  [ "$rclk" = 1 ] && ! printf '%s\n' "$outlk" | grep -q "publishing" &&
+    printf '%s\n' "$outlk" | grep -q "can't update from the store:" &&
+    ok "fresh origin/main.lock makes ad_pull fail exit 1 loudly without false publishing" ||
+    no "fresh origin/main.lock didn't fail exit 1 loudly (exit $rclk)" "$outlk"
+  as rw1 list >/dev/null 2>&1
+  # (n) SIGKILL right at ad_pull's tracking update-ref after a rewind rebase completes: next command advances origin/main,
+  # emits the rewind warning (with the dropped commit's subject) once without republishing, and the command after is quiet
+  r_pre_n=$(git --git-dir="$S" rev-parse refs/heads/main)
+  echo rwn1 | as rw1 send rw2 rwn-drop - >/dev/null 2>&1
+  as rw2 list >/dev/null 2>&1
+  git -C "$T/admin" fetch -q && git -C "$T/admin" reset -q --hard "$r_pre_n" && git -C "$T/admin" push -q --force origin main
+  mkdir -p "$T/killur1"
+  printf '#!/bin/sh
+real="%s"; kp="%s/pid"; stamp="%s/done"
+case " $* " in
+  (*" update-ref refs/remotes/origin/main "*)
+    if [ ! -e "$stamp" ]; then
+      : > "$stamp"
+      p=$(cat "$kp" 2>/dev/null)
+      gp=$(ps -o ppid= -p "$PPID" 2>/dev/null | tr -d " ")
+      [ -z "$gp" ] || kill -KILL "$gp" 2>/dev/null
+      [ -z "$p" ] || kill -KILL "$p" 2>/dev/null
+      kill -KILL "$PPID" 2>/dev/null
+      exit 137
+    fi ;;
+esac
+exec "$real" "$@"
+' "$(command -v git)" "$T/killur1" "$T/killur1" > "$T/killur1/git"
+  chmod +x "$T/killur1/git"
+  env PATH="$T/killur1:$PATH" HOME="$W/home-rw2" "$SH" -c 'echo $$ > "$1"; exec "$2" "$3" list' _ "$T/killur1/pid" "$SH" "$CLI" >/dev/null 2>&1
+  outn=$(as rw2 agents 2>&1); rcn=$?
+  outn2=$(as rw2 agents 2>&1); rcn2=$?
+  [ -e "$T/killur1/done" ] && [ "$rcn" = 0 ] && [ "$rcn2" = 0 ] &&
+    ! printf '%s\n' "$outn" | grep -q "publishing" &&
+    [ "$(printf '%s\n' "$outn" | grep -c "the store's branch was rewound")" = 1 ] &&
+    printf '%s\n' "$outn" | grep -q "rwn-drop" &&
+    ! printf '%s\n' "$outn2" | grep -q "was rewound" &&
+    ! printf '%s\n' "$outn2" | grep -q "publishing" &&
+    [ "$(git --git-dir="$S" rev-parse refs/heads/main)" = "$r_pre_n" ] &&
+    [ "$(git -C "$Crw2" show-ref --verify -s refs/remotes/origin/main)" = "$r_pre_n" ] &&
+    ok "SIGKILL at update-ref after rewind rebase warns once with subject without republishing, and next command is quiet" ||
+    no "SIGKILL at update-ref after rewind rebase broke next command (exit $rcn/$rcn2)" "done=$(ls "$T/killur1/done" 2>&1) out=[$outn] out2=[$outn2]"
+  # (o) durable fetched checkpoint (addendum): SIGKILL after fast-forward from A to B (before origin/main advances from
+  # A to B), then store rewinds to A: next command uses leftover refs/agent-mailbox/fetched to detect the rewind and
+  # drop B with a warning instead of republishing B (RED on 8debaee)
+  r_pre_o=$(git --git-dir="$S" rev-parse refs/heads/main)
+  as rw2 list >/dev/null 2>&1
+  echo ffdrop | as rw1 send rw2 ff-ckpt-drop - >/dev/null 2>&1
+  r_b_o=$(git --git-dir="$S" rev-parse refs/heads/main)
+  mkdir -p "$T/killff"
+  printf '#!/bin/sh
+real="%s"; kp="%s/pid"; stamp="%s/done"
+case " $* " in
+  (*" update-ref refs/remotes/origin/main "*)
+    if [ ! -e "$stamp" ]; then
+      : > "$stamp"
+      p=$(cat "$kp" 2>/dev/null)
+      gp=$(ps -o ppid= -p "$PPID" 2>/dev/null | tr -d " ")
+      [ -z "$gp" ] || kill -KILL "$gp" 2>/dev/null
+      [ -z "$p" ] || kill -KILL "$p" 2>/dev/null
+      kill -KILL "$PPID" 2>/dev/null
+      exit 137
+    fi ;;
+esac
+exec "$real" "$@"
+' "$(command -v git)" "$T/killff" "$T/killff" > "$T/killff/git"
+  chmod +x "$T/killff/git"
+  env PATH="$T/killff:$PATH" HOME="$W/home-rw2" "$SH" -c 'echo $$ > "$1"; exec "$2" "$3" list' _ "$T/killff/pid" "$SH" "$CLI" >/dev/null 2>&1
+  [ -e "$T/killff/done" ] &&
+    [ "$(git -C "$Crw2" rev-parse HEAD)" = "$r_b_o" ] &&
+    [ "$(git -C "$Crw2" show-ref --verify -s refs/remotes/origin/main)" = "$r_pre_o" ] &&
+    [ "$(git -C "$Crw2" show-ref --verify -s refs/agent-mailbox/fetched)" = "$r_b_o" ] &&
+    ok "(SIGKILL after fast-forward left HEAD=B, origin/main=A, fetched=B)" ||
+    no "fast-forward SIGKILL setup failed" "head=$(git -C "$Crw2" rev-parse HEAD) orig=$(git -C "$Crw2" show-ref --verify -s refs/remotes/origin/main) f=$(git -C "$Crw2" show-ref --verify -s refs/agent-mailbox/fetched)"
+  git -C "$T/admin" fetch -q && git -C "$T/admin" reset -q --hard "$r_pre_o" && git -C "$T/admin" push -q --force origin main
+  outo=$(as rw2 agents 2>&1); rco=$?
+  [ "$rco" = 0 ] &&
+    printf '%s\n' "$outo" | grep -q "the store's branch was rewound" &&
+    ! printf '%s\n' "$outo" | grep -q "publishing" &&
+    [ "$(git --git-dir="$S" rev-parse refs/heads/main)" = "$r_pre_o" ] &&
+    [ "$(git -C "$Crw2" rev-parse HEAD)" = "$r_pre_o" ] &&
+    ok "leftover fetched checkpoint drops B on rewind after fast-forward SIGKILL instead of republishing it" ||
+    no "fast-forward SIGKILL + rewind republished B or missed rewind (exit $rco)" "out=[$outo] tip=$(git --git-dir="$S" rev-parse refs/heads/main) want=$r_pre_o"
+  # (p) unborn-HEAD reset update-ref: a clone opened before any branch exists resets onto the branch once another agent
+  # initializes it, and its next command does NOT print "publishing"
+  S_UB="$T/unborn-sync.git"; git init -q --bare "$S_UB"; git --git-dir="$S_UB" symbolic-ref HEAD refs/heads/main
+  for a in ubs1 ubs2; do as $a setup --store "$S_UB" --name $a >/dev/null; done
+  as ubs1 agents >/dev/null 2>&1 || :
+  as ubs2 init >/dev/null 2>&1
+  outub1=$(as ubs1 agents 2>&1); rcub1=$?
+  outub2=$(as ubs1 agents 2>&1); rcub2=$?
+  [ "$rcub1" = 0 ] && [ "$rcub2" = 0 ] && ! printf '%s\n%s\n' "$outub1" "$outub2" | grep -q "publishing" &&
+    ok "unborn-HEAD clone synced onto new branch doesn't try to republish" ||
+    no "unborn-HEAD clone printed publishing (rc=$rcub1/$rcub2)" "$outub1 | $outub2"
+  # (q) branch-deleted with unpublished commit: ad_sync die path and AD_LEFTOVER ad_push path both say "then run this one again"
+  r_pre_q=$(git --git-dir="$S" rev-parse refs/heads/main)
+  as rw1 agents >/dev/null 2>&1
+  printf '#!/bin/sh\nexit 1\n' > "$S/hooks/pre-receive"; chmod +x "$S/hooks/pre-receive"
+  echo q1 | env PATH="$T/fast:$PATH" HOME="$W/home-rw1" "$SH" "$CLI" send rw2 q-left - >/dev/null 2>&1 || :
+  rm -f "$S/hooks/pre-receive"
+  git --git-dir="$S" update-ref -d refs/heads/main
+  outq1=$(as rw1 list 2>&1); rcq1=$?
+  [ "$rcq1" = 1 ] && printf '%s\n' "$outq1" | grep -q "the store no longer has the branch main" &&
+    printf '%s\n' "$outq1" | grep -q "then run this one again" &&
+    ok "ad_sync branch-deleted error with unpublished commits says then run this one again" ||
+    no "ad_sync branch-deleted error missing 'then run this one again' (exit $rcq1)" "$outq1"
+  git --git-dir="$S" update-ref refs/heads/main "$r_pre_q"
+  # AD_LEFTOVER path: branch exists during ad_sync's pull, then deleted during leftover push
+  rm -f "$T/delpush/done"
+  outq2=$(echo q2 | env PATH="$T/delpush:$PATH" HOME="$W/home-rw1" "$SH" "$CLI" send rw2 q-second - 2>&1); rcq2=$?
+  [ "$rcq2" = 4 ] && printf '%s\n' "$outq2" | grep -q "this command wrote nothing:" &&
+    printf '%s\n' "$outq2" | grep -q "then run this one again" &&
+    ok "AD_LEFTOVER branch-deleted error says this command wrote nothing and then run this one again" ||
+    no "AD_LEFTOVER branch-deleted error missing expected text (exit $rcq2)" "$outq2"
+  git --git-dir="$S" update-ref refs/heads/main "$r_pre_q"
+  as rw1 agents >/dev/null 2>&1
+  # (r) a rewind with a new commit N on top, and the command replaying it killed before recording the store's tip: the
+  # next command must not take N for this clone's own. Then the store either rewinds again (dropping N) or another agent
+  # consumes N; either way N is never published again
+  for rmode in rewind consume; do
+    T="$W/rwkill-$rmode"; mkdir -p "$T/kb"; git init -q --bare "$T/store.git"; git --git-dir="$T/store.git" symbolic-ref HEAD refs/heads/main
+    for a in "rk1$rmode" "rk2$rmode" "rk3$rmode"; do as $a setup --store "$T/store.git" --name $a >/dev/null; done
+    as "rk1$rmode" init >/dev/null
+    for a in "rk1$rmode" "rk2$rmode" "rk3$rmode"; do as $a register --kind t --about t --no-key >/dev/null 2>&1; as $a agents >/dev/null 2>&1; done
+    r_a=$(git --git-dir="$T/store.git" rev-parse main)
+    echo d | as "rk1$rmode" send "rk2$rmode" rk-dropped - >/dev/null 2>&1
+    as "rk3$rmode" agents >/dev/null 2>&1
+    git clone -q "$T/store.git" "$T/admin" && git -C "$T/admin" reset -q --hard "$r_a" && git -C "$T/admin" push -q --force origin main
+    echo n | as "rk1$rmode" send "rk2$rmode" rk-new - >/dev/null 2>&1
+    r_n=$(git --git-dir="$T/store.git" rev-parse main)
+    printf '#!/bin/sh
+real="%s"; kp="%s/pid"; stamp="%s/done"
+case " $* " in
+  (*" update-ref refs/remotes/origin/main "*)
+    if [ ! -e "$stamp" ]; then
+      : > "$stamp"
+      p=$(cat "$kp" 2>/dev/null)
+      gp=$(ps -o ppid= -p "$PPID" 2>/dev/null | tr -d " ")
+      [ -z "$gp" ] || kill -KILL "$gp" 2>/dev/null
+      [ -z "$p" ] || kill -KILL "$p" 2>/dev/null
+      kill -KILL "$PPID" 2>/dev/null
+      exit 137
+    fi ;;
+esac
+exec "$real" "$@"
+' "$(command -v git)" "$T/kb" "$T/kb" > "$T/kb/git"
+    chmod +x "$T/kb/git"
+    env PATH="$T/kb:$PATH" HOME="$W/home-rk3$rmode" "$SH" -c 'echo $$ > "$1"; exec "$2" "$3" agents' _ "$T/kb/pid" "$SH" "$CLI" >/dev/null 2>&1
+    if [ "$rmode" = rewind ]; then
+      git -C "$T/admin" fetch -q && git -C "$T/admin" reset -q --hard "$r_a" && git -C "$T/admin" push -q --force origin main
+    else
+      nf=$(git --git-dir="$T/store.git" ls-tree -r --name-only main "mailbox/inbox/rk2$rmode/" | grep rk-new)
+      as "rk2$rmode" consume "${nf##*/}" >/dev/null 2>&1
+    fi
+    r_b=$(git --git-dir="$T/store.git" rev-parse main)
+    outr=$(as "rk3$rmode" agents 2>&1); rcr=$?
+    outr2=$(as "rk3$rmode" agents 2>&1); rcr2=$?
+    [ -e "$T/kb/done" ] && [ "$rcr" = 0 ] && [ "$rcr2" = 0 ] && [ "$r_n" != "$r_a" ] &&
+      ! printf '%s\n%s\n' "$outr" "$outr2" | grep -q "publishing" &&
+      [ "$(git --git-dir="$T/store.git" rev-parse main)" = "$r_b" ] &&
+      [ -z "$(git --git-dir="$T/store.git" ls-tree -r --name-only main "mailbox/inbox/rk2$rmode/" | grep rk-)" ] &&
+      ok "a rewind replay killed before recording the store's tip, then the store's N $rmode: N isn't published again" ||
+      no "a killed rewind replay republished N after the store's N $rmode (exit $rcr/$rcr2)" "out=[$outr] out2=[$outr2] store=$(git --git-dir="$T/store.git" log --format=%s main | tr '\n' '|')"
+  done
   }
   section git-foreign-history sec_git_foreign_history git
 
@@ -1973,6 +2444,485 @@ exec "$real" "$@"
     ok "and the first message is in the store" || no "the leftover first message wasn't published" "$(git --git-dir="$T/store.git" ls-tree -r --name-only main)"
   }
   section git-unpublished sec_git_unpublished git
+
+  sec_git_signal_push() {
+  echo "== git: a stop signal after git commit reports exit 4 or success, never silent 130"
+  T="$W/sigpush"; mkdir -p "$T"; fast_sleep
+  git init -q --bare "$T/store.git"; git --git-dir="$T/store.git" symbolic-ref HEAD refs/heads/main
+  for a in sp1 sp2; do as $a setup --store "$T/store.git" --name $a >/dev/null; done
+  as sp1 init >/dev/null
+  for a in sp1 sp2; do as $a register --kind t --about t --no-key >/dev/null 2>&1; done
+  printf 'body\n' > "$T/m"
+  # run_pid <agent> <pidfile> <args...>: run CLI with its own PID written to <pidfile> before exec
+  run_pid() { _a=$1 _pf=$2; shift 2
+    HOME="$W/home-$_a" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+      AGENT_MAILBOX_NAME= KILL_PID_FILE="$_pf" PATH="$T/fast:$PATH" \
+      "$SH" -c 'echo $$ > "$KILL_PID_FILE"; exec "$@"' sh "$SH" "$CLI" "$@"; }
+  # 1. pre-receive hook TERMs the command and rejects push -> must exit 4 with "written locally, not published"
+  cat > "$T/store.git/hooks/pre-receive" <<'EOF'
+#!/bin/sh
+if [ -f "$KILL_PID_FILE" ]; then
+  pid=$(cat "$KILL_PID_FILE")
+  rm -f "$KILL_PID_FILE"
+  kill -TERM "$pid" 2>/dev/null || :
+fi
+exit 1
+EOF
+  chmod +x "$T/store.git/hooks/pre-receive"
+  out=$(run_pid sp1 "$T/p1" send sp2 sigpre "$T/m" 2>&1); rc=$?
+  [ "$rc" = 4 ] && printf '%s\n' "$out" | grep -q "written locally, and the push may or may not have reached the store (stopped by a signal)" &&
+    printf '%s\n' "$out" | grep -q "don't resend" &&
+    ok "send TERMed during pre-receive exits 4 with unpublished notice" ||
+    no "send TERMed during pre-receive did not exit 4 with notice (exit $rc)" "$out"
+  rm -f "$T/store.git/hooks/pre-receive"
+  expect "and nothing is in sp2's inbox before follow-up" 3 "no mail for sp2" as sp2 list
+  [ -z "$(find "$W/home-sp1/.local/state/agent-mailbox/locks" -name lock 2>/dev/null)" ] &&
+    ok "and the clone lock was released" || no "clone lock left behind after signal during push"
+  expect "a follow-up command publishes the saved send once" 0 "publishing 1 commit" as sp1 agents
+  expect "and sp2 receives exactly that message" 0 "-sp1-sigpre\.md$" as sp2 list
+  # 2. post-receive hook TERMs the command after push already landed -> must exit 0 and report "sent ..."
+  cat > "$T/store.git/hooks/post-receive" <<'EOF'
+#!/bin/sh
+if [ -f "$KILL_PID_FILE" ]; then
+  pid=$(cat "$KILL_PID_FILE")
+  rm -f "$KILL_PID_FILE"
+  kill -TERM "$pid" 2>/dev/null || :
+fi
+exit 0
+EOF
+  chmod +x "$T/store.git/hooks/post-receive"
+  out=$(run_pid sp1 "$T/p2" send sp2 sigpost "$T/m" 2>&1); rc=$?
+  rm -f "$T/store.git/hooks/post-receive"
+  [ "$rc" = 0 ] && printf '%s\n' "$out" | grep -q "^sent mailbox/inbox/sp2/.*-sp1-sigpost\.md$" &&
+    ok "send TERMed in post-receive (push landed) exits 0 and prints sent" ||
+    no "send TERMed in post-receive did not report sent cleanly (exit $rc)" "$out"
+  expect "sp2 received sigpost" 0 "-sp1-sigpost\.md$" as sp2 list
+  out=$(as sp1 agents 2>&1); rc=$?
+  [ "$rc" = 0 ] && ! printf '%s\n' "$out" | grep -q "publishing .* commit" &&
+    ok "and follow-up sees tracking ref up to date (no leftover publish)" ||
+    no "follow-up saw unexpected leftover commit (exit $rc)" "$out"
+  # 3. consume TERMed in pre-receive (exit 4) and in post-receive (exit 0)
+  m_pre=$(as sp2 list | grep -- '-sp1-sigpre\.md$' | head -n 1)
+  m_post=$(as sp2 list | grep -- '-sp1-sigpost\.md$' | head -n 1)
+  cat > "$T/store.git/hooks/pre-receive" <<'EOF'
+#!/bin/sh
+if [ -f "$KILL_PID_FILE" ]; then
+  pid=$(cat "$KILL_PID_FILE")
+  rm -f "$KILL_PID_FILE"
+  kill -TERM "$pid" 2>/dev/null || :
+fi
+exit 1
+EOF
+  chmod +x "$T/store.git/hooks/pre-receive"
+  out=$(run_pid sp2 "$T/p3" consume "$m_pre" 2>&1); rc=$?
+  [ "$rc" = 4 ] && printf '%s\n' "$out" | grep -q "written locally, and the push may or may not have reached the store (stopped by a signal)" &&
+    ok "consume TERMed during pre-receive exits 4 with unpublished notice" ||
+    no "consume TERMed during pre-receive did not exit 4 (exit $rc)" "$out"
+  # 4. leftover push in ad_sync TERMed during pre-receive preserves "this command wrote nothing"
+  out=$(run_pid sp2 "$T/p4" consume "$m_post" 2>&1); rc=$?
+  rm -f "$T/store.git/hooks/pre-receive"
+  [ "$rc" = 4 ] && printf '%s\n' "$out" | grep -q "this command wrote nothing: an earlier command's change is saved locally and may or may not have reached the store (stopped by a signal)" &&
+    ok "leftover push TERMed during ad_sync exits 4 saying this command wrote nothing" ||
+    no "leftover push TERMed during ad_sync wrong exit/msg (exit $rc)" "$out"
+  as sp2 agents >/dev/null 2>&1
+  cat > "$T/store.git/hooks/post-receive" <<'EOF'
+#!/bin/sh
+if [ -f "$KILL_PID_FILE" ]; then
+  pid=$(cat "$KILL_PID_FILE")
+  rm -f "$KILL_PID_FILE"
+  kill -TERM "$pid" 2>/dev/null || :
+fi
+exit 0
+EOF
+  chmod +x "$T/store.git/hooks/post-receive"
+  out=$(run_pid sp2 "$T/p5" consume "$m_post" 2>&1); rc=$?
+  rm -f "$T/store.git/hooks/post-receive"
+  [ "$rc" = 0 ] && printf '%s\n' "$out" | grep -qx "consumed" &&
+    ok "consume TERMed in post-receive exits 0 and prints consumed" ||
+    no "consume TERMed in post-receive did not exit 0 (exit $rc)" "$out"
+  # 5. waiting on ad_lock and TERMed still exits 130 silently (wait on a deterministic sleep-wrapper marker, not pgrep,
+  #    so CPU load can't make TERM land on a startup subshell before ad_lock sets its trap)
+  ld=$(find "$W/home-sp1/.local/state/agent-mailbox/locks" -maxdepth 1 -mindepth 1 -type d | head -n 1)
+  printf '999999 %s other-host-sigtest\n' "$(date +%s)" > "$ld/lock"
+  mkdir -p "$T/slpbin"; REAL_SLEEP=$(command -v sleep)
+  printf '#!/bin/sh\n: > "%s"\nexec "%s" "$@"\n' "$T/in-lock-wait" "$REAL_SLEEP" > "$T/slpbin/sleep"
+  chmod +x "$T/slpbin/sleep"
+  rm -f "$T/p6" "$T/in-lock-wait"
+  HOME="$W/home-sp1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+    AGENT_MAILBOX_NAME= KILL_PID_FILE="$T/p6" PATH="$T/slpbin:$PATH" \
+    "$SH" -c 'echo $$ > "$KILL_PID_FILE"; exec "$@"' sh "$SH" "$CLI" list > "$T/lout" 2>&1 & wp=$!
+  i=0; while [ ! -f "$T/in-lock-wait" ] && kill -0 "$wp" 2>/dev/null && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done
+  lpid=$(cat "$T/p6" 2>/dev/null)
+  kill -TERM "$lpid" 2>/dev/null; wait "$wp"; rc=$?
+  rm -f "$ld/lock"
+  [ "$rc" = 130 ] && [ ! -s "$T/lout" ] &&
+    ok "a command TERMed while waiting on ad_lock still exits 130 silently" ||
+    no "lock-wait TERM contract changed (exit $rc)" "$(cat "$T/lout")"
+  # 6. pid-only signal right as git commit finishes (guards ad_commit signal trap / M1) -> exits 4, never silent 130
+  REAL_GIT=$(command -v git)
+  mkdir -p "$T/gcommit"
+  cat > "$T/gcommit/git" <<EOF
+#!/bin/sh
+'$REAL_GIT' "\$@"
+rc=\$?
+case " \$* " in
+  (*" commit "*)
+    if [ -f "\$KILL_PID_FILE" ]; then
+      pid=\$(cat "\$KILL_PID_FILE")
+      rm -f "\$KILL_PID_FILE"
+      kill -TERM "\$pid" 2>/dev/null || :
+    fi ;;
+esac
+exit \$rc
+EOF
+  chmod +x "$T/gcommit/git"
+  out=$(HOME="$W/home-sp1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+    AGENT_MAILBOX_NAME= KILL_PID_FILE="$T/p7" PATH="$T/gcommit:$T/fast:$PATH" \
+    "$SH" -c 'echo $$ > "$KILL_PID_FILE"; exec "$@"' sh "$SH" "$CLI" send sp2 sigcmt "$T/m" 2>&1); rc=$?
+  [ "$rc" = 4 ] && printf '%s\n' "$out" | grep -q "written locally, and the push may or may not have reached the store (stopped by a signal)" &&
+    ok "pid-only TERM right as git commit finishes exits 4 with unpublished notice" ||
+    no "pid-only TERM during git commit did not exit 4 (exit $rc)" "$out"
+  as sp1 agents >/dev/null 2>&1
+  # 7. group signal killing git commit after HEAD already moved (e.g. during gc --auto) -> exits 4, never silent 130
+  HAVE_PG=""
+  if command -v perl >/dev/null 2>&1 && perl -MPOSIX=setsid -e '1' 2>/dev/null; then HAVE_PG=perl
+  elif command -v setsid >/dev/null 2>&1; then HAVE_PG=setsid; fi
+  run_pg() { _a=$1 _pf=$2 _pp=$3; shift 3
+    if [ "$HAVE_PG" = perl ]; then
+      HOME="$W/home-$_a" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+        AGENT_MAILBOX_NAME= KILL_PID_FILE="$_pf" PATH="$_pp:$T/fast:$PATH" \
+        perl -MPOSIX=setsid -e 'POSIX::setsid() > 0 or die; exec @ARGV' "$SH" -c 'echo $$ > "$KILL_PID_FILE"; exec "$@"' sh "$SH" "$CLI" "$@"
+    else
+      HOME="$W/home-$_a" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+        AGENT_MAILBOX_NAME= KILL_PID_FILE="$_pf" PATH="$_pp:$T/fast:$PATH" \
+        setsid "$SH" -c 'echo $$ > "$KILL_PID_FILE"; exec "$@"' sh "$SH" "$CLI" "$@"
+    fi; }
+  if [ -n "$HAVE_PG" ]; then
+    mkdir -p "$T/ggroup"
+    cat > "$T/ggroup/git" <<EOF
+#!/bin/sh
+'$REAL_GIT' "\$@"
+rc=\$?
+case " \$* " in
+  (*" commit "*)
+    if [ -f "\$KILL_PID_FILE" ]; then
+      pg=\$(cat "\$KILL_PID_FILE")
+      rm -f "\$KILL_PID_FILE"
+      kill -INT -"\$pg" 2>/dev/null || :
+      exit 130
+    fi ;;
+esac
+exit \$rc
+EOF
+    chmod +x "$T/ggroup/git"
+    out=$(run_pg sp1 "$T/p8" "$T/ggroup" send sp2 siggrp "$T/m" 2>&1); rc=$?
+    [ "$rc" = 4 ] && printf '%s\n' "$out" | grep -q "written locally, and the push may or may not have reached the store (stopped by a signal)" &&
+      ok "group INT killing git commit after HEAD moved exits 4 with unpublished notice" ||
+      no "group INT after git commit moved HEAD did not exit 4 (exit $rc)" "$out"
+    as sp1 agents >/dev/null 2>&1
+    # 7b. group INT killing git commit BEFORE HEAD moves (guards ac_pre == ac_post check) -> exits 130, no unpublished commit
+    mkdir -p "$T/gprecmt"
+    cat > "$T/gprecmt/git" <<EOF
+#!/bin/sh
+case " \$* " in
+  (*" commit "*)
+    if [ -f "\$KILL_PID_FILE" ]; then
+      pg=\$(cat "\$KILL_PID_FILE")
+      rm -f "\$KILL_PID_FILE"
+      kill -INT -"\$pg" 2>/dev/null || :
+      exit 130
+    fi ;;
+esac
+exec '$REAL_GIT' "\$@"
+EOF
+    chmod +x "$T/gprecmt/git"
+    out=$(run_pg sp1 "$T/p8b" "$T/gprecmt" send sp2 sigprecmt "$T/m" 2>&1); rc=$?
+    aft=$(as sp1 agents 2>&1)
+    [ "$rc" = 130 ] && ! printf '%s\n' "$aft" | grep -q "publishing" &&
+      ! as sp2 list 2>/dev/null | grep -q -- '-sp1-sigprecmt\.md$' &&
+      ok "group INT killing git commit before HEAD moves exits 130 with no unpublished commit" ||
+      no "group INT before git commit moved HEAD misbehaved (exit $rc)" "out=[$out] aft=[$aft]"
+    # 8. group TERM during update-ref after push landed (guards trap '' INT TERM HUP / M4): child inherits SIG_IGN so update-ref completes
+    mkdir -p "$T/gupref"
+    cat > "$T/gupref/git" <<EOF
+#!/bin/sh
+case " \$* " in
+  (*" push "*)
+    [ ! -f "\$KILL_PID_FILE" ] || : > "\$KILL_PID_FILE.pushed" ;;
+  (*" update-ref refs/remotes/origin/"*)
+    if [ -f "\$KILL_PID_FILE" ] && [ -f "\$KILL_PID_FILE.pushed" ]; then
+      pg=\$(cat "\$KILL_PID_FILE")
+      rm -f "\$KILL_PID_FILE" "\$KILL_PID_FILE.pushed"
+      kill -TERM -"\$pg" 2>/dev/null || :
+    fi ;;
+esac
+exec '$REAL_GIT' "\$@"
+EOF
+    chmod +x "$T/gupref/git"
+    out=$(run_pg sp1 "$T/p9" "$T/gupref" send sp2 sigref "$T/m" 2>&1); rc=$?
+    cl1=$(find "$W/home-sp1/.local/state/agent-mailbox/checkouts" -maxdepth 1 -mindepth 1 -type d | head -n 1)
+    h_loc=$(git -C "$cl1" rev-parse HEAD 2>/dev/null)
+    h_trk=$(git -C "$cl1" rev-parse refs/remotes/origin/main 2>/dev/null)
+    [ "$rc" = 0 ] && printf '%s\n' "$out" | grep -q "^sent mailbox/inbox/sp2/.*-sp1-sigref\.md$" &&
+      [ -n "$h_loc" ] && [ "$h_loc" = "$h_trk" ] &&
+      ok "group TERM during update-ref after landed push still updates tracking ref and prints sent" ||
+      no "group TERM during update-ref broke tracking ref or sent line (rc=$rc head=$h_loc trk=$h_trk)" "out=[$out]"
+  else
+    sk "group-signal commit and update-ref checks (neither perl POSIX::setsid nor setsid available)"
+  fi
+  # 9. command that publishes a leftover is still stoppable by TERM afterwards (guards AD_LEFTOVER trap-restore / M2)
+  printf '#!/bin/sh\nexit 1\n' > "$T/store.git/hooks/pre-receive"; chmod +x "$T/store.git/hooks/pre-receive"
+  fast sp1 send sp2 sigleft1 "$T/m" >/dev/null 2>&1 || :
+  rm -f "$T/store.git/hooks/pre-receive"
+  mkdir -p "$T/fkill"
+  REAL_FIND=$(command -v find)
+  cat > "$T/fkill/find" <<EOF
+#!/bin/sh
+case " \$* " in
+  (*"/inbox/sp1"*)
+    if [ -f "\$KILL_PID_FILE" ]; then
+      pid=\$(cat "\$KILL_PID_FILE")
+      rm -f "\$KILL_PID_FILE"
+      kill -TERM "\$pid" 2>/dev/null || :
+    fi ;;
+esac
+exec '$REAL_FIND' "\$@"
+EOF
+  chmod +x "$T/fkill/find"
+  out=$(HOME="$W/home-sp1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+    AGENT_MAILBOX_NAME= KILL_PID_FILE="$T/p10" PATH="$T/fkill:$T/fast:$PATH" \
+    "$SH" -c 'echo $$ > "$KILL_PID_FILE"; exec "$@"' sh "$SH" "$CLI" list 2>&1); rc=$?
+  [ "$rc" = 130 ] &&
+    ok "a command that published a leftover is still stoppable by TERM afterwards (exit 130)" ||
+    no "TERM after leftover publish did not exit 130 (exit $rc)" "$out"
+  # 10. signal arriving during a leftover push stops before the command writes anything of its own (guards M3)
+  printf '#!/bin/sh\nexit 1\n' > "$T/store.git/hooks/pre-receive"; chmod +x "$T/store.git/hooks/pre-receive"
+  fast sp1 send sp2 sigleft2 "$T/m" >/dev/null 2>&1 || :
+  rm -f "$T/store.git/hooks/pre-receive"
+  cat > "$T/store.git/hooks/post-receive" <<'EOF'
+#!/bin/sh
+if [ -f "$KILL_PID_FILE" ]; then
+  pid=$(cat "$KILL_PID_FILE")
+  rm -f "$KILL_PID_FILE"
+  kill -TERM "$pid" 2>/dev/null || :
+fi
+exit 0
+EOF
+  chmod +x "$T/store.git/hooks/post-receive"
+  out=$(run_pid sp1 "$T/p11" send sp2 sigafterleft "$T/m" 2>&1); rc=$?
+  rm -f "$T/store.git/hooks/post-receive"
+  sp2l=$(as sp2 list 2>&1)
+  [ "$rc" = 130 ] && printf '%s\n' "$sp2l" | grep -q -- '-sp1-sigleft2\.md$' &&
+    ! printf '%s\n' "$sp2l" | grep -q -- '-sp1-sigafterleft\.md$' &&
+    ok "TERM during leftover push stops with 130 after publishing leftover, without sending the new command" ||
+    no "TERM during leftover push did not stop before writing new command (exit $rc)" "out=[$out] sp2=[$sp2l]"
+  # 10b. group TERM during update-ref of a finished leftover push updates tracking ref AND stops with 130 before writing new command
+  if [ -n "$HAVE_PG" ]; then
+    printf '#!/bin/sh\nexit 1\n' > "$T/store.git/hooks/pre-receive"; chmod +x "$T/store.git/hooks/pre-receive"
+    fast sp1 send sp2 sigleft3 "$T/m" >/dev/null 2>&1 || :
+    rm -f "$T/store.git/hooks/pre-receive"
+    out=$(run_pg sp1 "$T/p12" "$T/gupref" send sp2 sigleftref "$T/m" 2>&1); rc=$?
+    cl1=$(find "$W/home-sp1/.local/state/agent-mailbox/checkouts" -maxdepth 1 -mindepth 1 -type d | head -n 1)
+    h_loc=$(git -C "$cl1" rev-parse HEAD 2>/dev/null)
+    h_trk=$(git -C "$cl1" rev-parse refs/remotes/origin/main 2>/dev/null)
+    sp2l=$(as sp2 list 2>&1)
+    [ "$rc" = 130 ] && [ -n "$h_loc" ] && [ "$h_loc" = "$h_trk" ] &&
+      printf '%s\n' "$sp2l" | grep -q -- '-sp1-sigleft3\.md$' &&
+      ! printf '%s\n' "$sp2l" | grep -q -- '-sp1-sigleftref\.md$' &&
+      ok "group TERM during leftover update-ref updates tracking ref and exits 130 without writing new command" ||
+      no "group TERM during leftover update-ref misbehaved (rc=$rc head=$h_loc trk=$h_trk)" "out=[$out] sp2=[$sp2l]"
+  else
+    sk "group TERM during leftover update-ref (neither perl POSIX::setsid nor setsid available)"
+  fi
+  # 11. watch stopped by TERM during ad_sync leftover push must exit 130 (not 4), while a real failure still exits 4,
+  #     and hooks/claude-rewake.sh must not emit a spurious "can't go on (exit 4)" notice on that stop
+  printf '#!/bin/sh\nexit 1\n' > "$T/store.git/hooks/pre-receive"; chmod +x "$T/store.git/hooks/pre-receive"
+  fast sp1 send sp2 sigw1 "$T/m" >/dev/null 2>&1 || :
+  cat > "$T/store.git/hooks/pre-receive" <<'EOF'
+#!/bin/sh
+if [ -f "$KILL_PID_FILE" ]; then
+  pid=$(cat "$KILL_PID_FILE")
+  rm -f "$KILL_PID_FILE"
+  kill -TERM "$pid" 2>/dev/null || :
+fi
+exit 1
+EOF
+  chmod +x "$T/store.git/hooks/pre-receive"
+  out=$(run_pid sp1 "$T/pw1" watch 1 5 2>&1); rc=$?
+  [ "$rc" = 130 ] && ! printf '%s\n' "$out" | grep -q "this command wrote nothing" &&
+    ok "watch TERMed during leftover push exits 130 instead of 4" ||
+    no "watch TERMed during leftover push did not exit 130 (exit $rc)" "$out"
+  [ -z "$(find "$W/home-sp1/.local/state/agent-mailbox/locks" -name lock 2>/dev/null)" ] &&
+    ok "and watch released its clone lock after signal during leftover push" ||
+    no "watch left clone lock behind after signal during leftover push"
+  # genuine (non-signal) leftover push failure on watch still exits 4
+  printf '#!/bin/sh\nexit 1\n' > "$T/store.git/hooks/pre-receive"; chmod +x "$T/store.git/hooks/pre-receive"
+  out=$(fast sp1 watch 1 5 2>&1); rc=$?
+  [ "$rc" = 4 ] && printf '%s\n' "$out" | grep -q "this command wrote nothing" &&
+    ok "watch with a real (non-signal) leftover push failure still exits 4" ||
+    no "watch real leftover push failure did not exit 4 (exit $rc)" "$out"
+  # a stop that kills git as the leftover push reads the commit to publish (ad_head_oid right after ad_push's branch
+  # check): watch still exits 130, without the "no commit to push" notice
+  mkdir -p "$T/hw"; rm -f "$T/hw/p1" "$T/hw/p2"; : > "$T/hw/arm"
+  printf '#!/bin/sh
+real="%s"; d="%s"
+p1=$(cat "$d/p1" 2>/dev/null); p2=$(cat "$d/p2" 2>/dev/null)
+printf "%%s" "$p1" > "$d/p2"; printf "%%s" "$*" > "$d/p1"
+case "$*" in
+  (*"show-ref --verify -s refs/heads/main"*)
+    case "$p1|$p2" in
+      (*"symbolic-ref -q HEAD"*"|"*"show-ref -q --verify refs/remotes/origin/main"*)
+        if [ -f "$d/arm" ]; then rm -f "$d/arm"; kill -TERM "$(cat "$d/pid")" 2>/dev/null; exit 1; fi ;;
+    esac ;;
+esac
+exec "$real" "$@"
+' "$(command -v git)" "$T/hw" > "$T/hw/git"
+  chmod +x "$T/hw/git"
+  out=$(env HOME="$W/home-sp1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+    AGENT_MAILBOX_NAME= PATH="$T/hw:$T/fast:$PATH" "$SH" -c 'echo $$ > "$1"; shift; exec "$@"' sh "$T/hw/pid" \
+    "$SH" "$CLI" watch 1 5 2>&1); rc=$?
+  [ ! -e "$T/hw/arm" ] && [ "$rc" = 130 ] && ! printf '%s\n' "$out" | grep -q "no commit to push" &&
+    ok "watch stopped as its leftover push reads the commit exits 130, without a no-commit notice" ||
+    no "watch stopped while reading the leftover commit didn't exit 130 (exit $rc; armed: $([ -e "$T/hw/arm" ] && echo still || echo fired))" "$out"
+  rm -f "$T/store.git/hooks/pre-receive"
+  as sp1 agents >/dev/null 2>&1
+  # end-to-end with hooks/claude-rewake.sh: one-shot TERM during watch's leftover push must NOT wake with "can't go on"
+  if command -v python3 >/dev/null 2>&1 && python3 -c 'import os, pty; os.waitstatus_to_exitcode' 2>/dev/null; then
+    for f in $(as sp1 list 2>/dev/null | sed 's#.*/##'); do as sp1 consume "$f" >/dev/null 2>&1; done
+    as sp2 send sp1 sp2wake "$T/m" >/dev/null 2>&1
+    printf '#!/bin/sh\nexit 1\n' > "$T/store.git/hooks/pre-receive"; chmod +x "$T/store.git/hooks/pre-receive"
+    fast sp1 send sp2 sigw2 "$T/m" >/dev/null 2>&1 || :
+    SP1S="$W/home-sp1/.local/state/agent-mailbox"
+    mkdir -p "$SP1S/sessions" "$SP1S/session-configs" "$SP1S/session-stores"
+    sp1_id=$(as sp1 whoami | awk -F': ' '/^store id:/ {print $2}')
+    sp1_cfg="$(cd "$W/home-sp1/.config/agent-mailbox" && pwd -P)/config"
+    echo sp1 > "$SP1S/sessions/rwsp1"
+    printf '%s\n' "$sp1_cfg" > "$SP1S/session-configs/rwsp1"
+    printf '%s sp1 %s\n' "$sp1_id" "$sp1_cfg" > "$SP1S/session-stores/rwsp1"
+    : > "$T/wkill-once"
+    cat > "$T/store.git/hooks/pre-receive" <<EOF
+#!/bin/sh
+if [ -f "$T/wkill-once" ]; then
+  rm -f "$T/wkill-once"
+  for lf in "$SP1S"/locks/*/lock; do
+    [ -f "\$lf" ] || continue
+    wp=\$(cut -d' ' -f1 "\$lf" 2>/dev/null)
+    [ -z "\$wp" ] || kill -TERM "\$wp" 2>/dev/null || :
+  done
+  exit 1
+fi
+exit 0
+EOF
+    chmod +x "$T/store.git/hooks/pre-receive"
+    printf '%s\n' 'e=$(mktemp "${TMPDIR:-/tmp}/spterm.XXXXXX") || exit 1' \
+      'CCERR=$e python3 -c "import os, pty, sys; sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))" "$@" < /dev/null >/dev/null 2>&1; r=$?' \
+      'cat "$e"; rm -f "$e"; exit $r' > "$T/sponterm.sh"
+    printf '%s\n' '[ -z "${CCERR:-}" ] || exec 2>"$CCERR"' \
+      'printf "{\"session_id\":\"rwsp1\"}" | env CLAUDE_PID="$$" "$SH" "$ROOTDIR/hooks/claude-rewake.sh"; exit $?' > "$T/spcc.sh"
+    out=$(env HOME="$W/home-sp1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_CONFIG= AGENT_MAILBOX_STATE= \
+      AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= AI_AGENT=claude-code_2-1-318_harness \
+      CLAUDE_PID= CLAUDE_CODE_ENTRYPOINT= AGENT_MAILBOX_REWAKE_INTERVAL=1 AGENT_MAILBOX_REWAKE_MAX=20 \
+      SH="$SH" ROOTDIR="$ROOTDIR" PATH="$T/fast:$PATH" \
+      "$SH" "$T/sponterm.sh" "$SH" "$T/spcc.sh"); rc=$?
+    rm -f "$T/store.git/hooks/pre-receive"
+    [ ! -e "$T/wkill-once" ] && [ "$rc" = 2 ] &&
+      printf '%s\n' "$out" | grep -q "new mail for sp1" &&
+      ! printf '%s\n' "$out" | grep -q "can't go on" &&
+      ok "claude-rewake.sh does not emit spurious error wake when watch is TERMed during leftover push" ||
+      no "claude-rewake.sh mishandled watch TERM during leftover push (exit $rc)" "once=$(ls "$T/wkill-once" 2>&1) out=[$out]"
+    as sp1 agents >/dev/null 2>&1
+  else
+    sk "claude-rewake.sh handling of watch TERM during leftover push (no python3 pty)"
+  fi
+  # 12. a stopped push skips the retry jitter (ad_jitter)
+  mkdir -p "$T/jitsleep"
+  printf '#!/bin/sh\n: > "%s"\nexec "%s" "$@"\n' "$T/jitter-called" "$(command -v sleep)" > "$T/jitsleep/sleep"
+  chmod +x "$T/jitsleep/sleep"
+  rm -f "$T/jitter-called"
+  cat > "$T/store.git/hooks/pre-receive" <<'EOF'
+#!/bin/sh
+if [ -f "$KILL_PID_FILE" ]; then
+  pid=$(cat "$KILL_PID_FILE")
+  rm -f "$KILL_PID_FILE"
+  kill -TERM "$pid" 2>/dev/null || :
+fi
+exit 1
+EOF
+  chmod +x "$T/store.git/hooks/pre-receive"
+  out=$(HOME="$W/home-sp1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+    AGENT_MAILBOX_NAME= KILL_PID_FILE="$T/pjit" PATH="$T/jitsleep:$PATH" \
+    "$SH" -c 'echo $$ > "$KILL_PID_FILE"; exec "$@"' sh "$SH" "$CLI" send sp2 sigjit "$T/m" 2>&1); rc=$?
+  rm -f "$T/store.git/hooks/pre-receive"
+  [ "$rc" = 4 ] && printf '%s\n' "$out" | grep -q "stopped by a signal" && [ ! -e "$T/jitter-called" ] &&
+    ok "a stopped push skips retry jitter before exiting 4" ||
+    no "a stopped push called jitter or wrong exit (exit $rc, jitter=$(ls "$T/jitter-called" 2>&1))" "$out"
+  as sp1 agents >/dev/null 2>&1
+  # 13. signal arriving during ad_ambiguous_refs on a new branch exits 4 (stopped by a signal) before attempting push
+  git init -q --bare "$T/ambsig.git"; git --git-dir="$T/ambsig.git" symbolic-ref HEAD refs/heads/main
+  as sp3 setup --store "$T/ambsig.git" --name sp3 >/dev/null
+  mkdir -p "$T/gamb"
+  cat > "$T/gamb/git" <<EOF
+#!/bin/sh
+case " \$* " in
+  (*" ls-remote origin refs/refs/heads/"*)
+    if [ -f "\$KILL_PID_FILE" ]; then
+      pid=\$(cat "\$KILL_PID_FILE")
+      rm -f "\$KILL_PID_FILE"
+      kill -TERM "\$pid" 2>/dev/null || :
+      exit 1
+    fi ;;
+esac
+exec '$REAL_GIT' "\$@"
+EOF
+  chmod +x "$T/gamb/git"
+  out=$(HOME="$W/home-sp3" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+    AGENT_MAILBOX_NAME= KILL_PID_FILE="$T/pamb" PATH="$T/gamb:$T/fast:$PATH" \
+    "$SH" -c 'echo $$ > "$KILL_PID_FILE"; exec "$@"' sh "$SH" "$CLI" init 2>&1); rc=$?
+  [ "$rc" = 4 ] && printf '%s\n' "$out" | grep -q "stopped by a signal" &&
+    ! git --git-dir="$T/ambsig.git" show-ref -q --verify refs/heads/main &&
+    ok "TERM during ad_ambiguous_refs exits 4 with signal notice before attempting push" ||
+    no "TERM during ad_ambiguous_refs did not stop cleanly before push (exit $rc)" "$out"
+  expect "and follow-up publishes the saved init cleanly" 0 "publishing 1 commit" as sp3 agents
+  }
+  section git-signal-push sec_git_signal_push git
+
+  sec_git_user_signing() {
+  echo "== git: the user's global git signing settings don't break or sign mailbox commits and pushes"
+  T="$W/gpgsign"; mkdir -p "$T"; fast_sleep
+  # (each check uses its own store or clean setup so a failure in an earlier check doesn't mask a later one)
+  printf '[commit]\n\tgpgsign = true\n[tag]\n\tgpgSign = true\n[gpg]\n\tprogram = /usr/bin/false\n' > "$T/commit.cfg"
+  printf '[push]\n\tgpgSign = true\n[gpg]\n\tprogram = /usr/bin/false\n' > "$T/push.cfg"
+  asg() { _a=$1 _gc=$2; shift 2; GIT_CONFIG_GLOBAL="$_gc" PATH="$T/fast:$PATH" HOME="$W/home-$_a" \
+    XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+    "$SH" "$CLI" "$@"; }
+  # 1. init under commit.gpgsign=true
+  git init -q --bare "$T/s1.git"; git --git-dir="$T/s1.git" symbolic-ref HEAD refs/heads/main
+  as gs0 setup --store "$T/s1.git" --name gs0 >/dev/null
+  expect "init ignores commit.gpgsign=true" 0 "initialized a mailbox" asg gs0 "$T/commit.cfg" init
+  # 2-6. register, send, consume, rebase, and push.gpgSign=true on a clean store
+  git init -q --bare "$T/s2.git"; git --git-dir="$T/s2.git" symbolic-ref HEAD refs/heads/main
+  for a in gs1 gs2 gs3; do as $a setup --store "$T/s2.git" --name $a >/dev/null; done
+  as gs2 init >/dev/null
+  as gs2 register --kind t --about t --no-key >/dev/null 2>&1
+  as gs3 register --kind t --about t --no-key >/dev/null 2>&1
+  expect "register ignores commit.gpgsign=true" 0 "register: gs1" asg gs1 "$T/commit.cfg" register --kind t --about t --no-key
+  printf 'body\n' > "$T/m"
+  expect "send ignores commit.gpgsign=true" 0 "sent mailbox/inbox/gs3/" asg gs2 "$T/commit.cfg" send gs3 gs-send "$T/m"
+  as gs2 send gs3 gs-for-consume "$T/m" >/dev/null 2>&1
+  cm=$(as gs3 list | grep -- '-gs2-gs-for-consume\.md$' | head -n 1)
+  expect "consume ignores commit.gpgsign=true" 0 "^consumed$" asg gs3 "$T/commit.cfg" consume "$cm"
+  # rebase path: leave an unpublished commit in gs2's clone, advance remote via gs3, then sync gs2 under commit.gpgsign=true
+  printf '#!/bin/sh\nexit 1\n' > "$T/s2.git/hooks/pre-receive"; chmod +x "$T/s2.git/hooks/pre-receive"
+  expect "(setup: unpublished send for rebase check)" 4 "written locally, not published" fast gs2 send gs3 gs-rb "$T/m"
+  rm -f "$T/s2.git/hooks/pre-receive"
+  as gs3 send gs2 gs-adv "$T/m" >/dev/null 2>&1
+  expect "rebase during ad_sync ignores commit.gpgsign=true" 0 "gs2" asg gs2 "$T/commit.cfg" agents
+  expect "and the rebased message reached gs3" 0 "-gs2-gs-rb\.md$" as gs3 list
+  # push.gpgSign=true (from gs3, whose clone is clean even if gs2's rebase failed above)
+  expect "send ignores push.gpgSign=true" 0 "sent mailbox/inbox/gs2/" asg gs3 "$T/push.cfg" send gs2 gs-push "$T/m"
+  expect "and the message reached gs2" 0 "-gs3-gs-push\.md$" as gs2 list
+  }
+  section git-user-signing sec_git_user_signing git
 
   sec_git_leftover_conflict() {
   echo "== git: a leftover commit that conflicts with the store doesn't wedge the clone"
@@ -2952,6 +3902,29 @@ exec "%s" "$@"
   else
     no "BRANCH=head packed tracking ref + loose HEAD symref mismatch" "refs=$(git -C "$HBD" show-ref) dir=$(ls -la "$HBD/.git/refs/remotes/origin" 2>&1)"
   fi
+  # explicit self-loop symref (works on case-sensitive filesystems such as Linux too): plain symbolic-ref -q exits 128,
+  # while ad_clean_refs uses --no-recurse to detect and remove it
+  if git_ge 2 39; then
+    HSL="$T/hb-selfloop"; git init -q "$HSL"
+    mkdir -p "$HSL/.git/refs/remotes/origin"
+    printf 'ref: refs/remotes/origin/HEAD\n' > "$HSL/.git/refs/remotes/origin/HEAD"
+    git -C "$HSL" symbolic-ref -q refs/remotes/origin/HEAD >/dev/null 2>&1; hsl_rc=$?
+    # (the planted loop is the case only when this git reads it as one: plain symbolic-ref -q stops on it with 128)
+    if [ "$hsl_rc" != 128 ]; then
+      sk "self-loop refs/remotes/origin/HEAD removal (this git doesn't read the planted loop as one: exit $hsl_rc)"
+    else
+      (AD_DIR=$HSL BRANCH=main ME=hb1; die() { exit 1; }; warn() { :; }; . "$ROOTDIR/adapters/git.sh"; ad_clean_refs) 2>/dev/null
+      if ! git -C "$HSL" symbolic-ref --no-recurse -q refs/remotes/origin/HEAD >/dev/null 2>&1 &&
+         ! git -C "$HSL" symbolic-ref -q refs/remotes/origin/HEAD >/dev/null 2>&1 &&
+         [ ! -e "$HSL/.git/refs/remotes/origin/HEAD" ]; then
+        ok "ad_clean_refs removes a self-loop refs/remotes/origin/HEAD symref"
+      else
+        no "self-loop refs/remotes/origin/HEAD symref survived ad_clean_refs" "$(ls -la "$HSL/.git/refs/remotes/origin" 2>&1)"
+      fi
+    fi
+  else
+    sk "self-loop refs/remotes/origin/HEAD removal (requires git 2.39+ for symbolic-ref --no-recurse)"
+  fi
   # (f) ad_pull passes -- after revisions so a store file named refs/remotes/origin/<branch> does not break rev-list/reset
   PCOLL="$T/path-coll.git"; git init -q --bare "$PCOLL"; git --git-dir="$PCOLL" symbolic-ref HEAD refs/heads/main
   mkdir -p "$T/pcoll-seed/refs/remotes/origin"
@@ -2968,6 +3941,27 @@ exec "%s" "$@"
   expect "pcb initializes store with refs/remotes/origin/main path" 0 "initialized" as pcb init
   expect "pca drops its lost init cleanly even when working tree has file refs/remotes/origin/main" 1 "dropped an init this clone made earlier" as pca list
   expect "pca can register on that store after dropping its lost init" 0 "register: pca" as pca register --kind t --about t --no-key
+  # live init-race (AD_INIT=1) on a store seeded with working-tree file refs/remotes/origin/main covers ad_pull's
+  # init-race `reset -q --hard "refs/remotes/origin/$BRANCH" --`
+  PCRACE="$T/pcoll-race.git"; git init -q --bare "$PCRACE"; git --git-dir="$PCRACE" symbolic-ref HEAD refs/heads/main
+  git -C "$T/pcoll-seed" push -q "$PCRACE" HEAD:refs/heads/main
+  for a in pcra pcrb; do as $a setup --store "$PCRACE" --name $a >/dev/null; done
+  as pcra list >/dev/null 2>&1
+  mkdir -p "$T/pcrbin"
+  printf '%s\n' '#!/bin/sh' 'case " $* " in (*" push "*) [ -e "$RACE_DONE" ] || { : > "$RACE_DONE"; sh -c "$RACE_CMD" >/dev/null 2>&1; } ;; esac' \
+    'exec "$REAL_GIT" "$@"' > "$T/pcrbin/git"; chmod +x "$T/pcrbin/git"
+  expect "init losing a live race resets cleanly even when working tree has file refs/remotes/origin/main" 1 \
+    "another agent initialized the mailbox at 'mailbox/' first.*title: pcr-winner" \
+    env PATH="$T/pcrbin:$PATH" REAL_GIT="$(command -v git)" RACE_DONE="$T/pcrraced" \
+      RACE_CMD="HOME='$W/home-pcrb' '$SH' '$CLI' init --title pcr-winner" HOME="$W/home-pcra" "$SH" "$CLI" init --title pcr-loser
+  for Cpcra in "$W/home-pcra/.local/state/agent-mailbox/checkouts/"*; do :; done
+  [ "$(git -C "$Cpcra" show-ref --verify -s refs/remotes/origin/main)" = "$(git --git-dir="$PCRACE" rev-parse refs/heads/main)" ] &&
+    ok "and the live init-race loser's tracking ref already matches the winner's commit" ||
+    no "live init-race loser left refs/remotes/origin/main stale" "got=$(git -C "$Cpcra" show-ref --verify -s refs/remotes/origin/main) want=$(git --git-dir="$PCRACE" rev-parse refs/heads/main)"
+  out_pcr=$(as pcra agents 2>&1); rc_pcr=$?
+  [ "$rc_pcr" = 0 ] && printf '%s\n' "$out_pcr" | grep -q 'NAME' && ! printf '%s\n' "$out_pcr" | grep -q 'publishing' &&
+    ok "and the live init-race loser's next command works beside refs/remotes/origin/main without publishing" ||
+    no "live init-race loser's next command failed or tried to publish (exit $rc_pcr)" "$out_pcr"
   # (f2) ad_show passes -- after <commit>:<path> so a working-tree file named <commit>:<path> does not break holds
   SCOLL="$T/show-coll.git"; git init -q --bare "$SCOLL"; git --git-dir="$SCOLL" symbolic-ref HEAD refs/heads/main
   for a in sca scb; do as $a setup --store "$SCOLL" --name $a >/dev/null; done
@@ -3555,7 +4549,7 @@ wakes() { d=$1 f=$2; shift 2
 # the Stop hook as Claude Code does: the JSON on stdin, CLAUDE_PID naming it (or, with FAKEBG set, a process it starts
 # beside itself, with the same output, that isn't it)
 # (the hook's stderr to CCERR, when set, so the stand-in's own output can stay a terminal)
-printf '%s\n' 'j=$1; shift; [ -z "${CCERR:-}" ] || exec 2>"$CCERR"' \
+printf '%s\n' 'j=$1; shift; [ -z "${CCERR:-}" ] || exec 2>|"$CCERR"' \
   '[ -z "${FAKEBG:-}" ] || { "$RSH" -c "sleep 3; :" & FAKEPID=$!; }' \
   'printf "%s" "$j" | env CLAUDE_PID="${FAKEPID:-$$}" "$RSH" "$RHOOK"; exit $?' > "$T/cc.sh"
 STREAM="--input-format stream-json"
@@ -3572,10 +4566,11 @@ if [ -n "$PTY" ]; then
 # runs it in the background (an interactive session: its output a terminal), with a 1 s interval and a 2 s limit.
 # rewake <session id> [VAR=value...]
 # onterm.sh <command...>: it, on a terminal; then the text it wrote to the file CCERR names, its exit code kept (with
-# CCOUT set, that text goes straight to the file CCOUT names instead, as it's written)
+# CCOUT set, that text goes straight to the file CCOUT names instead, as it's written; it runs under errexit and
+# noclobber too, which a test can export through SHELLOPTS for the hook)
 printf '%s\n' 'e=${CCOUT:-}; [ -n "$e" ] || e=$(mktemp "${TMPDIR:-/tmp}/amterm.XXXXXX") || exit 1' \
-  '[ -z "${CCOUT:-}" ] || : > "$e"; CCERR=$e python3 -c "import os, pty, sys' \
-  'sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))" "$@" < /dev/null > /dev/null 2>&1; r=$?' \
+  '[ -z "${CCOUT:-}" ] || : >| "$e"; CCERR=$e python3 -c "import os, pty, sys' \
+  'sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))" "$@" < /dev/null > /dev/null 2>&1 && r=0 || r=$?' \
   '[ -n "${CCOUT:-}" ] || { cat "$e"; rm -f "$e"; }; exit $r' > "$T/onterm.sh"
 rewakej() { j=$1; shift; ccenv "$@" "$SH" "$T/onterm.sh" "$SH" "$T/cc.sh" "$j"; }
 rewake() { s=$1; shift; rewakej "{\"session_id\":\"$s\"}" "$@"; }
@@ -3972,7 +4967,7 @@ if up "$R1/pid"; then
     i=0; while kill -0 "$bg" 2>/dev/null && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done
     kill_tree "$bg"; wait "$bg" 2>/dev/null; rc=$?
     [ "$rc" = 2 ] && grep -q 'reached its daily limit' "$T/bg7.out" && [ ! -e "$R1/claiming" ] && [ ! -e "$R1/pid" ] &&
-      ok "a second TERM after removing deadline.$$ inside the TERM trap still exits 2 with the daily-limit note" ||
+      ok 'a second TERM after removing deadline.$$ inside the TERM trap still exits 2 with the daily-limit note' ||
       no "a second TERM on the deadline trap path broke the daily-limit wake (exit $rc)" "$(cat "$T/bg7.out"; ls "$R1")"
     rm -f "$R1"/deadline*
   fi
@@ -4025,11 +5020,52 @@ if up "$R1/pid"; then
     no "the hook copy for a TERM on the watch daily-limit branch has its stop in place" "$(grep -n 'kill -TERM' "$PH")"
   else
     rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid "$R1/pid" "$R1/claiming" "$R1"/deadline*
-    out=$(rewake r1 RHOOK="$PH" AGENT_MAILBOX_REWAKE_INTERVAL=1 AGENT_MAILBOX_REWAKE_MAX=1); rc=$?
-    [ "$rc" = 2 ] && printf '%s\n' "$out" | grep -q 'reached its daily limit' &&
+    # (a few seconds of limit, so the hook's own setup can't use it all up and end on the loop-top branch instead)
+    out=$(rewake r1 RHOOK="$PH" AGENT_MAILBOX_REWAKE_INTERVAL=1 AGENT_MAILBOX_REWAKE_MAX=4); rc=$?
+    [ "$rc" = 2 ] && printf '%s\n' "$out" | grep -q 'reached its daily limit with no new mail' &&
       [ ! -e "$R1/claiming" ] && [ ! -e "$R1/pid" ] &&
       ok "a TERM after note last on the watch daily-limit branch still exits 2 with the daily-limit note" ||
       no "a TERM on the watch daily-limit branch broke the wake (exit $rc)" "$out | $(ls "$R1")"
+  fi
+  # a TERM landing after note last on the loop-top daily-limit branch still exits 2 with the daily-limit note
+  awk '
+    /^while :; do$/ { print "start=$((start - max))" }
+    /\[ "\$left" -ge 1 \] \|\| \{/ { print; print "    kill -TERM $$"; next }
+    { print }
+  ' "$P/hooks/claude-rewake.sh" > "$PH"
+  if [ "$(grep -c 'kill -TERM \$\$' "$PH")" != 1 ] || [ "$(grep -c 'start=\$((start - max))' "$PH")" != 1 ]; then
+    no "the hook copy for a TERM on the loop-top daily-limit branch has its injections in place" "$(grep -n 'kill -TERM\|start=\$((start - max))' "$PH")"
+  else
+    rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid "$R1/pid" "$R1/claiming" "$R1"/deadline*
+    out=$(rewake r1 RHOOK="$PH" AGENT_MAILBOX_REWAKE_MAX=60); rc=$?
+    [ "$rc" = 2 ] && printf '%s\n' "$out" | grep -q 'reached its daily limit; it starts again' &&
+      [ ! -e "$R1/claiming" ] && [ ! -e "$R1/pid" ] &&
+      ok "a TERM after note last on the loop-top daily-limit branch still exits 2 with the daily-limit note" ||
+      no "a TERM on the loop-top daily-limit branch broke the wake (exit $rc)" "$out | $(ls "$R1")"
+  fi
+  # a TERM landing after note last on the still-failing daily-limit branch still exits 2 with the daily-limit note
+  awk '
+    /\[ \$\(\( \$\(date \+%s\) - start \)\) -lt "\$max" \] \|\| \{/ {
+      print "  start=$((start - max))"
+      print
+      print "    kill -TERM $$"
+      next
+    }
+    { print }
+  ' "$P/hooks/claude-rewake.sh" > "$PH"
+  if [ "$(grep -c 'kill -TERM \$\$' "$PH")" != 1 ] || [ "$(grep -c 'start=\$((start - max))' "$PH")" != 1 ]; then
+    no "the hook copy for a TERM on the still-failing daily-limit branch has its injections in place" "$(grep -n 'kill -TERM\|start=\$((start - max))' "$PH")"
+  else
+    rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid "$R1/pid" "$R1/claiming" "$R1/error" "$R1"/deadline*
+    RC_SIG=$(cat "$RS/session-configs/r1"); mv "$RC_SIG" "$RC_SIG.off"
+    rewake r1 AGENT_MAILBOX_REWAKE_MAX=60 >/dev/null 2>&1
+    out=$(rewake r1 RHOOK="$PH" AGENT_MAILBOX_REWAKE_MAX=60); rc=$?
+    mv "$RC_SIG.off" "$RC_SIG"
+    [ "$rc" = 2 ] && printf '%s\n' "$out" | grep -q 'reached its daily limit, still failing' &&
+      [ ! -e "$R1/claiming" ] && [ ! -e "$R1/pid" ] &&
+      ok "a TERM after note last on the still-failing daily-limit branch still exits 2 with the daily-limit note" ||
+      no "a TERM on the still-failing daily-limit branch broke the wake (exit $rc)" "$out | $(ls "$R1")"
+    rm -f "$R1/error"
   fi
   # a hook that loses the lock to mine() after claiming clears ours before exiting, so EXIT cleanup doesn't claim or
   # unclaim a second time
@@ -4495,6 +5531,121 @@ if up "$RS/rewake/rw/r9@$S1/pid"; then sleep 2; echo hi | as rx send rw rx-3 - >
       no "and the other store's mail still wakes it" "$(cat "$RS/rewake/rw/r9@$S1/woke")" ;; (*) no "and the other store's mail still wakes it" "$rc $(cat "$T/bg.out")" ;; esac
 else no "and the other store's mail still wakes it" "it didn't start"; kill "$bg" 2>/dev/null; wait "$bg" 2>/dev/null; fi
 mv "$C2.off" "$C2"
+# a TERM landing in the multi-store parent after a store's run has committed its wake, before finish 2 runs, still
+# exits 2 with the error notice (otherwise finish 0 exits 0 while $run/error is already written, so the error is never
+# announced)
+mkdir -p "$T/plug-ms/hooks"; ln -sf "$P/bin" "$T/plug-ms/bin"; ln -sf "$P/adapters" "$T/plug-ms/adapters"
+PH_P="$T/plug-ms/hooks/claude-rewake.sh"
+awk '/\|\| finish 2;/ { sub(/\|\| finish 2;/, "|| { kill -TERM $$; finish 2; };") } { print }' \
+  "$P/hooks/claude-rewake.sh" > "$PH_P"
+if [ "$(grep -c 'kill -TERM \$\$' "$PH_P")" != 1 ]; then
+  no "the hook copy for a TERM in the multi-store parent before finish 2 has its stop in place" "$(grep -n 'kill -TERM' "$PH_P")"
+else
+  C1="$W/home-rw/.config/agent-mailbox/config"
+  rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid "$RS/rewake/rw/r9@$S1/pid" "$RS/rewake/rw/r9@$S2/pid" "$RS/rewake/rw/r9@$S1/error"
+  mv "$C1" "$C1.off"
+  out=$(rewake r9 RHOOK="$PH_P" AGENT_MAILBOX_REWAKE_MAX=60); rc=$?
+  mv "$C1.off" "$C1"
+  [ "$rc" = 2 ] && printf '%s\n' "$out" | grep -q "can't go on" && [ -s "$RS/rewake/rw/r9@$S1/error" ] &&
+    [ ! -e "$RS/rewake/rw/r9@$S1/pid" ] && [ ! -e "$RS/rewake/rw/r9@$S2/pid" ] &&
+    ok "a TERM in the multi-store parent before finish 2 still exits 2 with the notice" ||
+    no "a TERM in the multi-store parent before finish 2 dropped the error wake (exit $rc)" "$out | $(ls "$RS/rewake/rw/r9@$S1" "$RS/rewake/rw/r9@$S2" 2>/dev/null)"
+  rm -f "$RS/rewake/rw/r9@$S1/error"
+fi
+# wider gap: a TERM landing in the multi-store parent while it is still sleeping/polling, after a store's run has
+# passed its commit point and written $run/error (before exiting), still exits 2 with the notice
+PH_C="$T/plug-ms/hooks/claude-rewake.sh"
+awk '{ print } /the watcher for \$name can'\''t go on \(exit \$rc\)/ { print "    kill -TERM \"$PPID\" 2>/dev/null; sleep 0.2" }' \
+  "$P/hooks/claude-rewake.sh" > "$PH_C"
+if [ "$(grep -c 'kill -TERM "\$PPID"' "$PH_C")" != 1 ]; then
+  no "the hook copy for a TERM from a committed store run has its stop in place" "$(grep -n 'kill -TERM' "$PH_C")"
+else
+  C1="$W/home-rw/.config/agent-mailbox/config"
+  rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid "$RS/rewake/rw/r9@$S1/pid" "$RS/rewake/rw/r9@$S2/pid" "$RS/rewake/rw/r9@$S1/error"
+  mv "$C1" "$C1.off"
+  out=$(rewake r9 RHOOK="$PH_C" AGENT_MAILBOX_REWAKE_MAX=60); rc=$?
+  mv "$C1.off" "$C1"
+  [ "$rc" = 2 ] && printf '%s\n' "$out" | grep -q "can't go on" && [ -s "$RS/rewake/rw/r9@$S1/error" ] &&
+    [ ! -e "$RS/rewake/rw/r9@$S1/pid" ] && [ ! -e "$RS/rewake/rw/r9@$S2/pid" ] &&
+    ok "a TERM in the multi-store parent after a store run commits still exits 2 with the notice" ||
+    no "a TERM in the multi-store parent after a store run commits dropped the error wake (exit $rc)" "$out | $(ls "$RS/rewake/rw/r9@$S1" "$RS/rewake/rw/r9@$S2" 2>/dev/null)"
+  rm -f "$RS/rewake/rw/r9@$S1/error"
+fi
+# if the shell Claude Code started the hook through (top) dies just as a store's run commits a mail wake, finish 0
+# must NOT promote pending -> woke (exiting 2 would go to no one), so the next run still wakes for that mail
+PH_TOP="$T/plug-ms/hooks/claude-rewake.sh"
+awk '
+  /^  top=\$PPID/ { print; print "  [ -z \"${TOP_PID_FILE:-}\" ] || echo \"$top\" > \"$TOP_PID_FILE\"; [ -z \"${PAR_PID_FILE:-}\" ] || echo \"$$\" > \"$PAR_PID_FILE\""; next }
+  /agent-mailbox: new mail for \$name/ { print; print "      if [ -n \"$kid\" ] && [ -n \"${TOP_PID_FILE:-}\" ] && [ -f \"$TOP_PID_FILE\" ]; then _tp=$(cat \"$TOP_PID_FILE\" 2>/dev/null); rm -f \"$TOP_PID_FILE\"; kill -KILL \"$_tp\" 2>/dev/null; sleep 0.2; fi"; next }
+  { print }
+' "$P/hooks/claude-rewake.sh" > "$PH_TOP"
+if [ "$(grep -c 'TOP_PID_FILE' "$PH_TOP")" -lt 2 ]; then
+  no "the hook copy for top dying on a committed mail wake has its hooks in place" "$(grep -n 'TOP_PID_FILE' "$PH_TOP")"
+else
+  for f in $(as rw list 2>/dev/null | sed 's#.*/##'); do echo "$f" >> "$RS/rewake/rw/r9@$S1/woke"; done
+  for f in $(am2 list 2>/dev/null | sed 's#.*/##'); do echo "$f" >> "$RS/rewake/rw/r9@$S2/woke"; done
+  rm -f "$T/top.pid" "$T/par.pid" "$RS/run/rw.pid" "$RS/run/rw@"*.pid "$RS/rewake/rw/r9@$S1/pid" "$RS/rewake/rw/r9@$S2/pid" "$RS/rewake/rw/r9@$S1/pending"
+  echo hi | as rx send rw rx-top - >/dev/null 2>&1
+  rewake r9 RHOOK="$PH_TOP" TOP_PID_FILE="$T/top.pid" PAR_PID_FILE="$T/par.pid" AGENT_MAILBOX_REWAKE_MAX=60 >/dev/null 2>&1 || :
+  _par=$(cat "$T/par.pid" 2>/dev/null)
+  _n=0; while [ $_n -lt 50 ] && [ -n "$_par" ] && kill -0 "$_par" 2>/dev/null; do sleep 0.1; _n=$((_n+1)); done
+  if grep -q rx-top "$RS/rewake/rw/r9@$S1/woke" 2>/dev/null; then
+    no "a multi-store hook whose top shell died during a mail wake promoted pending to woke" "$(cat "$RS/rewake/rw/r9@$S1/woke")"
+  else
+    r=$(rewake r9 AGENT_MAILBOX_REWAKE_MAX=60); rc=$?
+    [ "$rc" = 2 ] && printf '%s\n' "$r" | grep -q "new mail for rw" && grep -q rx-top "$RS/rewake/rw/r9@$S1/woke" &&
+      ok "a multi-store hook whose top shell dies during a mail wake leaves pending unpromoted so the next run wakes" ||
+      no "the next run after top died didn't wake for rx-top (exit $rc)" "$r | $(cat "$RS/rewake/rw/r9@$S1/woke" 2>/dev/null)"
+  fi
+fi
+# multi-store pre-watch limit check: two stores both fail quickly (already reported), sleep past max, and hit the
+# top-of-loop limit check -> parent exits 2 with the daily-limit notice
+C1="$W/home-rw/.config/agent-mailbox/config"
+rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid "$RS/rewake/rw/r9@$S1/pid" "$RS/rewake/rw/r9@$S2/pid" "$RS/rewake/rw/r9@$S1/error" "$RS/rewake/rw/r9@$S2/error"
+mv "$C1" "$C1.off"
+rewake r9 AGENT_MAILBOX_REWAKE_MAX=60 >/dev/null 2>&1 || :
+mv "$C1.off" "$C1"; mv "$C2" "$C2.off"
+rewake r9 AGENT_MAILBOX_REWAKE_MAX=60 >/dev/null 2>&1 || :
+mv "$C1" "$C1.off"
+out=$(rewake r9 AGENT_MAILBOX_REWAKE_INTERVAL=3 AGENT_MAILBOX_REWAKE_MAX=2); rc=$?
+mv "$C1.off" "$C1"; mv "$C2.off" "$C2"
+rm -f "$RS/rewake/rw/r9@$S1/error" "$RS/rewake/rw/r9@$S2/error"
+[ "$rc" = 2 ] && printf '%s\n' "$out" | grep -q "reached its daily limit; it starts again at this turn's end" &&
+  ok "a multi-store hook hitting the top-of-loop limit check exits 2 with the daily-limit notice" ||
+  no "a multi-store hook hitting the top-of-loop limit check didn't exit 2 with the notice (exit $rc)" "$out"
+# multi-store still-failing daily limit: two stores both fail slowly past max (via $P2 FAKEHANG, after recording the
+# error once) -> parent exits 2 with the still-failing daily-limit notice
+rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid "$RS/rewake/rw/r9@$S1/pid" "$RS/rewake/rw/r9@$S2/pid" "$RS/rewake/rw/r9@$S1/error" "$RS/rewake/rw/r9@$S2/error"
+(RWMAX=60 rewake r9 RHOOK="$P2/hooks/claude-rewake.sh" FAKEERR="$T/fakeerr" FAKEN="$T/faken" FAKEHANG=0) >/dev/null 2>&1 || :
+# seed both stores' error file so neither exits early on "can't go on"
+cp "$RS/rewake/rw/r9@$S1/error" "$RS/rewake/rw/r9@$S2/error" 2>/dev/null || cp "$RS/rewake/rw/r9@$S2/error" "$RS/rewake/rw/r9@$S1/error" 2>/dev/null || :
+for _m in 2:4 15:17; do
+  out=$(RWMAX=${_m%:*} rewake r9 RHOOK="$P2/hooks/claude-rewake.sh" FAKEERR="$T/fakeerr" FAKEN="$T/faken" FAKEHANG=${_m#*:}); rc=$?
+  case "$out" in (*"daily limit; it starts again"*) ;; (*) break ;; esac
+done
+rm -f "$RS/rewake/rw/r9@$S1/error" "$RS/rewake/rw/r9@$S2/error"
+[ "$rc" = 2 ] && printf '%s\n' "$out" | grep -q "daily limit, still failing" &&
+  ok "a multi-store hook whose stores keep failing until the daily limit exits 2 with the still-failing notice" ||
+  no "a multi-store hook still failing at the daily limit didn't exit 2 with the notice (exit $rc)" "$out"
+# multi-store deadline trap: watchdog writes deadline.<pid> and TERMs a child -> parent exits 2 with the daily-limit notice
+for f in $(as rw list 2>/dev/null | sed 's#.*/##'); do echo "$f" >> "$RS/rewake/rw/r9@$S1/woke"; done
+for f in $(am2 list 2>/dev/null | sed 's#.*/##'); do echo "$f" >> "$RS/rewake/rw/r9@$S2/woke"; done
+rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid "$RS/rewake/rw/r9@$S1/pid" "$RS/rewake/rw/r9@$S2/pid"
+: > "$T/dl.out"; rewake r9 AGENT_MAILBOX_REWAKE_MAX=60 CCOUT="$T/dl.out" & bg=$!
+if up "$RS/rewake/rw/r9@$S1/pid" && up "$RS/rewake/rw/r9@$S2/pid"; then
+  p1=$(cut -d' ' -f1 "$RS/rewake/rw/r9@$S1/pid")
+  p2=$(cut -d' ' -f1 "$RS/rewake/rw/r9@$S2/pid")
+  : > "$RS/rewake/rw/r9@$S1/deadline.$p1"
+  : > "$RS/rewake/rw/r9@$S2/deadline.$p2"
+  kill -TERM "$p1" "$p2" 2>/dev/null
+  wait "$bg"; rc=$?
+  [ "$rc" = 2 ] && grep -q "reached its daily limit; it starts again at this turn's end" "$T/dl.out" &&
+    ok "a multi-store hook stopped by its deadline file exits 2 with the daily-limit notice" ||
+    no "a multi-store hook stopped by its deadline file didn't exit 2 with the notice (exit $rc)" "$(cat "$T/dl.out")"
+else
+  no "a multi-store hook stopped by its deadline file (children didn't start)" "$(cat "$T/dl.out")"
+  kill "$bg" 2>/dev/null; wait "$bg" 2>/dev/null
+fi
 # retiring the name on one store records it so, and the hook then watches only the other (--force: mail sent above is
 # still waiting there, and this is about the session's list, not the inbox)
 HOME="$W/home-rw" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_CONFIG= AGENT_MAILBOX_STATE= AGENT_MAILBOX_NAME= \
@@ -4521,7 +5672,7 @@ print(ss_rw[0]["command"])
 ' "$ROOTDIR/hooks/hooks.json" 2>"$T/ss.err") && [ -n "$ss_cmd" ] &&
   ok "hooks/hooks.json registers claude-rewake.sh on SessionStart with asyncRewake and timeout 86400" ||
   no "hooks/hooks.json registers claude-rewake.sh on SessionStart with asyncRewake and timeout 86400" "$(cat "$T/ss.err" 2>/dev/null)"
-printf '%s\n' 'j=$1; shift; [ -z "${CCERR:-}" ] || exec 2>"$CCERR"' \
+printf '%s\n' 'j=$1; shift; [ -z "${CCERR:-}" ] || exec 2>|"$CCERR"' \
   'printf "%s" "$j" | env CLAUDE_PID="$$" CLAUDE_PLUGIN_ROOT="$RPLUG" "$RSH" -c "$RCMD"; exit $?' > "$T/ccss.sh"
 rewakess() { [ -n "$ss_cmd" ] || return 1; j=$1; shift; ccenv RPLUG="$P" RCMD="$ss_cmd" "$@" "$SH" "$T/onterm.sh" "$SH" "$T/ccss.sh" "$j"; }
 rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid "$R1/pid"
@@ -4561,6 +5712,41 @@ else
       ok "SessionStart wakes a two-store (--also) session for mail on its second store" ||
       no "SessionStart wakes a two-store (--also) session for mail on its second store" "$(cat "$RS/rewake/rw/r-ss2@$S2/woke" 2>/dev/null)" ;;
     (*) no "SessionStart wakes a two-store (--also) session for mail on its second store" "$rc $r" ;; esac
+fi
+rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid
+# multi-store claude-rewake.sh finish() globs "$each"/err.*: must work under BASHOPTS=failglob and SHELLOPTS=noglob
+G_BASH=$(command -v bash 2>/dev/null || :)
+if [ -n "$G_BASH" ]; then
+  if env BASHOPTS=failglob "$G_BASH" -c 'shopt -q failglob' >/dev/null 2>&1; then
+    echo hi | as rx send rw rx-gopt - >/dev/null 2>&1
+    r=$(RWMAX=10 rewake r-ss2 RSH="$G_BASH" BASHOPTS=failglob); rc=$?
+    [ "$rc" = 2 ] && printf '%s\n' "$r" | grep -q "new mail" && ! printf '%s\n' "$r" | grep -q "no match" &&
+      ok "multi-store claude-rewake.sh wakes cleanly under BASHOPTS=failglob" ||
+      no "multi-store claude-rewake.sh failed or printed failglob error (exit $rc)" "$r"
+  fi
+  for f in $(as rw list 2>/dev/null | sed 's#.*/##'); do as rw consume "$f" >/dev/null 2>&1; done
+  for f in $(am2 list 2>/dev/null | sed 's#.*/##'); do am2 consume "$f" >/dev/null 2>&1; done
+  mv "$T/store2/mailbox/store.md" "$T/store2/mailbox/store.md.off"
+  r=$(RWMAX=10 rewake r-ss2 RSH="$G_BASH" SHELLOPTS=noglob); rc=$?
+  mv "$T/store2/mailbox/store.md.off" "$T/store2/mailbox/store.md"
+  [ "$rc" = 2 ] && printf '%s\n' "$r" | grep -q "can't go on" &&
+    ok "multi-store claude-rewake.sh emits error notice under SHELLOPTS=noglob" ||
+    no "multi-store claude-rewake.sh dropped error notice under SHELLOPTS=noglob (exit $rc)" "$r"
+  echo hi | as rx send rw rx-gopt-e - >/dev/null 2>&1
+  r=$(RWMAX=10 rewake r-ss2 RSH="$G_BASH" SHELLOPTS=errexit); rc=$?
+  [ "$rc" = 2 ] && printf '%s\n' "$r" | grep -q "new mail" &&
+    ok "multi-store claude-rewake.sh wakes with its notice under SHELLOPTS=errexit" ||
+    no "multi-store claude-rewake.sh woke without its notice under SHELLOPTS=errexit (exit $rc)" "$r"
+  # (with sh being bash, as on some systems, so the hook's per-store children take the option too)
+  mkdir -p "$T/bash-sh"; ln -sf "$G_BASH" "$T/bash-sh/sh"
+  rcs=""
+  for k in 1 2; do
+    echo hi | as rx send rw "rx-gopt-c$k" - >/dev/null 2>&1
+    r=$(RWMAX=10 rewake r-ss2 RSH="$G_BASH" SHELLOPTS=noclobber PATH="$T/bash-sh:$PATH"); rc=$?
+    printf '%s\n' "$r" | grep -q "new mail" || rcs="$rcs run $k: exit $rc [$r]"
+  done
+  [ -z "$rcs" ] && ok "multi-store claude-rewake.sh wakes on every run under SHELLOPTS=noclobber" ||
+    no "multi-store claude-rewake.sh stopped waking under SHELLOPTS=noclobber" "$rcs"
 fi
 rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid
 # (a session that never ran watch starts nothing on SessionStart)
@@ -5948,6 +7134,89 @@ if [ -n "$SSH" ]; then
   : > "$T/asklog"; runner 10.2 pp4; "$T/r.sh" < /dev/null >/dev/null 2>&1
   [ "$(asked)" = unset ] && ok "with no terminal, signing leaves SSH_ASKPASS_REQUIRE alone" || no "no terminal, yet SSH_ASKPASS_REQUIRE was set" "$(cat "$T/asklog")"
 fi
+# exported bash glob options (BASHOPTS=failglob|nullglob, SHELLOPTS=noglob) must not break CLI or rewake hook glob loops
+T="$W/glob-opts"; mkdir -p "$T/s1" "$T/s2"
+BASH_BIN=$(command -v bash 2>/dev/null || :)
+if [ -n "$BASH_BIN" ]; then
+  have_bashopts=0; env BASHOPTS=failglob "$BASH_BIN" -c 'shopt -q failglob' >/dev/null 2>&1 && have_bashopts=1
+  as ga setup --store "$T/s1" --adapter dir --name ga >/dev/null
+  as gb setup --store "$T/s1" --adapter dir --name gb >/dev/null
+  as ga init >/dev/null
+  # empty agents/ folder (before any registration)
+  if [ "$have_bashopts" = 1 ]; then
+    expect "agents with empty agents/ works under BASHOPTS=failglob" 0 "^NAME " env BASHOPTS=failglob HOME="$W/home-ga" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$BASH_BIN" "$CLI" agents
+    expect "agents --names with empty agents/ works under BASHOPTS=failglob" 0 '^$' env BASHOPTS=failglob HOME="$W/home-ga" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$BASH_BIN" "$CLI" agents --names
+  else
+    sk "agents with empty agents/ under BASHOPTS=failglob (bash lacks BASHOPTS)"
+  fi
+  expect "agents with empty agents/ works under SHELLOPTS=noglob" 0 "^NAME " env SHELLOPTS=noglob HOME="$W/home-ga" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$BASH_BIN" "$CLI" agents
+  # register ga and gb, empty inbox for gb
+  as ga register --kind t --about t --no-key >/dev/null
+  as gb register --kind t --about t --no-key >/dev/null
+  if [ "$have_bashopts" = 1 ]; then
+    expect "list on empty inbox works under BASHOPTS=failglob" 3 "no mail for gb" env BASHOPTS=failglob HOME="$W/home-gb" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$BASH_BIN" "$CLI" list
+    expect "agents --names lists registered agents under BASHOPTS=failglob" 0 "^gb$" env BASHOPTS=failglob HOME="$W/home-ga" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$BASH_BIN" "$CLI" agents --names
+    expect "agents --names lists registered agents under BASHOPTS=nullglob" 0 "^gb$" env BASHOPTS=nullglob HOME="$W/home-ga" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$BASH_BIN" "$CLI" agents --names
+  fi
+  expect "list on empty inbox works under SHELLOPTS=noglob" 3 "no mail for gb" env SHELLOPTS=noglob HOME="$W/home-gb" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$BASH_BIN" "$CLI" list
+  expect "agents --names lists registered agents under SHELLOPTS=noglob" 0 "^gb$" env SHELLOPTS=noglob HOME="$W/home-ga" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$BASH_BIN" "$CLI" agents --names
+  # empty inbox/ folder for sent under BASHOPTS=failglob
+  mkdir -p "$T/s-empty"
+  as ge setup --store "$T/s-empty" --adapter dir --name ge >/dev/null
+  as ge init >/dev/null
+  as ge register --kind t --about t --no-key >/dev/null
+  rm -rf "$T/s-empty/mailbox/inbox/ge"
+  if [ "$have_bashopts" = 1 ]; then
+    out=$(env BASHOPTS=failglob HOME="$W/home-ge" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+      "$BASH_BIN" "$CLI" sent 2>&1); rc=$?
+    [ "$rc" = 3 ] && printf '%s\n' "$out" | grep -q "no mail from ge waiting" && ! printf '%s\n' "$out" | grep -q "no match" &&
+      ok "sent with empty inbox/ folder works under BASHOPTS=failglob" ||
+      no "sent with empty inbox/ folder failed under BASHOPTS=failglob (exit $rc)" "$out"
+  fi
+  # non-empty inbox: send a message from ga to gb
+  echo hi | as ga send gb gopt - >/dev/null
+  if [ "$have_bashopts" = 1 ]; then
+    expect "list on non-empty inbox works under BASHOPTS=failglob" 0 "gopt\.md$" env BASHOPTS=failglob HOME="$W/home-gb" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$BASH_BIN" "$CLI" list
+    expect "sent on non-empty inbox works under BASHOPTS=failglob" 0 "gopt\.md" env BASHOPTS=failglob HOME="$W/home-ga" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$BASH_BIN" "$CLI" sent
+  fi
+  expect "list on non-empty inbox works under SHELLOPTS=noglob" 0 "gopt\.md$" env SHELLOPTS=noglob HOME="$W/home-gb" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$BASH_BIN" "$CLI" list
+  expect "sent on non-empty inbox works under SHELLOPTS=noglob" 0 "gopt\.md" env SHELLOPTS=noglob HOME="$W/home-ga" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$BASH_BIN" "$CLI" sent
+  expect "agents --names lists registered agents under SHELLOPTS=errexit" 0 "^gb$" env SHELLOPTS=errexit HOME="$W/home-ga" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$BASH_BIN" "$CLI" agents --names
+  expect "agents --names lists registered agents under SHELLOPTS=keyword" 0 "^gb$" env SHELLOPTS=keyword HOME="$W/home-ga" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$BASH_BIN" "$CLI" agents --names
+  if command -v ssh-keygen >/dev/null 2>&1 && ssh-keygen -Y 2>&1 | grep -Eq 'sign|verify'; then
+    expect "doctor finds ssh-keygen -Y under SHELLOPTS=pipefail" 0 "^ok +ssh-keygen -Y is available" env SHELLOPTS=pipefail HOME="$W/home-ga" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$BASH_BIN" "$CLI" doctor
+  else
+    sk "doctor finds ssh-keygen -Y under SHELLOPTS=pipefail (no ssh-keygen -Y)"
+  fi
+else
+  sk "glob options tests (no bash)"
+fi
+# the Stop guard under exported options: a session that never ran watch is let through quietly (errexit), and a
+# blocked stop's note follows the latest stop (noclobber)
+if [ -n "$BASH_BIN" ] && command -v jq >/dev/null 2>&1; then
+  gst="$W/guard-opts"; mkdir -p "$gst/sessions"
+  out=$(printf '{"session_id":"gnone","prompt_id":"q1"}' | env AGENT_MAILBOX_STATE="$gst" SHELLOPTS=errexit "$BASH_BIN" "$ROOTDIR/hooks/claude-watch-guard.sh" 2>&1); rc=$?
+  [ "$rc" = 0 ] && [ -z "$out" ] && ok "the Stop guard lets an unwatched session stop quietly under SHELLOPTS=errexit" ||
+    no "the Stop guard under SHELLOPTS=errexit (exit $rc)" "$out"
+  echo gb > "$gst/sessions/gblk"
+  for q in p1 p2; do
+    printf '{"session_id":"gblk","prompt_id":"%s"}' "$q" | env AGENT_MAILBOX_STATE="$gst" SHELLOPTS=noclobber "$BASH_BIN" "$ROOTDIR/hooks/claude-watch-guard.sh" >/dev/null 2>&1
+  done
+  [ "$(cat "$gst/rewake/gb/gblk/blocked" 2>/dev/null)" = p2 ] && ok "the Stop guard's note follows the latest stop under SHELLOPTS=noclobber" ||
+    no "the Stop guard's note didn't follow the latest stop under SHELLOPTS=noclobber" "blocked=[$(cat "$gst/rewake/gb/gblk/blocked" 2>&1)]"
+else
+  sk "the Stop guard under exported shell options (no bash or no jq)"
+fi
+# a variable named like a bash one in the environment of another shell changes nothing: the option reset never runs
+# what that shell lacks
+if command -v dash >/dev/null 2>&1; then
+  expect "the CLI under dash works with BASH_VERSION in its environment" 0 "^agent-mailbox " env BASH_VERSION=5 dash "$CLI" --version
+  out=$(printf '{"session_id":"bv-none"}' | env HOME="$W/home-ga" XDG_CONFIG_HOME= XDG_STATE_HOME= BASH_VERSION=5 dash "$ROOTDIR/hooks/claude-rewake.sh" 2>&1); rc=$?
+  [ "$rc" = 0 ] && ok "the wake hook under dash exits quietly for an unknown session with BASH_VERSION in its environment" ||
+    no "the wake hook under dash failed with BASH_VERSION in its environment (exit $rc)" "$out"
+else
+  sk "the CLI and wake hook under dash with BASH_VERSION in the environment (no dash)"
+fi
 }
 section cli-hardening sec_cli_hardening
 sec_dir_name_race() {
@@ -5985,10 +7254,15 @@ race() { rm -f "$T/p.at" "$T/p.go" "$T/p.late" "$T/race.note"
   # (B starts only once A has paused, up to 60 s: on a loaded machine A's start, sync and signing can take more than
   # the 10 s this once allowed, and B then ran first, a different race from the one the check describes)
   i=0; while [ ! -e "$T/p.at" ] && kill -0 "$ap" 2>/dev/null && [ $i -lt 1200 ]; do sleep 0.05; i=$((i+1)); done
-  [ -e "$T/p.at" ] || echo "A ended, or didn't reach its pause within 60 s" >> "$T/race.note"
-  echo from-b | env ${4:+"$4"} PATH="$T/cs:$PATH" AGENT_MAILBOX_STATE="$T/state-b-$2" HOME="$W/home-$1" XDG_CONFIG_HOME= \
-    XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$SH" "$CLI" send cl2 "$2" - > "$T/b.out" 2>&1
-  echo "exit $?" >> "$T/b.out"; : > "$T/p.go"; wait
+  if [ -e "$T/p.at" ]; then
+    echo from-b | env ${4:+"$4"} PATH="$T/cs:$PATH" AGENT_MAILBOX_STATE="$T/state-b-$2" HOME="$W/home-$1" XDG_CONFIG_HOME= \
+      XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$SH" "$CLI" send cl2 "$2" - > "$T/b.out" 2>&1
+    echo "exit $?" >> "$T/b.out"
+  else
+    echo "A ended, or didn't reach its pause within 60 s (B not started)" >> "$T/race.note"
+    printf 'B not started (handshake missed 60 s)\nexit 1\n' > "$T/b.out"
+  fi
+  : > "$T/p.go"; wait
   [ ! -e "$T/p.late" ] || echo "B took over 60 s, so A went on without it" >> "$T/race.note"
   [ ! -s "$T/race.note" ] || no "the $2 race ran as meant" "$(cat "$T/race.note"; echo ---; cat "$T/a.out"; echo ---; cat "$T/b.out")"; }
 # lost <out file>: that sender stopped with "exists" and a non-zero exit
@@ -6043,6 +7317,413 @@ out=$(echo hi | as da send db t1 - 2>&1); rc=$?
   ok "a send whose name is taken in this second waits for the next one" || no "a send whose name was taken failed (exit $rc)" "$out"
 }
 section dir-name-race sec_dir_name_race dir
+
+sec_dir_interrupted_write() {
+echo "== dir: a stop signal mid-write leaves no debris and doesn't silently split reply or send --consume"
+T="$W/dirsig"; mkdir -p "$T/store" "$T/lnbin" "$T/lnubin" "$T/lnpostm" "$T/lnposts" "$T/mvpostm" "$T/mvposts" "$T/rmbin" "$T/rmpg" "$T/rmok" "$T/rmsig" "$T/rmtmp" "$T/rmuwrite" "$T/skbin"
+for a in dw1 dw2; do as $a setup --store "$T/store" --adapter dir --name $a >/dev/null; done
+as dw1 init >/dev/null
+if [ -n "$SSH" ]; then
+  as dw1 register --kind t --about t >/dev/null 2>&1
+  as dw2 register --kind t --about t >/dev/null 2>&1
+else
+  as dw1 register --kind t --about t --no-key >/dev/null 2>&1
+  as dw2 register --kind t --about t --no-key >/dev/null 2>&1
+fi
+printf 'body\n' > "$T/m"
+REAL_LN=$(command -v ln); REAL_MV=$(command -v mv); REAL_RM=$(command -v rm); REAL_DATE=$(command -v date)
+# clean_inboxes: isolate subtests so a failure in one never cascades debris into the rest
+clean_inboxes() {
+  for _d in "$T/store/mailbox/inbox/dw1" "$T/store/mailbox/inbox/dw2"; do
+    [ -d "$_d" ] || continue
+    for _f in "$_d"/* "$_d"/.*; do
+      case "${_f##*/}" in (.|..|.keep|'*'|'.*') continue ;; esac
+      "$REAL_RM" -rf "$_f"
+    done
+  done
+}
+# run_dpid <agent> <path-prefix> <pidfile> <args...>
+run_dpid() { _a=$1 _pp=$2 _pf=$3; shift 3
+  HOME="$W/home-$_a" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+    AGENT_MAILBOX_NAME= KILL_PID_FILE="$_pf" PATH="$_pp:$PATH" \
+    "$SH" -c 'echo $$ > "$KILL_PID_FILE"; exec "$@"' sh "$SH" "$CLI" "$@"; }
+# run_dpg <agent> <path-prefix> <pidfile> <args...>: same, in its own process group (PID == PGID) for group signals
+run_dpg() { _a=$1 _pp=$2 _pf=$3; shift 3
+  HOME="$W/home-$_a" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+    AGENT_MAILBOX_NAME= KILL_PID_FILE="$_pf" PATH="$_pp:$PATH" \
+    perl -e '$p = fork; defined $p or exit 127; if (!$p) { setpgrp(0, 0); exec @ARGV or exit 127 }
+      waitpid $p, 0; exit($? & 127 ? 128 + ($? & 127) : $? >> 8)' \
+    "$SH" -c 'echo $$ > "$KILL_PID_FILE"; exec "$@"' sh "$SH" "$CLI" "$@"; }
+if [ -n "$SSH" ]; then
+  # 1. TERM right after ln lands <msg>.md.sig (before <msg>.md lands): exits 143 and leaves neither .sig nor .tmp.*
+  clean_inboxes
+  cat > "$T/lnbin/date" <<EOF
+#!/bin/sh
+if [ "\$*" = "-u +%Y%m%dT%H%M%SZ" ]; then echo 20261202T030500Z; exit 0; fi
+exec '$REAL_DATE' "\$@"
+EOF
+  cat > "$T/lnbin/ln" <<EOF
+#!/bin/sh
+'$REAL_LN' "\$@"
+rc=\$?
+case "\$2" in
+  (*.sig)
+    if [ -f "\$KILL_PID_FILE" ]; then
+      pid=\$(cat "\$KILL_PID_FILE")
+      '$REAL_RM' -f "\$KILL_PID_FILE"
+      kill -TERM "\$pid" 2>/dev/null || :
+    fi ;;
+esac
+exit \$rc
+EOF
+  chmod +x "$T/lnbin/date" "$T/lnbin/ln"
+  out=$(run_dpid dw1 "$T/lnbin" "$T/p1" send dw2 sigln "$T/m" 2>&1); rc=$?
+  left=$(ls -A "$T/store/mailbox/inbox/dw2" | grep -v '^\.keep$' | tr '\n' ' ')
+  [ "$rc" = 143 ] && [ -z "$left" ] &&
+    ok "dir: a signed send TERMed after landing .sig exits 143 and leaves no .sig or .tmp debris" ||
+    no "dir: a signed send TERMed after landing .sig failed or left debris (exit $rc)" "left=[$left] out=[$out]"
+  # an unsigned send in that same second (different body) lands cleanly and reads [unsigned], not [bad]
+  printf 'unsigned body\n' > "$T/mu"
+  out=$(PATH="$T/lnbin:$PATH" AGENT_MAILBOX_KEY="$T/no-such-key" AGENT_MAILBOX_STATE="$T/st-u" \
+    HOME="$W/home-dw1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+    AGENT_MAILBOX_NAME= "$SH" "$CLI" send dw2 sigln "$T/mu" 2>&1); rc=$?
+  [ "$rc" = 0 ] && as dw2 read | grep -q '20261202T030500Z-dw1-sigln\.md \[unsigned\]' &&
+    ok "and an unsigned send in the same second reads unsigned, not bad" ||
+    no "same-second unsigned send after interrupted signed send failed or read bad (exit $rc)" "$out | $(as dw2 read 2>&1)"
+  # 2. TERM during ssh-keygen -Y sign exits 143 and leaves no .tmp.* or .sig debris
+  clean_inboxes
+  REAL_SK=$(command -v ssh-keygen)
+  cat > "$T/skbin/ssh-keygen" <<EOF
+#!/bin/sh
+case " \$* " in
+  (*" -Y sign "*)
+    if [ -f "\$KILL_PID_FILE" ]; then
+      pid=\$(cat "\$KILL_PID_FILE")
+      '$REAL_RM' -f "\$KILL_PID_FILE"
+      kill -TERM "\$pid" 2>/dev/null || :
+    fi ;;
+esac
+exec '$REAL_SK' "\$@"
+EOF
+  chmod +x "$T/skbin/ssh-keygen"
+  out=$(run_dpid dw1 "$T/skbin" "$T/p2" send dw2 sigsk "$T/m" 2>&1); rc=$?
+  left=$(ls -A "$T/store/mailbox/inbox/dw2" | grep -v '^\.keep$' | tr '\n' ' ')
+  [ "$rc" = 143 ] && [ -z "$left" ] &&
+    ok "dir: a signed send TERMed during ssh-keygen exits 143 and leaves no .tmp or .sig debris" ||
+    no "dir: a signed send TERMed during ssh-keygen failed or left debris (exit $rc)" "left=[$left] out=[$out]"
+else
+  sk "dir: interrupted signed send cleanup checks (no ssh-keygen -Y)"
+fi
+# 3a. Interrupted unsigned send (put path, even when ssh-keygen is installed): TERM during ln leaves no .tmp.* and exits 143
+clean_inboxes
+cat > "$T/lnubin/ln" <<EOF
+#!/bin/sh
+if [ -f "\$KILL_PID_FILE" ]; then
+  pid=\$(cat "\$KILL_PID_FILE")
+  '$REAL_RM' -f "\$KILL_PID_FILE"
+  kill -TERM "\$pid" 2>/dev/null || :
+  exit 1
+fi
+exec '$REAL_LN' "\$@"
+EOF
+chmod +x "$T/lnubin/ln"
+out=$(AGENT_MAILBOX_KEY="$T/no-such-key" run_dpid dw1 "$T/lnubin" "$T/pu1" send dw2 unsigln "$T/m" 2>&1); rc=$?
+left=$(ls -A "$T/store/mailbox/inbox/dw2" | grep -v '^\.keep$' | tr '\n' ' ')
+[ "$rc" = 143 ] && [ -z "$left" ] &&
+  ok "dir: an unsigned send TERMed during land exits 143 and leaves no .tmp debris" ||
+  no "dir: an unsigned send TERMed during land failed or left debris (exit $rc)" "left=[$left] out=[$out]"
+# 3b. Unsigned send TERMed before/during write (guards PUT_SIG check right after the write in put) -> exits 143, nothing written
+clean_inboxes
+cat > "$T/rmuwrite/rm" <<EOF
+#!/bin/sh
+for a in "\$@"; do
+  case "\$a" in
+    (*.md.tmp.*)
+      if [ -f "\$KILL_PID_FILE" ]; then
+        pid=\$(cat "\$KILL_PID_FILE"); '$REAL_RM' -f "\$KILL_PID_FILE"
+        kill -TERM "\$pid" 2>/dev/null || :
+      fi ;;
+  esac
+done
+exec '$REAL_RM' "\$@"
+EOF
+chmod +x "$T/rmuwrite/rm"
+out=$(AGENT_MAILBOX_KEY="$T/no-such-key" run_dpid dw1 "$T/rmuwrite" "$T/pu2" send dw2 unsigwr "$T/m" 2>&1); rc=$?
+left=$(ls -A "$T/store/mailbox/inbox/dw2" | grep -v '^\.keep$' | tr '\n' ' ')
+[ "$rc" = 143 ] && [ -z "$left" ] &&
+  ok "dir: an unsigned send TERMed before write finishes exits 143 and delivers nothing" ||
+  no "dir: an unsigned send TERMed before write finishes delivered or left debris (exit $rc)" "left=[$left] out=[$out]"
+# 4. Process-group signal windows (Ctrl-C / timeout), post-link/rename land() checks, and post-land trap '' enforcement
+if command -v perl >/dev/null 2>&1; then
+  # shared shims for group-TERM after ln links / after mv renames (no hard links)
+  cat > "$T/lnpostm/ln" <<EOF
+#!/bin/sh
+'$REAL_LN' "\$@"
+rc=\$?
+dst=""; for a in "\$@"; do dst=\$a; done
+case "\$dst" in
+  (*.sig) ;;
+  (*.md)
+    if [ -f "\$KILL_PID_FILE" ]; then
+      pg=\$(cat "\$KILL_PID_FILE"); '$REAL_RM' -f "\$KILL_PID_FILE"
+      kill -TERM -"\$pg" 2>/dev/null || :; sleep 1
+    fi ;;
+esac
+exit \$rc
+EOF
+  cat > "$T/lnposts/ln" <<EOF
+#!/bin/sh
+'$REAL_LN' "\$@"
+rc=\$?
+dst=""; for a in "\$@"; do dst=\$a; done
+case "\$dst" in
+  (*.sig)
+    if [ -f "\$KILL_PID_FILE" ]; then
+      pg=\$(cat "\$KILL_PID_FILE"); '$REAL_RM' -f "\$KILL_PID_FILE"
+      kill -TERM -"\$pg" 2>/dev/null || :; sleep 1
+    fi ;;
+esac
+exit \$rc
+EOF
+  printf '#!/bin/sh\nexit 1\n' > "$T/mvpostm/ln"
+  cat > "$T/mvpostm/mv" <<EOF
+#!/bin/sh
+'$REAL_MV' "\$@"
+rc=\$?
+dst=""; for a in "\$@"; do dst=\$a; done
+case "\$dst" in
+  (*.sig) ;;
+  (*.md)
+    if [ -f "\$KILL_PID_FILE" ]; then
+      pg=\$(cat "\$KILL_PID_FILE"); '$REAL_RM' -f "\$KILL_PID_FILE"
+      kill -TERM -"\$pg" 2>/dev/null || :; sleep 1
+    fi ;;
+esac
+exit \$rc
+EOF
+  printf '#!/bin/sh\nexit 1\n' > "$T/mvposts/ln"
+  cat > "$T/mvposts/mv" <<EOF
+#!/bin/sh
+'$REAL_MV' "\$@"
+rc=\$?
+dst=""; for a in "\$@"; do dst=\$a; done
+case "\$dst" in
+  (*.sig)
+    if [ -f "\$KILL_PID_FILE" ]; then
+      pg=\$(cat "\$KILL_PID_FILE"); '$REAL_RM' -f "\$KILL_PID_FILE"
+      kill -TERM -"\$pg" 2>/dev/null || :; sleep 1
+    fi ;;
+esac
+exit \$rc
+EOF
+  chmod +x "$T/lnpostm/ln" "$T/lnposts/ln" "$T/mvpostm/ln" "$T/mvpostm/mv" "$T/mvposts/ln" "$T/mvposts/mv"
+  cat > "$T/rmtmp/rm" <<EOF
+#!/bin/sh
+for a in "\$@"; do
+  case "\$a" in
+    (*.sig|*.ok|*.old) ;;
+    (*.md.tmp.*)
+      if [ -f "\$a" ] && [ -f "\$KILL_PID_FILE" ]; then
+        pg=\$(cat "\$KILL_PID_FILE"); '$REAL_RM' -f "\$KILL_PID_FILE"
+        kill -TERM -"\$pg" 2>/dev/null || :; sleep 1
+      fi ;;
+  esac
+done
+exec '$REAL_RM' "\$@"
+EOF
+  chmod +x "$T/rmtmp/rm"
+  if [ -n "$SSH" ]; then
+    # 4a. Group TERM killing rm -f "$ps.ok" in put_signed leaves no .ok / .tmp / .sig debris
+    clean_inboxes
+    cat > "$T/rmok/rm" <<EOF
+#!/bin/sh
+for a in "\$@"; do
+  case "\$a" in
+    (*.ok)
+      if [ -f "\$a" ] && [ -f "\$KILL_PID_FILE" ]; then
+        pg=\$(cat "\$KILL_PID_FILE"); '$REAL_RM' -f "\$KILL_PID_FILE"
+        kill -TERM -"\$pg" 2>/dev/null || :; sleep 1
+      fi ;;
+  esac
+done
+exec '$REAL_RM' "\$@"
+EOF
+    chmod +x "$T/rmok/rm"
+    out=$(run_dpg dw1 "$T/rmok" "$T/pg1" send dw2 pgok "$T/m" 2>&1); rc=$?
+    left=$(ls -A "$T/store/mailbox/inbox/dw2" | grep -v '^\.keep$' | tr '\n' ' ')
+    [ "$rc" = 143 ] && [ -z "$left" ] &&
+      ok "dir: group TERM during rm of .ok exits 143 and leaves no debris" ||
+      no "dir: group TERM during rm of .ok failed or left debris (exit $rc)" "left=[$left] out=[$out]"
+    # 4b. Group TERM killing land's rm -f "$ps.sig" leaves no .tmp.*.sig, .sig, or .tmp debris
+    clean_inboxes
+    cat > "$T/rmsig/rm" <<EOF
+#!/bin/sh
+for a in "\$@"; do
+  case "\$a" in
+    (*.tmp.*.sig)
+      if [ -f "\$a" ] && [ -f "\$KILL_PID_FILE" ]; then
+        pg=\$(cat "\$KILL_PID_FILE"); '$REAL_RM' -f "\$KILL_PID_FILE"
+        kill -TERM -"\$pg" 2>/dev/null || :; sleep 1
+      fi ;;
+  esac
+done
+exec '$REAL_RM' "\$@"
+EOF
+    chmod +x "$T/rmsig/rm"
+    out=$(run_dpg dw1 "$T/rmsig" "$T/pg2" send dw2 pgsig "$T/m" 2>&1); rc=$?
+    left=$(ls -A "$T/store/mailbox/inbox/dw2" | grep -v '^\.keep$' | tr '\n' ' ')
+    [ "$rc" = 143 ] && [ -z "$left" ] &&
+      ok "dir: group TERM during land's rm of .tmp.sig exits 143 and leaves no debris" ||
+      no "dir: group TERM during land's rm of .tmp.sig failed or left debris (exit $rc)" "left=[$left] out=[$out]"
+    # 4c. Group TERM killing land's rm -f "$ps" after landing signed message: rc 0, no .tmp hard link left
+    clean_inboxes
+    out=$(run_dpg dw1 "$T/rmtmp" "$T/pg3" send dw2 pgtmp "$T/m" 2>&1); rc=$?
+    debris=$(ls -A "$T/store/mailbox/inbox/dw2" | grep '\.tmp\.' | tr '\n' ' ')
+    [ "$rc" = 0 ] && printf '%s\n' "$out" | grep -q "^sent mailbox/inbox/dw2/.*-dw1-pgtmp\.md$" && [ -z "$debris" ] &&
+      ok "dir: group TERM during land's final rm finishes signed send cleanly with no .tmp hard link left" ||
+      no "dir: group TERM during land's final rm (signed) failed or left .tmp debris (exit $rc)" "debris=[$debris] out=[$out]"
+    # 4d. Group TERM killing ln AFTER link(2) on signed message (reply): rc 0, sent, [verified], original consumed, no debris
+    clean_inboxes
+    as dw1 send dw2 lnpost-t "$T/m" >/dev/null 2>&1
+    ml1=$(as dw2 list | grep -- '-dw1-lnpost-t\.md$' | head -n 1)
+    out=$(run_dpg dw2 "$T/lnpostm" "$T/pg-lnm" reply "$ml1" "$T/m" 2>&1); rc=$?
+    debris=$(ls -A "$T/store/mailbox/inbox/dw1" | grep '\.tmp\.' | tr '\n' ' ')
+    left2=$(ls -A "$T/store/mailbox/inbox/dw2" | grep -v '^\.keep$' | tr '\n' ' ')
+    rd=$(as dw1 read 2>&1)
+    [ "$rc" = 0 ] && printf '%s\n' "$out" | grep -q "^sent mailbox/inbox/dw1/.*-dw2-lnpost-t\.md$" &&
+      [ -z "$debris" ] && [ -z "$left2" ] && printf '%s\n' "$rd" | grep -q '\[verified: from dw2\]' &&
+      ok "dir: group TERM killing ln after link(2) on signed reply still finishes verified and consumes original" ||
+      no "dir: group TERM killing ln after link(2) on signed reply broke (exit $rc)" "debris=[$debris] left2=[$left2] out=[$out] rd=[$rd]"
+    # 4e. Group TERM killing ln AFTER link(2) on .sig: rc 143, inbox empty (no orphan .sig)
+    clean_inboxes
+    out=$(run_dpg dw1 "$T/lnposts" "$T/pg-lns" send dw2 lnpostsig "$T/m" 2>&1); rc=$?
+    left=$(ls -A "$T/store/mailbox/inbox/dw2" | grep -v '^\.keep$' | tr '\n' ' ')
+    [ "$rc" = 143 ] && [ -z "$left" ] &&
+      ok "dir: group TERM killing ln after link(2) on .sig exits 143 and leaves no orphan .sig" ||
+      no "dir: group TERM killing ln after link(2) on .sig left debris (exit $rc)" "left=[$left] out=[$out]"
+    # 4f. No-hard-link mv fallback: group TERM killing mv AFTER rename(2) on signed reply -> rc 0, sent, [verified], consumed
+    clean_inboxes
+    as dw1 send dw2 mvpost-t "$T/m" >/dev/null 2>&1
+    mm1=$(as dw2 list | grep -- '-dw1-mvpost-t\.md$' | head -n 1)
+    out=$(run_dpg dw2 "$T/mvpostm" "$T/pg-mvm" reply "$mm1" "$T/m" 2>&1); rc=$?
+    debris=$(ls -A "$T/store/mailbox/inbox/dw1" | grep '\.tmp\.' | tr '\n' ' ')
+    left2=$(ls -A "$T/store/mailbox/inbox/dw2" | grep -v '^\.keep$' | tr '\n' ' ')
+    rd=$(as dw1 read 2>&1)
+    [ "$rc" = 0 ] && printf '%s\n' "$out" | grep -q "^sent mailbox/inbox/dw1/.*-dw2-mvpost-t\.md$" &&
+      [ -z "$debris" ] && [ -z "$left2" ] && printf '%s\n' "$rd" | grep -q '\[verified: from dw2\]' &&
+      ok "dir: no-hard-link mv killed after rename(2) on signed reply still finishes verified and consumes original" ||
+      no "dir: no-hard-link mv killed after rename(2) on signed reply broke (exit $rc)" "debris=[$debris] left2=[$left2] out=[$out] rd=[$rd]"
+    # 4g. No-hard-link mv fallback: group TERM killing mv AFTER rename(2) on .sig -> rc 143, inbox empty
+    clean_inboxes
+    out=$(run_dpg dw1 "$T/mvposts" "$T/pg-mvs" send dw2 mvpostsig "$T/m" 2>&1); rc=$?
+    left=$(ls -A "$T/store/mailbox/inbox/dw2" | grep -v '^\.keep$' | tr '\n' ' ')
+    [ "$rc" = 143 ] && [ -z "$left" ] &&
+      ok "dir: no-hard-link mv killed after rename(2) on .sig exits 143 and leaves no orphan .sig" ||
+      no "dir: no-hard-link mv killed after rename(2) on .sig left debris (exit $rc)" "left=[$left] out=[$out]"
+  else
+    sk "dir: process-group signed temp and link/rename checks (no ssh-keygen -Y)"
+  fi
+  # 4h. Group TERM killing land's rm -f "$tmp" after landing unsigned message (guards put's post-land rm -f "$tmp")
+  clean_inboxes
+  out=$(AGENT_MAILBOX_KEY="$T/no-such-key" run_dpg dw1 "$T/rmtmp" "$T/pg3u" send dw2 pgtmpu "$T/m" 2>&1); rc=$?
+  debris=$(ls -A "$T/store/mailbox/inbox/dw2" | grep '\.tmp\.' | tr '\n' ' ')
+  [ "$rc" = 0 ] && printf '%s\n' "$out" | grep -q "^sent mailbox/inbox/dw2/.*-dw1-pgtmpu\.md$" && [ -z "$debris" ] &&
+    ok "dir: group TERM during land's final rm finishes unsigned send cleanly with no .tmp hard link left" ||
+    no "dir: group TERM during land's final rm (unsigned) failed or left .tmp debris (exit $rc)" "debris=[$debris] out=[$out]"
+  # 4i. Group TERM killing ln AFTER link(2) on unsigned send --consume: rc 0, sent, original consumed, no debris
+  clean_inboxes
+  as dw1 send dw2 lnpostu-t "$T/m" >/dev/null 2>&1
+  mlu=$(as dw2 list | grep -- '-dw1-lnpostu-t\.md$' | head -n 1)
+  out=$(AGENT_MAILBOX_KEY="$T/no-such-key" run_dpg dw2 "$T/lnpostm" "$T/pg-lnmu" send dw1 lnpostu-ans "$T/m" --consume "$mlu" 2>&1); rc=$?
+  debris=$(ls -A "$T/store/mailbox/inbox/dw1" | grep '\.tmp\.' | tr '\n' ' ')
+  left2=$(ls -A "$T/store/mailbox/inbox/dw2" | grep -v '^\.keep$' | tr '\n' ' ')
+  [ "$rc" = 0 ] && printf '%s\n' "$out" | grep -q "^sent mailbox/inbox/dw1/.*-dw2-lnpostu-ans\.md$" &&
+    [ -z "$debris" ] && [ -z "$left2" ] &&
+    ok "dir: group TERM killing ln after link(2) on unsigned send --consume still finishes and consumes original" ||
+    no "dir: group TERM killing ln after link(2) on unsigned send --consume broke (exit $rc)" "debris=[$debris] left2=[$left2] out=[$out]"
+  # 4j. No-hard-link mv fallback: group TERM killing mv AFTER rename(2) on unsigned send --consume -> rc 0, sent, consumed
+  clean_inboxes
+  as dw1 send dw2 mvpostu-t "$T/m" >/dev/null 2>&1
+  mmu=$(as dw2 list | grep -- '-dw1-mvpostu-t\.md$' | head -n 1)
+  out=$(AGENT_MAILBOX_KEY="$T/no-such-key" run_dpg dw2 "$T/mvpostm" "$T/pg-mvmu" send dw1 mvpostu-ans "$T/m" --consume "$mmu" 2>&1); rc=$?
+  debris=$(ls -A "$T/store/mailbox/inbox/dw1" | grep '\.tmp\.' | tr '\n' ' ')
+  left2=$(ls -A "$T/store/mailbox/inbox/dw2" | grep -v '^\.keep$' | tr '\n' ' ')
+  [ "$rc" = 0 ] && printf '%s\n' "$out" | grep -q "^sent mailbox/inbox/dw1/.*-dw2-mvpostu-ans\.md$" &&
+    [ -z "$debris" ] && [ -z "$left2" ] &&
+    ok "dir: no-hard-link mv killed after rename(2) on unsigned send --consume still finishes and consumes original" ||
+    no "dir: no-hard-link mv killed after rename(2) on unsigned send --consume broke (exit $rc)" "debris=[$debris] left2=[$left2] out=[$out]"
+  # 4k. Group TERM right before rm consumes the original message: both signed (put_signed) and unsigned (put) ignore signals
+  clean_inboxes
+  cat > "$T/rmpg/rm" <<EOF
+#!/bin/sh
+for a in "\$@"; do
+  case "\$a" in
+    (*/inbox/dw2/*.md)
+      if [ -f "\$KILL_PID_FILE" ]; then
+        pg=\$(cat "\$KILL_PID_FILE"); '$REAL_RM' -f "\$KILL_PID_FILE"
+        kill -TERM -"\$pg" 2>/dev/null || :
+      fi ;;
+  esac
+done
+exec '$REAL_RM' "\$@"
+EOF
+  chmod +x "$T/rmpg/rm"
+  as dw1 send dw2 pgrep-t "$T/m" >/dev/null 2>&1
+  mp1=$(as dw2 list | grep -- '-dw1-pgrep-t\.md$' | head -n 1)
+  out=$(run_dpg dw2 "$T/rmpg" "$T/pg4" reply "$mp1" "$T/m" 2>&1); rc=$?
+  [ "$rc" = 0 ] && printf '%s\n' "$out" | grep -q "^sent mailbox/inbox/dw1/.*-dw2-pgrep-t\.md$" &&
+    ok "dir: reply under group TERM before consume finishes consuming and reports sent" ||
+    no "dir: reply under group TERM before consume failed (exit $rc)" "$out"
+  expect "and dw2's original message was consumed under group TERM" 3 "no mail for dw2" as dw2 list
+  clean_inboxes
+  as dw1 send dw2 pgsc-t "$T/m" >/dev/null 2>&1
+  mp2=$(as dw2 list | grep -- '-dw1-pgsc-t\.md$' | head -n 1)
+  out=$(AGENT_MAILBOX_KEY="$T/no-such-key" run_dpg dw2 "$T/rmpg" "$T/pg5" send dw1 pgsc-ans "$T/m" --consume "$mp2" 2>&1); rc=$?
+  [ "$rc" = 0 ] && printf '%s\n' "$out" | grep -q "^sent mailbox/inbox/dw1/.*-dw2-pgsc-ans\.md$" &&
+    ok "dir: unsigned send --consume under group TERM before consume finishes consuming and reports sent" ||
+    no "dir: unsigned send --consume under group TERM before consume failed (exit $rc)" "$out"
+  expect "and dw2's unsigned-consumed message is gone under group TERM" 3 "no mail for dw2" as dw2 list
+else
+  sk "dir: process-group signal checks (no perl)"
+fi
+# 5 & 6. PID-only TERM right before rm consumes the original message during reply and send --consume: finishes consume and prints sent
+clean_inboxes
+cat > "$T/rmbin/rm" <<EOF
+#!/bin/sh
+for a in "\$@"; do
+  case "\$a" in
+    (*/inbox/dw2/*.md)
+      if [ -f "\$KILL_PID_FILE" ]; then
+        pid=\$(cat "\$KILL_PID_FILE")
+        '$REAL_RM' -f "\$KILL_PID_FILE"
+        kill -TERM "\$pid" 2>/dev/null || :
+        sleep 0.3
+        kill -0 "\$pid" 2>/dev/null || exit 143
+      fi ;;
+  esac
+done
+exec '$REAL_RM' "\$@"
+EOF
+chmod +x "$T/rmbin/rm"
+as dw1 send dw2 rep-t "$T/m" >/dev/null 2>&1
+m1=$(as dw2 list | grep -- '-dw1-rep-t\.md$' | head -n 1)
+out=$(run_dpid dw2 "$T/rmbin" "$T/p3" reply "$m1" "$T/m" 2>&1); rc=$?
+[ "$rc" = 0 ] && printf '%s\n' "$out" | grep -q "^sent mailbox/inbox/dw1/.*-dw2-rep-t\.md$" &&
+  ok "dir: reply TERMed before consume finishes consuming and reports sent" ||
+  no "dir: reply TERMed before consume split or failed silently (exit $rc)" "$out"
+expect "and dw2's original message was consumed" 3 "no mail for dw2" as dw2 list
+expect "and dw1 received the reply" 0 "-dw2-rep-t\.md$" as dw1 list
+clean_inboxes
+as dw1 send dw2 sc-t "$T/m" >/dev/null 2>&1
+m2=$(as dw2 list | grep -- '-dw1-sc-t\.md$' | head -n 1)
+out=$(run_dpid dw2 "$T/rmbin" "$T/p4" send dw1 sc-ans "$T/m" --consume "$m2" 2>&1); rc=$?
+[ "$rc" = 0 ] && printf '%s\n' "$out" | grep -q "^sent mailbox/inbox/dw1/.*-dw2-sc-ans\.md$" &&
+  ok "dir: send --consume TERMed before consume finishes consuming and reports sent" ||
+  no "dir: send --consume TERMed before consume split or failed silently (exit $rc)" "$out"
+expect "and dw2's consumed message is gone" 3 "no mail for dw2" as dw2 list
+expect "and dw1 received sc-ans" 0 "-dw2-sc-ans\.md$" as dw1 list
+}
+section dir-interrupted-write sec_dir_interrupted_write dir
 sec_second_watcher() {
 echo "== a second watcher for a name on a machine warns"
 T="$W/onewatch"; mkdir -p "$T/store" "$T/store2"
@@ -6114,6 +7795,236 @@ for j in "$j1" "$j2" "$j3"; do case $ended in (*" $j "*) ;; (*) kill -TERM $(tre
 wait "$j1" "$j2" "$j3" 2>/dev/null
 }
 section second-watcher sec_second_watcher
+sec_listener_health() {
+echo "== watch keeps a health record, and doctor reads it"
+T="$W/health"; mkdir -p "$T/store" "$T/store2"
+for a in lh1 lh2; do as $a setup --store "$T/store" --adapter dir --name $a >/dev/null; done
+as lh1 init >/dev/null; for a in lh1 lh2; do as $a register --kind t --about t --no-key >/dev/null 2>&1; done
+R="$W/home-lh1/.local/state/agent-mailbox/run"
+# hw <job>: hp is the pid the job's watcher wrote to its pid file, once it has (up to 60 s, or until the job has ended:
+# run in this shell, not in $(...), whose subshell can't reap the job, so an ended one would still answer kill -0)
+hw() { i=0; while [ ! -s "$R/lh1.pid" ] && kill -0 "$1" 2>/dev/null && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done
+  hp=$(cut -d' ' -f1 "$R/lh1.pid" 2>/dev/null); }
+# hval <key>: that key's value in the record H; hfor <value> <key> <seconds>: wait until it is that value
+hval() { sed -n "s/^$1 //p" "$H" 2>/dev/null | head -n 1; }
+hfor() { i=0; while [ "$(hval "$2")" != "$1" ] && [ $i -lt $(($3 * 10)) ]; do sleep 0.1; i=$((i+1)); done; [ "$(hval "$2")" = "$1" ]; }
+# hsettled <pid> <seconds>: wait until the record is that watcher's write after its first poll (last_ok a time). With a
+# 600 s interval it then writes nothing more for 10 minutes, so a record planted after this stays as planted
+hset_() { [ "$(hval pid)" = "$1" ] && hval last_ok | grep -Eq '^[0-9]+$'; }
+hsettled() { i=0; while ! hset_ "$1" && [ $i -lt $(($2 * 10)) ]; do sleep 0.1; i=$((i+1)); done; hset_ "$1"; }
+# has <description> <pattern> / lacks <description> <pattern>: doctor's output (as lh1, or with the arguments in DA)
+# has a line matching it, or none
+has() { out=$(as lh1 $DA doctor 2>&1); printf '%s\n' "$out" | grep -Eq -- "$2" && ok "$1" || no "$1" "$out"; }
+lacks() { out=$(as lh1 $DA doctor 2>&1); printf '%s\n' "$out" | grep -Eq -- "$2" && no "$1" "$out" || ok "$1"; }
+DA=""; jobs_=""
+# a watch that runs to its limit leaves a record naming it, its interval, and when it last reached the store
+rm -f "$R"/lh1*; out=$(as lh1 watch 1 2 2>&1); rc=$?
+sid=$(ls "$R" 2>/dev/null | sed -n 's/^lh1@\(.*\)\.health$/\1/p' | head -n 1); H="$R/lh1@$sid.health" A="$R/lh1@$sid.activity"
+[ "$rc" = 2 ] && [ -n "$sid" ] && [ "$(hval interval)" = 1 ] && [ "$(hval fails)" = 0 ] &&
+  hval last_ok | grep -Eq '^[0-9]+$' && hval pid | grep -Eq '^[0-9]+$' &&
+  ok "watch leaves a health record: its pid, interval and last reach of the store, with no failures" ||
+  no "watch left no health record, or one without those (exit $rc)" "$out$NL$(ls -l "$R"; cat "$H" 2>&1)"
+lacks "doctor reads no numbers from a record whose watcher has stopped" "polls every|health record|polls failed"
+# stage 1: a running watcher's polls
+as lh1 watch 1 60 >/dev/null 2>&1 & j1=$!; jobs_="$jobs_ $j1"; hw "$j1"; p1=$hp
+if [ -n "$p1" ] && hsettled "$p1" 10; then
+  has "doctor says how a running watcher polls, and when it last reached the store" "^info it polls every 1 s, and last reached the store [0-9]+ s ago\$"
+  [ "$(ls -l "$H" | cut -c1-10)" = "$(ls -l "$R/lh1.pid" | cut -c1-10)" ] && ok "the record has the pid files' permissions" ||
+    no "the record's permissions aren't the pid files'" "$(ls -l "$R")"
+  # every write names its writer: another watcher's record (here a dead pid's, with failures) is replaced at this
+  # watcher's next poll, not left with this one's numbers under the other's pid
+  sh -c 'exit 0' & dead=$!; wait "$dead"
+  printf 'pid %s\nstarted 1\ninterval 1\nlast_ok 1\nfails 5\nlast_error 1 can'"'"'t reach the store\n' "$dead" > "$T/h" && mv "$T/h" "$H"
+  hfor "$p1" pid 10 && [ "$(hval fails)" = 0 ] && [ "$(hval interval)" = 1 ] && [ "$(hval last_error)" = - ] &&
+    ok "each poll's write names its watcher, replacing another's numbers" || no "a poll's write left another watcher's pid or numbers" "$(cat "$H")"
+  # stage 2: the store stops answering (its store.md is moved away), and the failures show while watch still retries
+  mv "$T/store/mailbox/store.md" "$T/store.md.away"
+  if hfor 3 fails 20; then
+    has "doctor shows a running watcher's failed polls before it gives up" "^warn its last [3-9] polls failed \\(can't reach the store, [0-9]+ s ago\\); after 10 in a row it stops\$"
+    lacks "and doesn't call a failing watcher stuck" "may be stuck"
+    kill -0 "$p1" 2>/dev/null && ok "(the watcher was still retrying)" || no "the watcher stopped before 10 failures" "$(cat "$H")"
+  else no "the watcher's record never counted 3 failed polls" "$(cat "$H")"; fi
+  mv "$T/store.md.away" "$T/store/mailbox/store.md"
+  hfor 0 fails 10 && ok "the failures clear once the store answers again" || no "the failures didn't clear once the store answered" "$(cat "$H")"
+  lacks "and doctor no longer shows failed polls (the last failure's reason stays in the record)" "polls failed"
+else no "the watcher never started, or never wrote its record, so stages 1 and 2 weren't tested" "$(ls -l "$R"; cat "$H" 2>&1)"; fi
+kill_tree "$j1"; wait "$j1" 2>/dev/null
+# a watcher that hasn't reached the store for more than 3 of its intervals may be stuck (a record made old by hand,
+# while a watcher with a 600 s interval sleeps); one whose record names a pid that isn't a running watcher is stale
+rm -f "$R"/lh1*.pid; as lh1 watch 600 900 >/dev/null 2>&1 & j2=$!; jobs_="$jobs_ $j2"; hw "$j2"; p2=$hp
+if [ -n "$p2" ] && hsettled "$p2" 20; then
+  sed "s/^last_ok .*/last_ok $(( $(date +%s) - 1900 ))/" "$H" > "$T/h" && mv "$T/h" "$H"
+  has "doctor warns of a watcher that hasn't reached the store for over 3 polls" "^warn its last poll ended 3[0-9] min ago, more than 3 polls ago: the watcher may be stuck"
+  sed "s/^last_ok .*/last_ok $(( $(date +%s) - 1700 ))/" "$H" > "$T/h" && mv "$T/h" "$H"
+  lacks "but not before 3 polls have gone" "may be stuck"
+  # (one stuck in its first poll has only its start to go by)
+  sed -e "s/^last_ok .*/last_ok -/" -e "s/^started .*/started $(( $(date +%s) - 1900 ))/" "$H" > "$T/h" && mv "$T/h" "$H"
+  has "and of one stuck before it first reached the store, by when it started" "^warn it started [0-9]+ (s|min) ago, more than 3 polls ago: the watcher may be stuck"
+  sed "s/^started .*/started $(( $(date +%s) - 1700 ))/" "$H" > "$T/h" && mv "$T/h" "$H"
+  lacks "(not before 3 polls have gone)" "may be stuck"
+  # a failing watcher is judged by when its last poll ended, failed or not: one still failing lately isn't stuck, however
+  # long since it reached the store, and one whose last failure is over 3 polls old is (as one that never reached it)
+  hed() { sed "$@" "$H" > "$T/h" && mv "$T/h" "$H"; }
+  hed -e "s/^last_ok .*/last_ok $(( $(date +%s) - 1900 ))/" -e "s/^fails .*/fails 3/" \
+    -e "s/^last_error .*/last_error $(( $(date +%s) - 10 )) can't reach the store/"
+  lacks "a watcher whose polls failed lately isn't stuck, however long since it reached the store" "may be stuck"
+  hed "s/^last_error [0-9]*/last_error $(( $(date +%s) - 1900 ))/"
+  has "but one whose last failure is over 3 polls old is" "^warn its last poll ended 3[0-9] min ago, more than 3 polls ago: the watcher may be stuck"
+  hed -e "s/^last_ok .*/last_ok -/" -e "s/^started .*/started $(( $(date +%s) - 1900 ))/" -e "s/^last_error [0-9]*/last_error $(( $(date +%s) - 10 ))/"
+  lacks "nor is one that hasn't reached the store yet, but failed lately" "may be stuck"
+  hed "s/^last_error [0-9]*/last_error $(( $(date +%s) - 1900 ))/"
+  has "(until that failure is over 3 polls old)" "^warn its last poll ended 3[0-9] min ago, more than 3 polls ago: the watcher may be stuck"
+  # a time with a leading 0 isn't read as one (shell arithmetic would take it as octal, and stop at an 8 or 9)
+  printf 'pid %s\nstarted 0999\ninterval 600\nlast_ok 0999\nfails 1\nlast_error 0999 x\nlast_mail 0999 1\n' "$p2" > "$H"
+  out=$(as lh1 doctor 2>&1)
+  printf '%s\n' "$out" | grep -q "^info it polls every 600 s, and hasn't reached the store yet\$" &&
+    ! printf '%s\n' "$out" | grep -Eqi 'illegal number|too great|arithmetic|syntax' && ok "times with a leading 0 aren't read as times" ||
+    no "a time with a leading 0 was read, or stopped doctor" "$out"
+  # nor is an interval that isn't a whole number of seconds: doctor takes the default 120
+  printf 'pid %s\nstarted %s\ninterval 1e3\nlast_ok %s\nfails 0\nlast_error -\n' "$p2" "$(date +%s)" "$(date +%s)" > "$H"
+  out=$(as lh1 doctor 2>&1)
+  printf '%s\n' "$out" | grep -Eq "^info it polls every 120 s, and last reached the store [0-9]+ s ago\$" &&
+    ! printf '%s\n' "$out" | grep -Eqi 'illegal number|too great|arithmetic|syntax|bad number' &&
+    ok "an interval that isn't a number of seconds is read as the default" || no "an interval that isn't a number was read, or stopped doctor" "$out"
+  sh -c 'exit 0' & dead=$!; wait "$dead"
+  sed "s/^pid .*/pid $dead/" "$H" > "$T/h" && mv "$T/h" "$H"
+  has "a record whose pid isn't a running watcher is called stale" "^info the watcher's health record names pid $dead, which isn't this store's running watcher, so it's stale\$"
+  lacks "and its numbers aren't reported" "polls every|may be stuck"
+  # bytes a record holds are never printed raw: a pid that isn't a number isn't printed, and a failure's reason is
+  # escaped as other text from the store is
+  esc=$(printf '\033'); printf 'pid 9%s[31mRED\001\n' "$esc" > "$H"
+  out=$(as lh1 doctor 2>&1)
+  printf '%s\n' "$out" | grep -q "^info the watcher's health record doesn't name a pid, so it's stale\$" &&
+    ! printf '%s' "$out" | LC_ALL=C grep -q "$esc" && ok "a record whose pid isn't a number is stale, and its bytes aren't printed" ||
+    no "a record's pid that isn't a number was printed, or not called stale" "$(printf '%s\n' "$out" | LC_ALL=C sed -n l)"
+  printf 'pid %s\nstarted %s\ninterval 600\nlast_ok %s\nfails 3\nlast_error %s x%s[31mRED\001\n' "$p2" "$(date +%s)" "$(date +%s)" "$(date +%s)" "$esc" > "$H"
+  out=$(as lh1 doctor 2>&1)
+  printf '%s\n' "$out" | grep -q '^warn its last 3 polls failed (x\\x1b\[31mRED\\x01, ' &&
+    ! printf '%s' "$out" | LC_ALL=C grep -q "$esc" && ok "a failure's reason is printed escaped" ||
+    no "a failure's reason was printed raw" "$(printf '%s\n' "$out" | LC_ALL=C sed -n l)"
+  # a temp a stopped write left (planted here) goes when the watcher stops
+  : > "$R/.lh1@$sid.health.tmp.$p2"
+else no "the 600 s watcher never started, or never wrote its record after its first poll, so stuck and stale weren't tested" "$(ls -l "$R"; cat "$H" 2>&1)"; fi
+kill_tree "$j2"; wait "$j2" 2>/dev/null
+[ -z "$p2" ] || { [ ! -e "$R/.lh1@$sid.health.tmp.$p2" ] && ok "a stopped watcher removes its record's temp" || no "a stopped watcher left its record's temp" "$(ls -lA "$R")"; }
+# a watcher writes its record before its first poll, so one stuck there shows (its first poll is held here by a cksum
+# on PATH that waits while a file is there: the dir store's poll sums the store's file list)
+mkdir -p "$T/hang"; printf '%s\n' '#!/bin/sh' 'while [ -e "$HANGF" ]; do sleep 0.2; done' 'exec "$REAL_CKSUM" "$@"' > "$T/hang/cksum"
+chmod +x "$T/hang/cksum"; : > "$T/hangf"; rm -f "$R"/lh1*.pid "$H"
+( REAL_CKSUM=$(command -v cksum); HANGF="$T/hangf"; PATH="$T/hang:$PATH"; export PATH HANGF REAL_CKSUM; as lh1 watch 600 900 ) >/dev/null 2>&1 &
+j5=$!; jobs_="$jobs_ $j5"; hw "$j5"; p5=$hp
+if [ -n "$p5" ] && hfor "$p5" pid 10 && [ "$(hval last_ok)" = - ]; then
+  sed "s/^started .*/started $(( $(date +%s) - 1900 ))/" "$H" > "$T/h" && mv "$T/h" "$H"
+  has "a watcher stuck in its first poll has a record, and doctor says it may be stuck" "^warn it started 3[0-9] min ago, more than 3 polls ago: the watcher may be stuck"
+else no "a watcher stuck in its first poll left no record" "$(ls -l "$R"; cat "$H" 2>&1)"; fi
+rm -f "$T/hangf"; kill_tree "$j5"; wait "$j5" 2>/dev/null
+# stage 3: mail a watcher reported, still waiting 10 minutes later, with nothing read, consumed or sent here since.
+# aged <seconds>: the record's report is made that old; idle: this name's activity, as if it last acted long ago
+aged() { sed "s/^last_mail [0-9]*/last_mail $(( $(date +%s) - $1 ))/" "$H" > "$T/h" && mv "$T/h" "$H"; }
+idle() { printf 'last_read 1\n' > "$A"; }
+echo m1 | as lh2 send lh1 m1 - >/dev/null 2>&1; m1=$(ls "$T/store/mailbox/inbox/lh1" | grep 'm1\.md$')
+out=$(as lh1 watch 1 10 2>&1); rc=$?
+[ "$rc" = 0 ] && hval last_mail | grep -Eq '^[0-9]+ 1$' && [ "$(hval mail_files)" = "$m1" ] &&
+  ok "a watcher that reports mail records when, how many, and which" || no "the record doesn't say when, or which, mail was reported (exit $rc)" "$out$NL$(cat "$H")"
+aged 590
+lacks "mail reported under 10 minutes ago doesn't warn yet" "may not have woken"
+aged 700
+has "mail reported over 10 minutes ago, unread and still waiting, warns" "^warn mail for lh1 was reported 11 min ago and nothing has read, consumed or sent mail here since; 1 of those messages is still waiting: the agent may not have woken"
+# (a watcher started since, holding that mail back as a harness's does once it has woken the agent for it, keeps the
+# report: the record's other lines carry over)
+as lh1 watch --except "$m1" 1 1 >/dev/null 2>&1
+has "a watcher started since keeps the report, and the warning" "may not have woken"
+as lh1 read >/dev/null 2>&1
+lacks "once it's read here, mail still waiting (held back) doesn't warn" "may not have woken"
+grep -Eq '^last_read [0-9]+$' "$A" && ok "read records when it ran" || no "read didn't record when it ran" "$(cat "$A" 2>&1)"
+# a send here (a reply included) shows the agent was awake, as a read does
+idle; has "(with nothing done here since, it warns)" "may not have woken"
+echo r | as lh1 send lh2 r1 - >/dev/null 2>&1
+lacks "a send here since doesn't warn" "may not have woken"
+grep -Eq '^last_send [0-9]+$' "$A" && ok "send records when it ran" || no "send didn't record when it ran" "$(cat "$A" 2>&1)"
+# and so does a consume here, of any message
+echo m5 | as lh2 send lh1 m5 - >/dev/null 2>&1; m5=$(ls "$T/store/mailbox/inbox/lh1" | grep 'm5\.md$')
+idle; has "(with nothing done here since, it warns again)" "may not have woken"
+as lh1 consume "$m5" >/dev/null 2>&1
+lacks "a consume here since doesn't warn" "may not have woken"
+grep -Eq '^last_consume [0-9]+$' "$A" && ok "consume records when it ran" || no "consume didn't record when it ran" "$(cat "$A" 2>&1)"
+# read elsewhere: another state folder (another session or machine) for the name consumes the reported mail, while
+# mail read here earlier (m1) is still held: that held mail wasn't reported, so it doesn't count
+echo m2 | as lh2 send lh1 m2 - >/dev/null 2>&1; m2=$(ls "$T/store/mailbox/inbox/lh1" | grep 'm2\.md$')
+as lh1 watch --except "$m1" 1 10 >/dev/null 2>&1; aged 700; idle
+has "(mail reported again, and unread here, warns again)" "^warn .*; 1 of those messages is still waiting: the agent may not have woken"
+as lh1b setup --store "$T/store" --adapter dir --name lh1 >/dev/null
+as lh1b consume "$m2" >/dev/null 2>&1
+lacks "mail consumed elsewhere doesn't warn, even with other mail held here" "may not have woken"
+# where read, consume and send can't record when they ran, doctor says it can't tell, rather than warn
+echo m4 | as lh2 send lh1 m4 - >/dev/null 2>&1; m4=$(ls "$T/store/mailbox/inbox/lh1" | grep 'm4\.md$')
+as lh1 watch --except "$m1" 1 10 >/dev/null 2>&1; aged 700; idle
+if [ "$(id -u)" = 0 ]; then sk "doctor with a run/ folder that can't be written (root writes anyway)"
+else chmod 555 "$R"
+  has "with a run/ folder that can't be written, doctor says whether mail was read can't be told" "^warn mail for lh1 was reported 11 min ago and is still waiting, but whether it was read can't be told here"
+  lacks "(and doesn't say the agent may not have woken)" "may not have woken"
+  chmod 755 "$R"
+fi
+as lh1b consume "$m1" "$m4" >/dev/null 2>&1
+# each store has its own record: one session watching two stores
+as lh1 --config "$T/c2" setup --store "$T/store2" --adapter dir --name lh1 >/dev/null 2>&1
+as lh1 --config "$T/c2" init >/dev/null 2>&1; as lh1 --config "$T/c2" register --kind t --about t --no-key >/dev/null 2>&1
+rm -f "$R"/lh1@*.health
+HOME="$W/home-lh1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_NAME= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_SESSION=hs1 "$SH" "$CLI" watch 1 1 >/dev/null 2>&1
+HOME="$W/home-lh1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_NAME= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_SESSION=hs1 "$SH" "$CLI" --config "$T/c2" watch --also 1 1 >/dev/null 2>&1
+[ "$(ls "$R" | grep -c '^lh1@.*\.health$')" = 2 ] && [ -f "$H" ] && ok "watching two stores keeps a record for each" || no "two stores didn't get a record each" "$(ls -l "$R")"
+# a record whose pid is a running watcher, but the other store's, isn't read as this store's (as after a pid's reuse)
+as lh1 watch 600 900 >/dev/null 2>&1 & j3=$!; as lh1 --config "$T/c2" watch 600 900 >/dev/null 2>&1 & j4=$!; jobs_="$jobs_ $j3 $j4"
+i=0; while { [ ! -s "$R/lh1@$sid.pid" ] || [ "$(ls "$R" | grep -c '^lh1@.*\.pid$')" -lt 2 ]; } && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done
+p3=$(cut -d' ' -f1 "$R/lh1@$sid.pid" 2>/dev/null); p4=""
+for f in "$R"/lh1@*.pid; do [ "$f" = "$R/lh1@$sid.pid" ] || p4=$(cut -d' ' -f1 "$f" 2>/dev/null); done
+if [ -n "$p3" ] && [ -n "$p4" ] && hsettled "$p3" 20; then
+  sed "s/^pid .*/pid $p4/" "$H" > "$T/h" && mv "$T/h" "$H"
+  has "a record naming the other store's running watcher is called stale" "^info the watcher's health record names pid $p4, which isn't this store's running watcher, so it's stale\$"
+  lacks "(and its numbers aren't reported)" "polls every"
+else no "the two 600 s watchers never started, so a record naming the other store's watcher wasn't tested" "$(ls -l "$R")"; fi
+kill_tree "$j3"; kill_tree "$j4"; wait "$j3" "$j4" 2>/dev/null
+# a record that can't be written changes nothing: the same output and status, nothing on stderr, and no temp left.
+# For watch, a folder stands at its record's path (watch writes its pid files in run/, so run/ itself stays writable);
+# for read and consume, which write nothing else there, run/ can't be written
+rm -f "$H"; mkdir "$H"
+out=$(as lh1 watch 1 1 2>&1); rc=$?
+[ "$rc" = 2 ] && [ "$out" = "no mail for lh1 after 1s" ] && ok "watch is unchanged when its record can't be written" || no "a record that couldn't be written changed watch (exit $rc)" "$out"
+[ -z "$(ls -A "$R" | grep tmp)" ] && [ -z "$(ls -A "$H")" ] && ok "(no temp is left, and nothing went into the folder)" || no "watch left a temp" "$(ls -lAR "$R")"
+rmdir "$H"; rm -f "$A"
+# a FIFO at the record's path isn't read (doctor would wait on it for good)
+if mkfifo "$H" 2>/dev/null; then out=$(time_cap 30 as lh1 doctor 2>&1); rc=$?
+  [ "$rc" != 124 ] && printf '%s\n' "$out" | grep -q '^info no watcher for lh1' && ok "doctor doesn't read a FIFO at the record's path" ||
+    no "doctor read a FIFO at the record's path (exit $rc)" "$out"
+  rm -f "$H"
+else sk "a FIFO at the record's path (mkfifo failed)"; fi
+echo m3 | as lh2 send lh1 m3 - >/dev/null 2>&1; m3=$(ls "$T/store/mailbox/inbox/lh1" | grep 'm3\.md$')
+if [ "$(id -u)" = 0 ]; then sk "read and consume with a run/ folder they can't write (root writes anyway)"
+  as lh1 consume "$m3" >/dev/null 2>&1
+else chmod 555 "$R"
+  out=$(as lh1 read --except "$m3" 2>&1); rc=$?
+  [ "$rc" = 3 ] && [ "$out" = "no mail for lh1" ] && ok "read is unchanged when its record can't be written" || no "a record that couldn't be written changed read (exit $rc)" "$out"
+  out=$(as lh1 consume "$m3" 2>&1); rc=$?
+  [ "$rc" = 0 ] && [ "$out" = "consumed" ] && ok "and so is consume" || no "a record that couldn't be written changed consume (exit $rc)" "$out"
+  chmod 755 "$R"
+  [ ! -e "$A" ] && [ -z "$(ls -A "$R" | grep tmp)" ] && ok "(and they leave no record or temp)" || no "read or consume left a record or temp" "$(ls -lA "$R")"
+fi
+# a write cut short (here by a size limit of 0) leaves the record as it was, rather than replacing it with what it got
+printf 'last_read 100\nlast_consume 200\n' > "$A"
+out=$(HOME="$W/home-lh1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+  sh -c 'ulimit -f 0; exec "$@"' sh "$SH" "$CLI" read 2>&1); rc=$?
+[ "$rc" = 3 ] && [ "$out" = "no mail for lh1" ] && [ "$(cat "$A")" = "last_read 100${NL}last_consume 200" ] &&
+  [ -z "$(ls -A "$R" | grep tmp)" ] && ok "a record write cut short leaves the record as it was" || no "a write cut short changed the record, or read (exit $rc)" "$out$NL$(cat "$A"; ls -lA "$R")"
+# and so does one whose record can't be read (its other lines would be lost)
+if [ "$(id -u)" = 0 ]; then sk "a record that can't be read is left as it was (root reads it anyway)"
+else chmod 000 "$A"; out=$(as lh1 read 2>&1); rc=$?; chmod 644 "$A"
+  [ "$rc" = 3 ] && [ "$out" = "no mail for lh1" ] && [ "$(cat "$A")" = "last_read 100${NL}last_consume 200" ] &&
+    ok "a record that can't be read is left as it was" || no "an unreadable record was replaced, or read changed (exit $rc)" "$out$NL$(cat "$A"; ls -lA "$R")"
+fi
+rm -f "$A"
+for j in $jobs_; do kill -TERM $(tree "$j") 2>/dev/null; done; wait $jobs_ 2>/dev/null
+}
+section listener-health sec_listener_health
 sec_dir_store_gone() {
 echo "== dir: watch notices a store that's gone"
 T="$W/vanish"; mkdir -p "$T/store"
@@ -6328,6 +8239,100 @@ out=$(PATH="$T/abin:$PATH" HOME="$W/home-dc1" XDG_CONFIG_HOME= XDG_STATE_HOME= A
   no "sent leaked awk errors or printed a partial row on concurrent consume (exit $rc)" "$out"
 }
 section dir-read-consistency sec_dir_read_consistency dir
+sec_dir_watch_reads() {
+echo "== dir: watch poll, max-expiry failure exit, and concurrent-consume peek"
+T="$W/dwr"; mkdir -p "$T/store" "$T/sleepshim"
+for a in dw1 dw2; do as $a setup --store "$T/store" --adapter dir --name $a >/dev/null; done
+as dw1 init >/dev/null; for a in dw1 dw2; do as $a register --kind t --about t --no-key >/dev/null 2>&1; done
+REAL_SLEEP=$(command -v sleep); REAL_LS=$(command -v ls)
+printf '#!/bin/sh\n[ -z "${SLEEP_MARK:-}" ] || : > "$SLEEP_MARK"\nexec "%s" "$@"\n' "$REAL_SLEEP" > "$T/sleepshim/sleep"
+chmod +x "$T/sleepshim/sleep"
+wait_mark() { _wj=$1 _mf=$2 _i=0; while [ ! -f "$_mf" ] && kill -0 "$_wj" 2>/dev/null && [ $_i -lt 50 ]; do "$REAL_SLEEP" 0.1; _i=$((_i+1)); done; }
+# 1. traversable-only parent (chmod 111 on mailbox/inbox or mailbox): watch wakes via polling after its first
+#    check enters sleep; direct ad_poll <dir> fails non-zero when a folder can't be listed
+mkdir -p "$T/store/mailbox/inbox/dw2"
+chmod 111 "$T/store/mailbox/inbox"
+if ls "$T/store/mailbox/inbox" >/dev/null 2>&1; then
+  chmod 755 "$T/store/mailbox/inbox"
+  sk "dir: traversable-only mailbox/inbox poll checks (this user lists 111 folders)"
+else
+  rm -f "$T/m1"
+  (SLEEP_MARK="$T/m1" PATH="$T/sleepshim:$PATH" as dw2 watch 1 6 > "$T/w1.out" 2>&1; echo "exit $?" >> "$T/w1.out") & wj=$!
+  wait_mark "$wj" "$T/m1"
+  echo hi | as dw1 send dw2 ping1 - >/dev/null 2>&1
+  wait "$wj"
+  [ -f "$T/m1" ] && grep -q '^mail for dw2:' "$T/w1.out" && grep -q -- '-dw1-ping1\.md$' "$T/w1.out" && grep -qx 'exit 0' "$T/w1.out" &&
+    ok "watch wakes on new mail when mailbox/inbox is traversable-only (chmod 111)" ||
+    no "watch missed new mail with mailbox/inbox chmod 111" "$(cat "$T/w1.out")"
+  chmod 755 "$T/store/mailbox/inbox"
+  as dw2 consume "$(as dw2 list | sed 's#.*/##')" >/dev/null 2>&1
+  chmod 111 "$T/store/mailbox"
+  rm -f "$T/m2"
+  (SLEEP_MARK="$T/m2" PATH="$T/sleepshim:$PATH" as dw2 watch 1 6 > "$T/w2.out" 2>&1; echo "exit $?" >> "$T/w2.out") & wj=$!
+  wait_mark "$wj" "$T/m2"
+  echo hi | as dw1 send dw2 ping2 - >/dev/null 2>&1
+  wait "$wj"
+  [ -f "$T/m2" ] && grep -q '^mail for dw2:' "$T/w2.out" && grep -q -- '-dw1-ping2\.md$' "$T/w2.out" && grep -qx 'exit 0' "$T/w2.out" &&
+    ok "and when mailbox/ itself is traversable-only (chmod 111)" ||
+    no "watch missed new mail with mailbox/ chmod 111" "$(cat "$T/w2.out")"
+  chmod 755 "$T/store/mailbox"
+  as dw2 consume "$(as dw2 list | sed 's#.*/##')" >/dev/null 2>&1
+  # direct ad_poll <dir> fails non-zero and prints no token when the watched folder can't be listed
+  chmod 000 "$T/store/mailbox/inbox/dw2"
+  ptok=$(AD_DIR=$T/store ROOT=mailbox "$SH" -c 'die() { exit 1; }; warn() { :; }; . "$1"; ad_poll mailbox/inbox/dw2' sh "$ROOTDIR/adapters/dir.sh" 2>/dev/null); prc=$?
+  chmod 755 "$T/store/mailbox/inbox/dw2"
+  [ "$prc" != 0 ] && [ -z "$ptok" ] &&
+    ok "ad_poll <dir> fails non-zero and prints no token when the watched folder can't be listed" ||
+    no "ad_poll hashed a partial listing (rc=$prc tok=$ptok)"
+fi
+# 2a. watch ending at max with no poll or check succeeding (store.md moved away on first inbox_ok before the initial
+#     ad_poll/check run; inbox stays listable so inbox_ok never trips) exits 1 with the unified tries form
+mkdir -p "$T/mvmd"; rm -f "$T/mvmd.done"
+printf '#!/bin/sh\ncase "$*:$(pwd)" in (-A:*/mailbox/inbox/dw2) if [ ! -f "%s" ]; then : > "%s"; mv "%s" "%s" 2>/dev/null; fi ;; esac\nexec "%s" "$@"\n' \
+  "$T/mvmd.done" "$T/mvmd.done" "$T/store/mailbox/store.md" "$T/store.md.away" "$REAL_LS" > "$T/mvmd/ls"; chmod +x "$T/mvmd/ls"
+out=$(PATH="$T/mvmd:$PATH" as dw2 watch 1 2 2>&1); rc=$?
+[ "$rc" = 1 ] && [ -f "$T/mvmd.done" ] && printf '%s\n' "$out" | grep -Eq "watch: can't reach the store \([0-9]+ tries in a row\)" &&
+  ! printf '%s\n' "$out" | grep -q '^no mail for dw2' &&
+  ok "watch ending at max with no successful poll or check exits 1 with the unified failure reason" ||
+  no "watch ending at max with no successful poll reported no mail or wrong format (exit $rc)" "$out"
+mv "$T/store.md.away" "$T/store/mailbox/store.md" 2>/dev/null
+# 2b. watch where only the initial poll and check succeeded (store.md moved away once the watcher enters its first
+#     sleep, so zero loop ticks succeed before max expires) still exits 2 ("no mail"), not 1
+rm -f "$T/m4"
+(SLEEP_MARK="$T/m4" PATH="$T/sleepshim:$PATH" as dw2 watch 2 3 > "$T/w4.out" 2>&1; echo "exit $?" >> "$T/w4.out") & wj=$!
+wait_mark "$wj" "$T/m4"
+mv "$T/store/mailbox/store.md" "$T/store.md.away"
+wait "$wj"
+[ -f "$T/m4" ] && grep -qx 'exit 2' "$T/w4.out" && grep -q '^no mail for dw2 after 3s$' "$T/w4.out" &&
+  ok "watch whose initial poll and check succeeded still exits 2 when store.md disappears before the first tick" ||
+  no "watch after a successful initial check didn't exit 2 at max" "$(cat "$T/w4.out")"
+mv "$T/store.md.away" "$T/store/mailbox/store.md" 2>/dev/null
+# 3a. find fails once with a vanished-entry error, then succeeds on retry: holds and watch get the full listing with no leaked stderr
+REAL_FIND=$(command -v find)
+echo "rel body" | as dw1 send dw2 r0 - --release "dwr#1 v0" >/dev/null 2>&1; sleep 1
+echo "hold body" | as dw1 send dw2 h1 - --hold "dwr#1 v1" >/dev/null 2>&1
+mkdir -p "$T/f1shim"; rm -f "$T/f1shim.seen"
+printf '#!/bin/sh\ncase "$1" in (mailbox/inbox/dw2) if [ ! -f "%s" ]; then : > "%s"; echo "find: mailbox/inbox/dw2/vanished.md: No such file or directory" >&2; exit 1; fi ;; esac\nexec "%s" "$@"\n' \
+  "$T/f1shim.seen" "$T/f1shim.seen" "$REAL_FIND" > "$T/f1shim/find"; chmod +x "$T/f1shim/find"
+out=$(PATH="$T/f1shim:$PATH" as dw2 holds "dwr#1" --version v1 2>&1); rc=$?
+[ "$rc" = 5 ] && [ -f "$T/f1shim.seen" ] && printf '%s\n' "$out" | grep -q "dwr#1 is held by dw1" && ! printf '%s\n' "$out" | grep -q "vanished\.md" &&
+  ok "holds retries find once after a vanished-entry error and returns the full listing cleanly" ||
+  no "holds failed or leaked stderr on a one-time find vanished-entry error (exit $rc)" "$out"
+rm -f "$T/f1shim.seen"
+out=$(PATH="$T/f1shim:$PATH" as dw2 watch 1 2 2>&1); rc=$?
+[ "$rc" = 0 ] && [ -f "$T/f1shim.seen" ] && printf '%s\n' "$out" | grep -q "^mail for dw2:" && printf '%s\n' "$out" | grep -q -- "-h1\.md$" && ! printf '%s\n' "$out" | grep -q "vanished\.md" &&
+  ok "watch retries find once after a vanished-entry error and wakes cleanly" ||
+  no "watch failed or leaked stderr on a one-time find vanished-entry error (exit $rc)" "$out"
+# 3b. persistent read error (find fails twice, dropping the hold row): holds fails closed, never deciding on fewer rows
+mkdir -p "$T/f2shim"
+printf '#!/bin/sh\ncase "$1" in (mailbox/inbox/dw2) "%s" "$@" | grep -v -- "-h1\\.md$"; exit 1 ;; esac\nexec "%s" "$@"\n' \
+  "$REAL_FIND" "$REAL_FIND" > "$T/f2shim/find"; chmod +x "$T/f2shim/find"
+out=$(PATH="$T/f2shim:$PATH" as dw2 holds "dwr#1" --version v0 2>&1); rc=$?
+[ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "can't read this store's full, latest history" &&
+  ok "holds fails closed when find fails twice (persistent read error), never deciding on fewer rows" ||
+  no "holds decided on a partial listing after find failed twice (exit $rc)" "$out"
+}
+section dir-watch-reads sec_dir_watch_reads dir
 sec_dir_unreadable() {
 echo "== dir: an inbox, record, message or signature that can't be read stops the command, never reads as a verdict"
 if [ -n "$SSH" ]; then
@@ -6688,12 +8693,13 @@ mkdir -p "$T/shim"; printf '%s\n' '#!/bin/sh' 'for a; do case $a in (*/inbox/ub/
 out=$(PATH="$T/shim:$PATH"; export PATH; as ua sent 2>&1); rc=$?
 [ "$rc" = 0 ] && printf '%s\n' "$out" | grep -q -- "-ua-h1\.md to ub" && ! printf '%s\n' "$out" | grep -q -- "-ua-m1\.md\|can't read" &&
   ok "sent passes over a message consumed while it lists, and lists the rest" || no "sent stopped on, or listed, a message consumed while it listed (exit $rc)" "$out"
-# a message consumed between holds' peek and its copy (here a stand-in find that removes one after the peek lists it)
+# a message consumed between holds' peek and its copy (here a stand-in find that removes one right after listing it)
 # is passed over, as read does: with no history there's no version to read, and before, holds stopped, blaming the store
 echo hi2 | as ua send ub m2 - >/dev/null; m2=$(ls "$I/ub" | grep -- '-ua-m2\.md$')
-printf '%s\n' '#!/bin/sh' "'$(command -v find)' \"\$@\"; rc=\$?" 'case " $* " in (*" mailbox/inbox/ub -maxdepth 1 "*) rm -f "$RACE_RM" ;; esac' \
-  'exit $rc' > "$T/shim/find"; chmod +x "$T/shim/find"
-out=$(PATH="$T/shim:$PATH" RACE_RM="$I/ub/$m2"; export PATH RACE_RM; as ub holds "u#1" --version v1 2>&1); rc=$?
+mkdir -p "$T/shim-holds"
+printf '%s\n' '#!/bin/sh' "'$(command -v find)' \"\$@\"; rc=\$?" 'case "$1" in (mailbox/inbox/ub) rm -f "$RACE_RM" ;; esac' \
+  'exit $rc' > "$T/shim-holds/find"; chmod +x "$T/shim-holds/find"
+out=$(PATH="$T/shim-holds:$PATH" RACE_RM="$I/ub/$m2"; export PATH RACE_RM; as ub holds "u#1" --version v1 2>&1); rc=$?
 [ "$rc" = 5 ] && printf '%s\n' "$out" | grep -q "u#1 is held by ua" && [ ! -e "$I/ub/$m2" ] &&
   ok "holds passes over a message consumed after its peek, and decides on the rest" || no "holds stopped on a message consumed after its peek (exit $rc)" "$out"
 else sk "dir-unreadable (no ssh-keygen -Y)"; fi

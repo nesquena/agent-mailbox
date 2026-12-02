@@ -4,7 +4,7 @@
 #
 # Reliability rules this adapter keeps (each one was a real failure):
 # - Never `git pull`: it reads FETCH_HEAD, which a watcher fetching in the same clone can rewrite mid-pull. Fetch
-#   into origin/<branch> explicitly, then rebase onto that ref.
+#   into a CLI-owned ref explicitly, rebase onto it, and advance origin/<branch> only once the rebase completes.
 # - A rejected push (someone pushed first) fetches, rebases and retries, with a random pause.
 # - A commit left unpublished by an earlier failure is published by the next command; nothing is resent.
 # - A rebase that stops part-way is aborted, so the clone is never left mid-rebase. One that publishes what an earlier
@@ -31,8 +31,11 @@ AD_HISTORY=full
 # ceiling: other prompts still wait until someone answers: an askpass program that opens a dialog; a credential helper
 # that prompts on its own (after a git upgrade, macOS's git-credential-osxkeychain can make Keychain ask once to let the
 # new helper in); and, for an SSH store, ssh's own prompts (a key's passphrase, an unknown host key)
+# (user git signing settings are turned off too, so mailbox commits, rebases and pushes never prompt for a personal key,
+# fail in a headless shell, or carry personal signing metadata)
 ad_g() { GIT_TERMINAL_PROMPT=0 GCM_INTERACTIVE=never GIT_EDITOR=: git -c submodule.recurse=false -c core.hooksPath=/dev/null \
-  -c core.fsmonitor= -c gc.autoDetach=false -c maintenance.autoDetach=false "$@"; }
+  -c core.fsmonitor= -c gc.autoDetach=false -c maintenance.autoDetach=false \
+  -c commit.gpgsign=false -c push.gpgSign=false -c tag.gpgSign=false "$@"; }
 ad_git() { ad_g -C "$AD_DIR" "$@"; }
 ad_jitter() { sleep "$(od -An -N1 -tu1 /dev/urandom | awk 'NF {printf "%.2f", 0.2 + $1 / 255 * 1.8; exit}')"; }
 # ad_gist: git's error output as one line for a die or warn. In the C locale, so a byte that isn't UTF-8 can't make grep
@@ -80,7 +83,7 @@ ad_clone() { ( to=$AD_DIR; case $to in (/*) ;; (*) to=$PWD/$to ;; esac
   LC_ALL=C && export LC_ALL && ad_g clone -q --no-checkout --single-branch --origin origin "$@" -- "$STORE" "$to" ) 2>&1; }
 # ad_list_extra_refs [fresh] / ad_clean_refs [fresh]: keep tag auto-following off and drop refs with --no-deref (one
 # batch, with a per-ref fallback). A new clone (`fresh`, nothing of the user's in it yet) keeps only the mailbox branch,
-# its remote tracking ref, and refs/agent-mailbox/* (peek, history, stuck/*). An existing clone drops only tags, the
+# its remote tracking ref, and refs/agent-mailbox/* (peek, history, fetched, stuck/*). An existing clone drops only tags, the
 # refs git's rules match for HEAD (refs/HEAD, refs/heads/HEAD, refs/remotes/HEAD, refs/remotes/HEAD/HEAD, and case
 # variants when core.ignorecase is true, except the configured mailbox branch and its tracking ref), and
 # refs/remotes/origin/HEAD, so any other local branch, stash, or tracking ref survives untouched.
@@ -231,9 +234,27 @@ ad_open() {
   AD_ID=$STORE_ID; [ -z "${ME:-}" ] || ! matches "$NAME_RE" "$ME" || AD_ID="$STORE_ID-$ME"
   AD_DIR="$STATE/checkouts/$AD_ID"
   mkdir -p "$STATE/checkouts" || die "can't create $STATE/checkouts"
+  # stop git repository discovery at the checkouts parent folder, so git keeps its usual repository checks. The check
+  # below already refuses a clone git doesn't find as its own; this covers one damaged after that check, while a
+  # command runs (a path with ':' can't be a ceiling: there only that check applies)
+  if co_p=$(phys "$STATE/checkouts"); then
+    case "$co_p" in (*:*) ;; (*) GIT_CEILING_DIRECTORIES=$co_p; export GIT_CEILING_DIRECTORIES ;; esac
+  fi
   ad_lock
   ad_clear_locks
   if [ -d "$AD_DIR/.git" ]; then
+    # (the answer is stdout only: git may print warnings or traces on stderr for a healthy clone). The clone is damaged
+    # only when git finds no repository there, or finds another one; any other refusal (ownership, a config error, a
+    # repository format this git doesn't know) is git's to explain, and its message is passed on
+    gd=$(ad_git rev-parse --git-dir 2>/dev/null) || {
+      gerr=$(LC_ALL=C ad_git rev-parse --git-dir 2>&1 >/dev/null)
+      case "$(printf '%s\n' "$gerr" | tr 'A-Z' 'a-z')" in
+        (*"not a git repository"*) ;;
+        (*) die "$(printf '%s\n' "$gerr" | grep -v '^[[:space:]]*$' | ad_gist)" ;;
+      esac
+      die "the clone $AD_DIR is damaged: remove it and run again; anything it hadn't published goes with it, so check \`sent\` and send again what's missing"
+    }
+    [ "$gd" = .git ] || die "the clone $AD_DIR is damaged: remove it and run again; anything it hadn't published goes with it, so check \`sent\` and send again what's missing"
     ad_clean_refs
   fi
   if [ ! -d "$AD_DIR/.git" ]; then
@@ -290,43 +311,88 @@ ad_open() {
   export GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL
 }
 
-# fetch, then rebase local commits onto refs/remotes/origin/<branch>; prints git's error on failure
+# ad_track <tip>: record a store tip HEAD now contains as where this clone last saw the store's branch. Commits the
+# tracking ref holds that <tip> lacks were dropped by a rewind: warn about them first, so a stop before the record
+# repeats the warning rather than losing it; then advance refs/remotes/origin/<branch> and drop the fetched ref
+ad_track() {
+  tk_pre=$(ad_git rev-parse -q --verify "refs/remotes/origin/$BRANCH") || tk_pre=""
+  if [ -n "$tk_pre" ] && ! ad_git merge-base --is-ancestor "$tk_pre" "$1" 2>/dev/null; then
+    rw_n=$(ad_git rev-list --count "$1..$tk_pre" --)
+    rw_sub=$(ad_git log --reverse --format='%s' "$1..$tk_pre" -- | awk '{ s = (s ? s ", " : "") $0 } END { if (s != "") print s }' | clean "$CAP")
+    rw_own=0
+    if [ -n "${ME:-}" ]; then
+      rw_own=$(ad_git log --format='%an %ae %cn %ce' "$1..$tk_pre" -- | awk -v m="$ME ${ME}@agent-mailbox.invalid $ME ${ME}@agent-mailbox.invalid" '$0 == m { c++ } END { print c + 0 }')
+    fi
+    if [ "${rw_n:-0}" != 0 ]; then
+      rw_mine=""
+      if [ "${rw_own:-0}" = 1 ]; then
+        rw_mine="; 1 of them was made under this name: send that mail again, consume it again, or re-run update or register if still needed"
+      elif [ "${rw_own:-0}" -gt 1 ]; then
+        rw_mine="; $rw_own of them were made under this name: send that mail again, consume it again, or re-run update or register if still needed"
+      fi
+      warn "the store's branch was rewound; $rw_n commit(s) the store's branch no longer has were dropped from this copy, not republished${rw_sub:+ ($rw_sub)}$rw_mine"
+    fi
+  fi
+  uerr=$(ad_git update-ref "refs/remotes/origin/$BRANCH" "$1" 2>&1) || { printf '%s\n' "$uerr"; return 1; }
+  ad_git update-ref -d "$fetched" 2>/dev/null || :
+}
+
+# fetch, then rebase local commits onto refs/agent-mailbox/fetched, advancing refs/remotes/origin/<branch> only once
+# the reset or rebase completes; prints git's error on failure
 ad_pull() {
   # whether this clone had seen the store's branch before this fetch, and where it was then
+  fetched="refs/agent-mailbox/fetched"
   seen="" pre=""; ! ad_remote_has_branch || { seen=1; pre=$(ad_git rev-parse -q --verify "refs/remotes/origin/$BRANCH"); }
-  # ceiling: a kill between this fetch and the end of the rebase below leaves refs/remotes/origin/$BRANCH already at
-  # post, losing the rewind record so the next run won't see it; the fix is to fetch into a CLI-owned ref and advance
-  # the tracking ref only after the rebase completes
-  ferr=$(ad_fetch_branch "refs/remotes/origin/$BRANCH"); fr=$?
+  # durable checkpoint: a leftover $fetched tip that HEAD contains and the tracking ref doesn't is a store tip an earlier
+  # command already took in (fast-forwarded, rebased or replayed a rewind onto) and was stopped before recording; it is
+  # where this clone is, whatever refs/remotes/origin/$BRANCH says, so record it (with any rewind warning still owed)
+  # before fetching over it: a later rewind is then judged against it and only this clone's own commits are replayed
+  if ck=$(ad_ref_oid "$fetched") && [ -n "$ck" ] && ck_h=$(ad_head_oid) && [ -n "$ck_h" ] &&
+    ad_git merge-base --is-ancestor "$ck" "$ck_h" 2>/dev/null &&
+    { [ -z "$pre" ] || { [ "$ck" != "$pre" ] && ! ad_git merge-base --is-ancestor "$ck" "$pre" 2>/dev/null; }; }; then
+    ad_track "$ck" || return 1
+    seen=1; pre=$ck
+  fi
+  # fetch into a CLI-owned ref so a kill or failure before the reset/rebase finishes leaves refs/remotes/origin/$BRANCH
+  # at pre, preserving the rewind record for the next command
+  ferr=$(ad_fetch_branch "$fetched"); fr=$?
   case $fr in
     (0) ;;
     (2)
       # an empty store has no branch yet: that's not an error (exit 2), but a store that can't be reached is, and so is
       # a branch gone from the store since this clone fetched it
       ad_remote_has_branch || return 0
+      pl_h=$(ad_head_oid) || pl_h=""
+      un=0; [ -z "$pl_h" ] || un=$(ad_git rev-list --count "$pre..$pl_h" --)
+      if [ "${un:-0}" -gt 0 ]; then
+        printf 'the store no longer has the branch %s; this copy holds %s unpublished commit(s) in %s: if the branch is restored, keep %s and re-run a command with the same name to publish them; if the branch was re-created, delete %s and send again what they held\n' \
+          "$BRANCH" "$un" "$AD_DIR" "$AD_DIR" "$AD_DIR"
+        return 2
+      fi
       printf 'the store no longer has the branch %s; if it was re-created, delete %s and run this again\n' "$BRANCH" "$AD_DIR"
       return 1 ;;
     (*) printf '%s\n' "$ferr"; return 1 ;;
   esac
-  ad_remote_has_branch || return 0
-  post=$(ad_git rev-parse -q --verify "refs/remotes/origin/$BRANCH")
+  post=$(ad_ref_oid "$fetched") || return 1
   # the mailbox folder as git prints paths, without ./ parts, and whether the store's branch has a mailbox there
   rr=$(printf '%s\n' "$ROOT" | sed -e ':a' -e 's#/\./#/#' -e 'ta' -e ':b' -e 's#^\./##' -e 'tb' -e 's#/\.$##' -e 's#^\.$##')
-  taken=""; ! ad_git cat-file -e "refs/remotes/origin/$BRANCH:${rr:+$rr/}store.md" 2>/dev/null || taken=1
+  taken=""; ! ad_git cat-file -e "$fetched:${rr:+$rr/}store.md" 2>/dev/null || taken=1
   pl_h=$(ad_head_oid) || pl_h=""
   # an init an earlier command made but never published (its push failed), when the branch now has a mailbox in its
   # folder: another agent's init won while this one waited. It's dropped, and the clone goes on with that mailbox. Only
   # a lone commit `init` writes (store.md and the two .keep files) that the store never had is dropped; a clone holding
   # anything more, or one whose init the store once had (a mailbox since reset), fails below as before
   if [ -n "$taken" ] && [ -z "${AD_INIT:-}" ] && [ -n "$pl_h" ] &&
-    [ "$(ad_git rev-list --count "$pl_h" --not "refs/remotes/origin/$BRANCH" --)" = 1 ] &&
+    [ "$(ad_git rev-list --count "$pl_h" --not "$fetched" --)" = 1 ] &&
     [ "$(ad_git log -1 --format=%s "$pl_h")" = "mailbox: init" ] &&
     { [ -z "$pre" ] || ! ad_git merge-base --is-ancestor "$pl_h" "$pre"; } &&
     [ -z "$(ad_git diff-tree --no-commit-id --name-only -r --root "$pl_h" |
       grep -vxF -e "${rr:+$rr/}store.md" -e "${rr:+$rr/}agents/.keep" -e "${rr:+$rr/}inbox/.keep")" ]; then
     # (git prints a path it can't create as it is, line breaks included, and a store writer chooses paths: its output
     # is returned for the one die line, never passed through)
-    rerr=$(ad_git reset -q --hard "refs/remotes/origin/$BRANCH" -- 2>&1) || { printf '%s\n' "$rerr"; return 1; }
+    rerr=$(ad_git reset -q --hard "$fetched" -- 2>&1) || { ad_git update-ref -d "$fetched" 2>/dev/null || :; printf '%s\n' "$rerr"; return 1; }
+    uerr=$(ad_git update-ref "refs/remotes/origin/$BRANCH" "$post" 2>&1) || { printf '%s\n' "$uerr"; return 1; }
+    ad_git update-ref -d "$fetched" 2>/dev/null || :
     warn "dropped an init this clone made earlier but never published: another agent has since started the mailbox at '$ROOT/' (require_signatures: $(field require_signatures "$AD_DIR/$ROOT/store.md" | clean "$CAP"); its settings are in $ROOT/store.md)"
     return 0
   fi
@@ -334,46 +400,50 @@ ad_pull() {
   # lost just now: init saw no mailbox there, and its own sync published anything left before, so that commit is all
   # this clone holds unpublished. It's dropped, and init reports the winner
   if [ -n "${AD_INIT:-}" ] && [ -n "$taken" ] && [ -n "$pl_h" ] &&
-    [ "$(ad_git rev-list --count "refs/remotes/origin/$BRANCH..$pl_h" --)" = 1 ]; then
-    rerr=$(ad_git reset -q --hard "refs/remotes/origin/$BRANCH" -- 2>&1) || { printf '%s\n' "$rerr"; return 1; }; return 0
+    [ "$(ad_git rev-list --count "$fetched..$pl_h" --)" = 1 ]; then
+    rerr=$(ad_git reset -q --hard "$fetched" -- 2>&1) || { ad_git update-ref -d "$fetched" 2>/dev/null || :; printf '%s\n' "$rerr"; return 1; }
+    uerr=$(ad_git update-ref "refs/remotes/origin/$BRANCH" "$post" 2>&1) || { printf '%s\n' "$uerr"; return 1; }
+    ad_git update-ref -d "$fetched" 2>/dev/null || :
+    return 0
   fi
   # a clone whose history shares nothing with the store's branch fails, saying how to recover, and is never rebased onto
   # it, so nothing it holds is published into that mailbox, when it had seen the store's branch before (one since
   # reset, deleted or re-created) or the branch now has a mailbox in its own folder (another agent's init took it). A
   # clone that never saw the branch, whose mailbox folder the branch doesn't have (a mailbox in another folder of the
   # same branch), is rebased and published as before. It returns 3, so a push retrying doesn't add "don't resend"
-  if [ -n "$pl_h" ] && ! ad_git merge-base "$pl_h" "refs/remotes/origin/$BRANCH" >/dev/null 2>&1; then
+  if [ -n "$pl_h" ] && ! ad_git merge-base "$pl_h" "$fetched" >/dev/null 2>&1; then
     if [ -n "$seen" ] || [ -n "$taken" ]; then
       # (what goes with the clone: its commits the store never had, past where it last saw the store's branch)
       if [ -n "$pre" ]; then un=$(ad_git rev-list --count "$pre..$pl_h" --); else un=$(ad_git rev-list --count "$pl_h" --); fi
       lost=""; [ "${un:-0}" = 0 ] || lost=" (its $un unpublished commit(s) go with it: send again what they held)"
       printf "this clone's history doesn't match the store's (another agent's init took this mailbox's folder, or the mailbox was re-created): remove %s%s and run this again\n" "$AD_DIR" "$lost"
-      # (the fetch moved the tracking ref to the store's new tip: it goes back to where it was, so a command run again
-      # counts from the same point, not from a tip this clone shares nothing with; only while it still holds what this
-      # fetch set, so a later fetch's value is never overwritten with an older one)
-      if [ -n "$pre" ]; then ad_git update-ref "refs/remotes/origin/$BRANCH" "$pre" "$post" 2>/dev/null
-      else ad_git update-ref -d "refs/remotes/origin/$BRANCH" "$post" 2>/dev/null; fi
+      ad_git update-ref -d "$fetched" 2>/dev/null || :
       return 3
     fi
   fi
   if [ -n "$pl_h" ]; then
     if [ -n "$pre" ] && ! ad_git merge-base --is-ancestor "$pre" "$post"; then
-      # the store's branch was rewound: replay only this clone's own unpublished commits (pre..HEAD) onto post,
-      # dropping commits the store no longer has rather than republishing them. If the rebase aborts, restore
-      # refs/remotes/origin/$BRANCH to pre so the next command still sees the rewind.
-      rw_n=$(ad_git rev-list --count "$post..$pre" --)
-      rb=$(ad_git rebase -q --autostash --onto "refs/remotes/origin/$BRANCH" "$pre" 2>&1 >/dev/null) ||
-        { [ -n "${AD_UNSTICK:-}" ] && ad_unstick; } || {
+      # the store's branch was rewound: replay only this clone's own unpublished commits (pre..HEAD) onto fetched,
+      # dropping commits the store no longer has rather than republishing them
+      rb=$(ad_git rebase -q --autostash --onto "$fetched" "$pre" 2>&1 >/dev/null) ||
+        { [ -n "${AD_UNSTICK:-}" ] && ad_unstick "$fetched"; } || {
           ad_git rebase --abort >/dev/null 2>&1
-          ad_git update-ref "refs/remotes/origin/$BRANCH" "$pre" "$post" 2>/dev/null || :
+          ad_git update-ref -d "$fetched" 2>/dev/null || :
           printf '%s\n' "$rb"; return 1; }
-      [ "${rw_n:-0}" = 0 ] || warn "the store's branch was rewound; $rw_n commit(s) the store's branch no longer has were dropped from this copy, not republished"
+      ad_track "$post" || return 1
     else
-      rb=$(ad_git rebase -q --autostash "refs/remotes/origin/$BRANCH" 2>&1 >/dev/null) ||
-        { [ -n "${AD_UNSTICK:-}" ] && ad_unstick; } || { ad_git rebase --abort >/dev/null 2>&1; printf '%s\n' "$rb"; return 1; }
+      rb=$(ad_git rebase -q --autostash "$fetched" 2>&1 >/dev/null) ||
+        { [ -n "${AD_UNSTICK:-}" ] && ad_unstick "$fetched"; } || {
+          ad_git rebase --abort >/dev/null 2>&1
+          ad_git update-ref -d "$fetched" 2>/dev/null || :
+          printf '%s\n' "$rb"; return 1; }
+      uerr=$(ad_git update-ref "refs/remotes/origin/$BRANCH" "$post" 2>&1) || { printf '%s\n' "$uerr"; return 1; }
+      ad_git update-ref -d "$fetched" 2>/dev/null || :
     fi
   else
-    rerr=$(ad_git reset -q --hard "refs/remotes/origin/$BRANCH" -- 2>&1) || { printf '%s\n' "$rerr"; return 1; }
+    rerr=$(ad_git reset -q --hard "$fetched" -- 2>&1) || { ad_git update-ref -d "$fetched" 2>/dev/null || :; printf '%s\n' "$rerr"; return 1; }
+    uerr=$(ad_git update-ref "refs/remotes/origin/$BRANCH" "$post" 2>&1) || { printf '%s\n' "$uerr"; return 1; }
+    ad_git update-ref -d "$fetched" 2>/dev/null || :
   fi
 }
 
@@ -398,7 +468,7 @@ ad_unstick() { k=0 said="" rr=$(printf '%s\n' "$ROOT" | sed -e ':a' -e 's#/\./#/
       ad_git rebase --skip >/dev/null 2>&1 || :
     fi
   done
-  au_h=$(ad_head_oid) && ad_git merge-base --is-ancestor "refs/remotes/origin/$BRANCH" "$au_h" || return 1
+  au_h=$(ad_head_oid) && ad_git merge-base --is-ancestor "${1:-refs/remotes/origin/$BRANCH}" "$au_h" || return 1
   printf '%s\n' "$said" | while IFS= read -r w; do [ -z "$w" ] || warn "$w"; done; }
 # ad_restamp: (for ad_unstick) resolve the stopped commit's conflicts when each is a message that commit added, under a
 # name the store took meanwhile, by moving it (and its .sig) to the next free stamp; status 1 when any isn't
@@ -439,11 +509,30 @@ ad_unpublished() {
     warn "this command wrote nothing: an earlier command's change is saved locally but not published ($1); re-run a command with the same name to publish it, then run this one again"
   else warn "written locally, not published ($1); re-run a command with the same name to publish it, don't resend"; fi
 }
+# ad_sig_unpublished: exit-4 notice when a stop signal interrupted commit or push. A group signal (Ctrl-C, timeout) can
+# kill git push after the store accepted the commit, so say the push may or may not have reached the store without
+# making another network call
+ad_sig_unpublished() {
+  if [ -n "${AD_LEFTOVER:-}" ]; then
+    warn "this command wrote nothing: an earlier command's change is saved locally and may or may not have reached the store (stopped by a signal); re-run a command with the same name to publish it if it didn't, then run this one again"
+  else warn "written locally, and the push may or may not have reached the store (stopped by a signal); re-run a command with the same name to publish it if it didn't, don't resend"; fi
+}
+# ad_sig_stop: on a watch sync stopped by a signal (AD_STOP_ON_SIG=1), exit 130 so callers such as claude-rewake.sh
+# read it as a stop rather than a publish failure; one-shot commands still exit 4 with the unpublished notice
+ad_sig_stop() { [ -z "${AD_STOP_ON_SIG:-}" ] || exit 130; ad_sig_unpublished; exit 4; }
+# ad_sig_trap: stop-signal trap while holding or waiting on the clone lock
+ad_sig_trap() { trap 'exit 130' INT TERM HUP; }
 
 ad_push() {
+  # once a commit is saved locally, a stop signal during push must not exit 130 silently: catch it so a push that
+  # finished before the stop still updates the tracking ref and reports success, while an interrupted/failed push stops
+  # at once with exit 4 (don't resend) without retrying further (watch sets AD_STOP_ON_SIG=1 so a stop still exits 130)
+  trap 'ap_sig=1' INT TERM HUP
+  [ -z "${ap_sig:-}" ] || ad_sig_stop
   # before creating a new branch on a store without one yet, check for refs that git's push refspec rules match in its place
   if ! ad_remote_has_branch; then
     ap_amb=$(ad_ambiguous_refs | awk '{ s = (s ? s ", " : "") $0 } END { print s }' | clean "$CAP")
+    [ -z "${ap_sig:-}" ] || ad_sig_stop
     [ -z "$ap_amb" ] || { ad_unpublished "store ref collides with refs/heads/$BRANCH ($ap_amb); remove $ap_amb from the store and try again"; exit 4; }
   fi
   n=0
@@ -453,7 +542,7 @@ ad_push() {
     # through ad_pull's rewind path instead of fast-forwarding the dropped commits back (--force-with-lease: git 1.8.5+)
     # ceiling: a clone that fetches from a mirror lagging its push URL sees its own just-pushed commits as rewound and
     # its next push rejected as stale; compare against the push URL's tip instead if such setups need supporting
-    ap_h=$(ad_head_oid) && [ -n "$ap_h" ] || { ad_unpublished "no commit to push"; exit 4; }
+    ap_h=$(ad_head_oid) && [ -n "$ap_h" ] || { [ -z "${ap_sig:-}" ] || ad_sig_stop; ad_unpublished "no commit to push"; exit 4; }
     ap_lease=""
     if ap_o=$(ad_ref_oid "refs/remotes/origin/$BRANCH") && ad_git merge-base --is-ancestor "$ap_o" "$ap_h" 2>/dev/null; then
       ap_lease="--force-with-lease=refs/heads/$BRANCH:$ap_o"
@@ -461,6 +550,7 @@ ad_push() {
     if perr=$( ( LC_ALL=C && export LC_ALL && ad_git push -q ${ap_lease:+"$ap_lease"} origin "${ap_h}^{commit}:refs/heads/$BRANCH" ) 2>&1 ); then
       break
     fi
+    [ -z "${ap_sig:-}" ] || ad_sig_stop
     case $perr in
       (*"matches more than one"*)
         ap_amb=$(ad_ambiguous_refs | awk '{ s = (s ? s ", " : "") $0 } END { print s }' | clean "$CAP")
@@ -474,15 +564,39 @@ ad_push() {
     n=$((n+1))
     [ $n -lt 10 ] || { ad_unpublished "push failed 10 times: $(printf '%s\n' "$perr" | ad_gist)"; exit 4; }
     ad_jitter
+    [ -z "${ap_sig:-}" ] || ad_sig_stop
     rerr=$(ad_pull); pr=$?
     # (a clone whose history the store doesn't share: its own message says what to do, and what goes with the clone)
     [ "$pr" != 3 ] || die "$(printf '%s\n' "$rerr" | ad_gist)"
+    [ -z "${ap_sig:-}" ] || ad_sig_stop
+    if [ "$pr" = 2 ]; then
+      if [ -n "${AD_LEFTOVER:-}" ]; then
+        warn "this command wrote nothing: $(printf '%s\n' "$rerr" | ad_gist); then run this one again"
+      else
+        warn "written locally, not published: $(printf '%s\n' "$rerr" | ad_gist)"
+      fi
+      exit 4
+    fi
     [ "$pr" = 0 ] || { ad_unpublished "$(printf '%s\n' "$rerr" | ad_gist)"; exit 4; }
   done
-  # what was pushed is now the store's branch, as far as this clone knows: recorded here, since a clone made from a
-  # store with no branch yet fetches it only on its next command. Then a branch deleted from the store before that is
-  # seen as deleted, not as one this clone has yet to publish
-  ad_git update-ref "refs/remotes/origin/$BRANCH" "$ap_h" 2>/dev/null || :
+  # the push finished: update the tracking ref with stop signals ignored in that child so a group signal cannot leave
+  # refs/remotes/origin/$BRANCH stale (a clone made from a store with no branch yet fetches it only on its next command,
+  # so a branch deleted from the store before that is seen as deleted, not as one this clone has yet to publish). For a
+  # leftover push in ad_sync, keep ap_sig trapping in the shell so a signal during update-ref still stops this command
+  # with exit 130 before it writes anything of its own; otherwise ignore signals in the shell too while the caller
+  # reports success
+  # ceiling: an update-ref failure or kill between the store accepting the push and this update-ref leaves
+  # refs/remotes/origin/$BRANCH behind the pushed tip, so a rewind of that commit before the next command can still
+  # republish it; upgrade path: record the pushed tip durably in a ref of its own before pushing, and on the next
+  # ad_pull trust it as the tracking position only once the store's branch is seen to contain it
+  if [ -n "${AD_LEFTOVER:-}" ]; then
+    ( trap '' INT TERM HUP; ad_git update-ref "refs/remotes/origin/$BRANCH" "$ap_h" 2>/dev/null || : )
+    ad_sig_trap
+    [ -z "${ap_sig:-}" ] || exit 130
+  else
+    trap '' INT TERM HUP
+    ad_git update-ref "refs/remotes/origin/$BRANCH" "$ap_h" 2>/dev/null || :
+  fi
 }
 
 # ad_lock: take this clone's lock, held until the command exits (or ad_unlock), so commands under one name take turns
@@ -541,7 +655,7 @@ ad_lock() {
   # (the traps, and what they release, are set before the lock is taken, so a TERM the moment it's written still removes
   # it; ad_unlock removes it only while it holds this command's own line, so one another command holds is left alone)
   AD_LOCK=$lk AD_LOCKED=$mine
-  trap ad_unlock EXIT; trap 'exit 130' INT TERM HUP
+  trap ad_unlock EXIT; ad_sig_trap
   while :; do
     stale=""
     ad_take && break
@@ -601,13 +715,19 @@ ad_clear_locks() { [ -d "$AD_DIR/.git" ] || return 0
 ad_sync() {
   # under the lock, nothing else works in this clone, so what a command cut off part-way left is debris (ad_open already
   # cleared stale git lock files): a rebase it was in, and changes it never committed (a message written but not added,
-  # a consumed one removed but not committed). Commits it made but couldn't push are kept, and published below
+  # a consumed one removed but not committed, or an init's files staged on an unborn branch). Commits it made but
+  # couldn't push are kept, and published below
   if [ -d "$AD_DIR/.git/rebase-merge" ] || [ -d "$AD_DIR/.git/rebase-apply" ]; then
     ad_git rebase --abort >/dev/null 2>&1 || rm -rf "$AD_DIR/.git/rebase-merge" "$AD_DIR/.git/rebase-apply"; fi
-  if as_h=$(ad_head_oid); then ad_git reset -q --hard "$as_h" 2>/dev/null; fi
+  if as_h=$(ad_head_oid); then ad_git reset -q --hard "$as_h" 2>/dev/null
+  else ad_git read-tree --empty 2>/dev/null || rm -f "$AD_DIR/.git/index"; fi
   # (-x: files the store's own .gitignore names are debris too)
   ad_git clean -fdqx -- "$ROOT" 2>/dev/null
-  err=$(AD_UNSTICK=1; ad_pull) || die "can't update from the store: $(printf '%s\n' "$err" | ad_gist)"
+  err=$(AD_UNSTICK=1; ad_pull); sr=$?
+  [ "$sr" = 0 ] || {
+    [ "$sr" = 2 ] && die "can't update from the store: $(printf '%s\n' "$err" | ad_gist); then run this one again"
+    die "can't update from the store: $(printf '%s\n' "$err" | ad_gist)"
+  }
   # publish anything an earlier command committed but couldn't push; on a store with no mailbox branch yet, that's every
   # commit this clone has (an init whose push failed)
   as_h=$(ad_head_oid) || as_h=""
@@ -618,7 +738,7 @@ ad_sync() {
     [ -n "$as_h" ] || return 0
     warn "publishing $(ad_git rev-list --count "$as_h") commit(s) left from an earlier command, to a store with no $BRANCH yet"
   fi
-  AD_LEFTOVER=1; ad_push; AD_LEFTOVER= AD_PUBLISHED=1
+  AD_LEFTOVER=1 ap_sig=""; ad_push; AD_LEFTOVER= AD_PUBLISHED=1 ap_sig=""
 }
 
 # ad_commit <message> <path>...: publish exactly these paths (added, changed or removed), nothing else
@@ -634,8 +754,19 @@ ad_commit() {
   # nothing to publish, not a failure; AD_UNCHANGED tells the caller
   # shellcheck disable=SC2086
   if ad_git diff --cached --quiet -- $keep; then AD_UNCHANGED=1; return 0; fi
+  # (catch stop signals around git commit too: a signal right as commit succeeds, or a group signal that kills git commit
+  # during foreground gc --auto after HEAD already moved, enters ad_push's exit-4 path instead of exiting 130 silently)
+  ac_pre=$(ad_head_oid) || ac_pre=""
+  ap_sig=""; trap 'ap_sig=1' INT TERM HUP
   # shellcheck disable=SC2086
-  ad_git commit -q -m "$msg" -- $keep >/dev/null || die "git commit failed"
+  if ! ad_git commit -q -m "$msg" -- $keep >/dev/null; then
+    if [ -n "$ap_sig" ]; then
+      ac_post=$(ad_head_oid) || ac_post=""
+      [ "$ac_post" != "$ac_pre" ] || { ad_sig_trap; exit 130; }
+    else
+      die "git commit failed"
+    fi
+  fi
   ad_push
 }
 

@@ -5,9 +5,11 @@ adapter-dir 19
 git-default-branch 1
 git-exact-branch 2
 git-take-turns 68
-git-first-init 1
+git-first-init 15
 git-foreign-history 18
 git-unpublished 8
+git-signal-push 5
+git-user-signing 5
 git-leftover-conflict 11
 git-planted 7
 git-shared-home 5
@@ -30,8 +32,11 @@ send-secrets 7
 capability-probe 1
 cli-hardening 3
 dir-name-race 6
+dir-interrupted-write 5
 second-watcher 6
+listener-health 30
 dir-store-gone 26
 dir-read-consistency 8
+dir-watch-reads 12
 dir-unreadable 14
 bats 42

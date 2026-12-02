@@ -19,6 +19,13 @@
 # folder (empty, `.`, `..`, or holding a `/`) is refused, and the stop allowed. A session that ran `watch` on several
 # stores (session-stores/<session id>, a line per store and name) needs each of them watched; the stop is blocked for
 # the first that isn't, with that store's name and config.
+# shell options a caller can export (SHELLOPTS, BASHOPTS) are reset: this script relies on the defaults. Those every
+# POSIX shell has are cleared at once; the others only where this shell has them, tried in a subshell first (an option
+# a shell doesn't know ends it)
+set +e +f +C +m
+(set +o pipefail) 2>/dev/null && set +o pipefail
+(set +o keyword) 2>/dev/null && set +o keyword
+(shopt -u failglob) 2>/dev/null && shopt -u failglob nullglob dotglob nocaseglob 2>/dev/null
 command -v jq >/dev/null 2>&1 || exit 0
 input=$(cat)
 [ "$(printf '%s' "$input" | jq -r '.stop_hook_active // false' 2>/dev/null)" = true ] && exit 0
