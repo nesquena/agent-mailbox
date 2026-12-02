@@ -2,8 +2,8 @@
 
 ## Unreleased
 
-- **With the git adapter, a push no longer skips its rewind check when the check itself fails.** If the clone's record
-  of the store's branch is missing, damaged or unreadable, the push may only create the branch, never move it; if git
+- **With the git adapter, a push no longer skips its rewind check when the check itself fails.** If git can't read the
+  clone's record of the store's branch when the push runs, the push may only create the branch, never move it; if git
   can't tell whether that record is an ancestor of the commit being pushed, the command stops with exit 4 (130 when
   `watch` is stopped by a signal).
 - **With the git adapter, if a command is killed right after setting aside a conflicting unpublished commit under
