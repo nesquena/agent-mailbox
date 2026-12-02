@@ -6,6 +6,40 @@
   `refs/agent-mailbox/stuck/<n>` and before printing its warning, the next command now announces that set-aside commit
   once so it isn't silently lost.**
 
+- **Shell options exported to bash (`BASHOPTS=failglob`, or `SHELLOPTS` with `noglob`, `errexit`, `pipefail`,
+  `noclobber` or `keyword`) no longer break the CLI, `install.sh` or the Claude Code hooks.** They made `agents` and `sent` fail
+  or list nothing, made every command fail (`keyword`), stopped `send` silently, made the CLI think `ssh-keygen -Y` was
+  missing (so mail went out unsigned), dropped or emptied the wake hook's notices, and kept the hook from watching
+  again after its first run (`noclobber`); the Stop guard blocked every stop with no reason (`errexit`) or kept a
+  stale note that stopped the wake hook (`noclobber`). Every script now resets these options at startup.
+
+- **Git rewind recovery now survives a kill mid-sync, lists dropped commit subjects, and gives consistent advice when
+  a store branch is deleted mid-send.** A command killed partway through updating a local clone no longer loses track
+  of what the store held and republishes dropped commits when the store branch is rewound. The rewind warning now
+  lists the dropped commits' subjects and notes when any of them were made under this agent's name so you can re-run
+  what they held. When the store's mailbox branch is deleted between sync and push, the exit-4 warning separates
+  restoring the branch (keep the clone and re-run) from a re-created branch (delete the clone and send again), instead
+  of pairing `"delete <clone>"` with `"don't resend"`.
+
+- **Claude Code plugin: once any store's run in the multi-store rewake hook reaches a wake, a stop signal (`TERM`,
+  `INT` or `HUP`) arriving in the parent before it exits no longer exits 0 and drops the wake.** Only a run that
+  actually reached a wake counts (a run exiting 2 some other way, such as a shell error, no longer does), and if the
+  shell Claude Code started the hook through dies before the wake is passed on, pending mail is left unrecorded so the
+  next run still wakes for it.
+
+- **`doctor` now checks configured Claude Code wake hooks in Claude Code settings and warns when a hook runs an older
+  CLI version than the CLI running `doctor`.** Hooks pointing at the same CLI or version report `info`, and a hook whose
+  CLI version can't be read reports `can't tell` without failing `doctor`.
+
+- **`doctor` now says how a running watcher's polls are going, and warns when mail a watcher reported may not have
+  woken the agent.** `watch` keeps a health record beside its pid files (`run/<name>@<store id>.health` in the state
+  folder): when it last reached the store, how many polls in a row have failed and why, and when it last reported mail.
+  `read`, `consume` and `send` record when they last ran (`run/<name>@<store id>.activity`). `doctor` warns when no
+  poll of a running watcher has ended, reaching the store or failing to, for more than 3 of its intervals; shows
+  failed polls while `watch` is still retrying (before it gives up after 10); and warns when mail reported more than
+  10 minutes ago is still waiting with nothing read, consumed or sent here since. The records are advisory: one that
+  can't be written never changes a command's output or exit status.
+
 - **With the `dir` adapter, a stop signal (`INT`, `TERM` or `HUP`) arriving while `send` is writing or signing no longer
   leaves `.tmp.<pid>` or orphaned `.sig` files in the recipient's inbox; once a `reply` or `send --consume` has
   landed its new message, stop signals are ignored through the local removal(s) and final `"sent ..."` line so the
