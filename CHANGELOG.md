@@ -9,6 +9,17 @@
   remove instead of letting git walk upward into a parent repository.** Before, a damaged clone under a repository such
   as a `git init ~` dotfiles repo could reset its working tree, empty its index, or delete its tags.
 
+- **With the git adapter, a stop signal (`INT`, `TERM` or `HUP`) arriving after a command has committed locally no
+  longer exits 130 silently: if the push finished before the stop, the command updates its tracking ref and reports
+  success; otherwise it stops at once with exit 4 (saying the change is saved locally and may or may not have reached
+  the store, and not to resend), so a cancelled send isn't duplicated on retry or published silently on the next
+  command; a stop while publishing an earlier command's leftover likewise exits 4 saying this command wrote nothing, or
+  exits 130 once that leftover push finished before writing this command's own change.**
+
+- **The git adapter now ignores global git signing settings (`commit.gpgsign`, `push.gpgSign`, `tag.gpgSign`), so
+  `init`, `register`, `update`, `send`, `reply`, `consume`, and rebases no longer fail, prompt for a personal signing
+  key, or sign mailbox commits with your personal key when commit or push signing is enabled in `~/.gitconfig`.**
+
 ## 0.1.5 (2026-11-29)
 
 The git adapter reads its clone's current commit by id, uses only the store's exact mailbox branch, and no longer
