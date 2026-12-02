@@ -2,9 +2,10 @@
 
 ## Unreleased
 
-- **Exported bash glob options (`BASHOPTS=failglob`, `BASHOPTS=nullglob`, `SHELLOPTS=noglob`) no longer break CLI
-  listings or multi-store Claude Code wake notices.** The CLI and wake hook now reset pathname-expansion options at
-  startup so `agents`, `sent`, `list`, and the wake hook behave consistently regardless of caller shell settings.
+- **Shell options exported to bash (`BASHOPTS=failglob`, or `SHELLOPTS` with `noglob`, `errexit` or `pipefail`) no
+  longer break the CLI or the Claude Code wake hook.** They made `agents` and `sent` fail or list nothing, stopped
+  `send` silently, made the CLI think `ssh-keygen -Y` was missing (so mail went out unsigned), and dropped or emptied
+  the wake hook's notices. The CLI and the hook now reset these options at startup.
 
 - **With the git adapter, a stop signal (`INT`, `TERM` or `HUP`) arriving after a command has committed locally no
   longer exits 130 silently: if the push finished before the stop, the command updates its tracking ref and reports

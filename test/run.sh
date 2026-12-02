@@ -3941,8 +3941,9 @@ if [ -n "$PTY" ]; then
 # runs it in the background (an interactive session: its output a terminal), with a 1 s interval and a 2 s limit.
 # rewake <session id> [VAR=value...]
 # onterm.sh <command...>: it, on a terminal; then the text it wrote to the file CCERR names, its exit code kept (with
-# CCOUT set, that text goes straight to the file CCOUT names instead, as it's written)
-printf '%s\n' 'e=${CCOUT:-}; [ -n "$e" ] || e=$(mktemp "${TMPDIR:-/tmp}/amterm.XXXXXX") || exit 1' \
+# CCOUT set, that text goes straight to the file CCOUT names instead, as it's written; it clears errexit, which a test
+# can export through SHELLOPTS for the hook)
+printf '%s\n' 'set +e; e=${CCOUT:-}; [ -n "$e" ] || e=$(mktemp "${TMPDIR:-/tmp}/amterm.XXXXXX") || exit 1' \
   '[ -z "${CCOUT:-}" ] || : > "$e"; CCERR=$e python3 -c "import os, pty, sys' \
   'sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))" "$@" < /dev/null > /dev/null 2>&1; r=$?' \
   '[ -n "${CCOUT:-}" ] || { cat "$e"; rm -f "$e"; }; exit $r' > "$T/onterm.sh"
@@ -4991,6 +4992,11 @@ if [ -n "$G_BASH" ]; then
   [ "$rc" = 2 ] && printf '%s\n' "$r" | grep -q "can't go on" &&
     ok "multi-store claude-rewake.sh emits error notice under SHELLOPTS=noglob" ||
     no "multi-store claude-rewake.sh dropped error notice under SHELLOPTS=noglob (exit $rc)" "$r"
+  echo hi | as rx send rw rx-gopt-e - >/dev/null 2>&1
+  r=$(RWMAX=10 rewake r-ss2 RSH="$G_BASH" SHELLOPTS=errexit); rc=$?
+  [ "$rc" = 2 ] && printf '%s\n' "$r" | grep -q "new mail" &&
+    ok "multi-store claude-rewake.sh wakes with its notice under SHELLOPTS=errexit" ||
+    no "multi-store claude-rewake.sh woke without its notice under SHELLOPTS=errexit (exit $rc)" "$r"
 fi
 rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid
 # (a session that never ran watch starts nothing on SessionStart)
@@ -6383,7 +6389,6 @@ T="$W/glob-opts"; mkdir -p "$T/s1" "$T/s2"
 BASH_BIN=$(command -v bash 2>/dev/null || :)
 if [ -n "$BASH_BIN" ]; then
   have_bashopts=0; env BASHOPTS=failglob "$BASH_BIN" -c 'shopt -q failglob' >/dev/null 2>&1 && have_bashopts=1
-  as_b() { u=$1; shift; HOME="$W/home-$u" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$BASH_BIN" "$CLI" "$@"; }
   as ga setup --store "$T/s1" --adapter dir --name ga >/dev/null
   as gb setup --store "$T/s1" --adapter dir --name gb >/dev/null
   as ga init >/dev/null
@@ -6426,6 +6431,12 @@ if [ -n "$BASH_BIN" ]; then
   fi
   expect "list on non-empty inbox works under SHELLOPTS=noglob" 0 "gopt\.md$" env SHELLOPTS=noglob HOME="$W/home-gb" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$BASH_BIN" "$CLI" list
   expect "sent on non-empty inbox works under SHELLOPTS=noglob" 0 "gopt\.md" env SHELLOPTS=noglob HOME="$W/home-ga" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$BASH_BIN" "$CLI" sent
+  expect "agents --names lists registered agents under SHELLOPTS=errexit" 0 "^gb$" env SHELLOPTS=errexit HOME="$W/home-ga" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$BASH_BIN" "$CLI" agents --names
+  if command -v ssh-keygen >/dev/null 2>&1 && ssh-keygen -Y 2>&1 | grep -Eq 'sign|verify'; then
+    expect "doctor finds ssh-keygen -Y under SHELLOPTS=pipefail" 0 "^ok +ssh-keygen -Y is available" env SHELLOPTS=pipefail HOME="$W/home-ga" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$BASH_BIN" "$CLI" doctor
+  else
+    sk "doctor finds ssh-keygen -Y under SHELLOPTS=pipefail (no ssh-keygen -Y)"
+  fi
 else
   sk "glob options tests (no bash)"
 fi
