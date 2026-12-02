@@ -1110,6 +1110,8 @@ send)
   done
   # shellcheck disable=SC2086
   ad_commit "mail(to-$to): $topic" $paths
+  # (a send, a reply included, shows the agent is awake, as a read does: for doctor's "may not have woken")
+  rec_put "$STATE/run/$ME@$STORE_ID.activity" last_send "$(date +%s)"
   echo "sent $(rel "$f")" ;;
 list)
   long="" seen=""
@@ -1445,20 +1447,24 @@ watch)
   # (removed only while it still names this watcher: another watcher for the name may have started since. The traps
   # are set before the files are written, so a TERM or INT the moment they appear still removes them)
   unmark() { for pf in "$STATE/run/$ME.pid" "$STATE/run/$ME@$STORE_ID.pid"; do
-    [ "$(cut -d' ' -f1 "$pf" 2>/dev/null)" != $$ ] || rm -f "$pf"; done; }
+    [ "$(cut -d' ' -f1 "$pf" 2>/dev/null)" != $$ ] || rm -f "$pf"; done
+    # (and the health record's temp, should a stop have cut its write short)
+    rm -f "$STATE/run/.$ME@$STORE_ID.health.tmp.$$" 2>/dev/null; }
   trap unmark EXIT
   trap 'exit 130' INT TERM HUP
   # (one for the name, and one for the name on this store, since one name can be in use on several stores)
   for pf in "$STATE/run/$ME.pid" "$STATE/run/$ME@$STORE_ID.pid"; do echo "$$ $ME $STORE_ID" > "$pf"; done
   # the health record beside them says how the polls go, for doctor: when the store was last reached, the failures
-  # since and why, and when mail was last reported (kept across watchers for the name on this store: a watcher exits
-  # once it reports mail, and doctor compares that time with read's). Last writer wins; doctor reads the numbers only
-  # while the pid it names is a live watcher. Its writes are advisory (rec_put)
-  # Each write is this watcher's whole state, under its own pid, so a second watcher for the name on this store
-  # replaces the record rather than mixing its numbers into the first's
-  hr="$STATE/run/$ME@$STORE_ID.health" hs=$(date +%s) lo=- le=-
+  # since and why, and when mail was last reported and which (kept across watchers for the name on this store: a
+  # watcher exits once it reports mail, and doctor checks whether that mail still waits, unread). Each write is this
+  # watcher's whole state, under its own pid, so a second watcher for the name on this store replaces the record rather
+  # than mixing its numbers into the first's; doctor reads the numbers only while that pid is the store's watcher. It's
+  # written before the first poll too, so a watcher stuck there shows. Its writes are advisory (rec_put)
+  hr="$STATE/run/$ME@$STORE_ID.health" hs=$(date +%s) lo=- le=- fails=0
   hput() { rec_put "$hr" pid $$ started "$hs" interval "$interval" last_ok "$lo" fails "$fails" last_error "$le" "$@"; }
-  seen_mail() { hput last_mail "$(date +%s) $(printf '%s\n' "$mail" | grep -c .)"; }
+  seen_mail() { hput last_mail "$(date +%s) $(printf '%s\n' "$mail" | grep -c .)" \
+    mail_files "$(printf '%s\n' "$mail" | sed 's#.*/##' | tr '\n' ' ' | sed 's/ $//')"; }
+  hput
   # a failed peek fails the check (a pipe would report only the loop's status), so it's retried, never read as "no mail"
   # (an inbox that can't be read, here and at every tick, stops watch at once, saying so: it isn't a store that can't
   # be reached for a moment, a dir store's peek can't tell it from an empty inbox, and the poll's token needn't change
@@ -1467,7 +1473,7 @@ watch)
             printf '%s\n' "$files" | while IFS= read -r p; do
               b=$(basename "$p"); matches "$MSG_RE" "$b" || continue
               case " $except " in (*" $b "*) ;; (*) echo "$p" ;; esac; done; }
-  inbox_ok "$ME"; last=$(ad_poll 2>/dev/null) || last=""; fails=0
+  inbox_ok "$ME"; last=$(ad_poll 2>/dev/null) || last=""
   if mail=$(check); then lo=$(date +%s); else last="" mail=""; fi
   hput
   [ -z "$mail" ] || { seen_mail; echo "mail for $ME:"; printf '%s\n' "$mail" | clean; exit 0; }
@@ -1590,34 +1596,47 @@ doctor)
           echo "warn the Claude Code plugin's hook didn't start a watcher at the last turn end: it runs only where Claude Code 2.1.69 or later runs it in the background; keep watch running as a background command"
       fi
     else echo "info no watcher for $ME is running on this store"; fi
-    # the health record watch keeps for the name on this store: its numbers are read only while the pid it names is a
-    # live watcher (last writer wins, and a watcher that stopped leaves its record behind)
+    # the health record watch keeps for the name on this store: its numbers are read only while the pid it names is the
+    # watcher this store's pid file names (wp, above), so a stopped watcher's record, or one whose pid now belongs to
+    # another process, or to a watcher for another name or store, isn't read as live
     hf="$STATE/run/$ME@$STORE_ID.health"; hp=$(rec_get "$hf" pid)
     iv=$(rec_get "$hf" interval); matches '^[1-9][0-9]{0,5}$' "$iv" || iv=120
     lm=$(rec_time "$hf" last_mail) || lm=""
-    if [ -n "$hp" ] && is_watcher "$hp" >/dev/null; then
+    if [ -n "$hp" ] && [ "$hp" = "$wp" ]; then
       f=$(rec_get "$hf" fails); matches '^[0-9]{1,6}$' "$f" || f=0
       if lo=$(rec_time "$hf" last_ok); then
         echo "info it polls every $iv s, and last reached the store $(ago "$lo") ago"
         [ "$f" -gt 0 ] || [ $(( $(date +%s) - lo )) -le $((3 * iv)) ] ||
           echo "warn that's more than 3 polls ago: the watcher may be stuck; stop it and run watch again"
-      else echo "info it polls every $iv s, and hasn't reached the store yet"; fi
+      else echo "info it polls every $iv s, and hasn't reached the store yet"
+        # (one stuck in its first poll wrote only its start)
+        if [ "$f" = 0 ] && st=$(rec_time "$hf" started) && [ $(( $(date +%s) - st )) -gt $((3 * iv)) ]; then
+          echo "warn it started $(ago "$st") ago, more than 3 polls ago: the watcher may be stuck; stop it and run watch again"; fi
+      fi
       if [ "$f" -gt 0 ] && lt=$(rec_time "$hf" last_error); then le=$(rec_get "$hf" last_error)
         echo "warn its last $f polls failed (${le#* }, $(ago "$lt") ago); after 10 in a row it stops"
       fi
       [ -z "$lm" ] || { mn=$(rec_get "$hf" last_mail | cut -d' ' -f2); matches '^[0-9]{1,6}$' "$mn" || mn="?"
         echo "info a watcher last reported mail for $ME $(ago "$lm") ago ($mn message$([ "$mn" = 1 ] || echo s))"; }
-    elif [ -n "$hp" ] && [ -n "$wp" ]; then echo "info the watcher's health record names pid $hp, which isn't a running watcher, so it's stale"
+    elif [ -n "$hp" ] && [ -n "$wp" ]; then echo "info the watcher's health record names pid $hp, which isn't this store's running watcher, so it's stale"
     fi
-    # mail a watcher reported, with nothing read here since and mail still waiting more than 3 polls later, may mean
-    # the agent didn't wake. Mail read in another session, or consumed, isn't waiting; mail held back with --except was
-    # read after it was reported; neither warns
-    if [ -n "$lm" ] && [ -n "$sok" ] && [ $(( $(date +%s) - lm )) -gt $((3 * iv)) ]; then
-      af="$STATE/run/$ME@$STORE_ID.activity"; lr=$(rec_time "$af" last_read) || lr=0
-      lc=$(rec_time "$af" last_consume) || lc=0; [ "$lc" -le "$lr" ] || lr=$lc
-      if [ "$lr" -lt "$lm" ]; then
-        n=$( load_adapter >/dev/null 2>&1 && inbox_files "$ME" 2>/dev/null | grep -c . )
-        matches '^[0-9]+$' "$n" && [ "$n" -gt 0 ] && echo "warn mail for $ME was reported $(ago "$lm") ago and nothing has read or consumed mail here since; $n message$([ "$n" = 1 ] && echo ' is' || echo 's are') waiting: the agent may not have woken (check that its harness wakes it when watch reports mail; see docs/listening.md)"
+    # mail a watcher reported that still waits 10 minutes later, with nothing read, consumed or sent here since (any of
+    # them shows the agent was awake), may mean the agent didn't wake. It's judged on the mail that was reported, so mail
+    # consumed elsewhere, or held back after an earlier read, doesn't count; and on the report's time, not the
+    # watcher's interval: once mail is reported, waking the agent is the harness's part. Where read, consume and send
+    # can't record when they ran, doctor says it can't tell, rather than warn
+    if [ -n "$lm" ] && [ -n "$sok" ] && [ $(( $(date +%s) - lm )) -gt 600 ]; then
+      af="$STATE/run/$ME@$STORE_ID.activity"; la=0
+      for k in last_read last_consume last_send; do if t=$(rec_time "$af" $k) && [ "$t" -gt "$la" ]; then la=$t; fi; done
+      if [ "$la" -lt "$lm" ]; then
+        mf=" $(rec_get "$hf" mail_files) "
+        n=$( load_adapter >/dev/null 2>&1 && inbox_files "$ME" 2>/dev/null | while IFS= read -r p; do
+          case "$mf" in (*" ${p##*/} "*) echo x ;; esac; done | grep -c . )
+        if matches '^[0-9]+$' "$n" && [ "$n" -gt 0 ]; then
+          if [ ! -d "$af" ] && [ -w "$STATE/run" ] && { [ ! -e "$af" ] || [ -w "$af" ]; }; then
+            echo "warn mail for $ME was reported $(ago "$lm") ago and nothing has read, consumed or sent mail here since; $n of those messages $([ "$n" = 1 ] && echo is || echo are) still waiting: the agent may not have woken (check that its harness wakes it when watch reports mail; see docs/listening.md)"
+          else echo "warn mail for $ME was reported $(ago "$lm") ago and is still waiting, but whether it was read can't be told here: read, consume and send can't record when they ran ($af can't be written)"; fi
+        fi
       fi
     fi
   fi
