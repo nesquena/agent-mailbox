@@ -475,7 +475,7 @@ ad_push() {
     # through ad_pull's rewind path instead of fast-forwarding the dropped commits back (--force-with-lease: git 1.8.5+)
     # ceiling: a clone that fetches from a mirror lagging its push URL sees its own just-pushed commits as rewound and
     # its next push rejected as stale; compare against the push URL's tip instead if such setups need supporting
-    ap_h=$(ad_head_oid) && [ -n "$ap_h" ] || { ad_unpublished "no commit to push"; exit 4; }
+    ap_h=$(ad_head_oid) && [ -n "$ap_h" ] || { [ -z "${ap_sig:-}" ] || ad_sig_stop; ad_unpublished "no commit to push"; exit 4; }
     ap_lease=""
     if ap_o=$(ad_ref_oid "refs/remotes/origin/$BRANCH") && ad_git merge-base --is-ancestor "$ap_o" "$ap_h" 2>/dev/null; then
       ap_lease="--force-with-lease=refs/heads/$BRANCH:$ap_o"

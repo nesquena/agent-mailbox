@@ -2292,6 +2292,29 @@ EOF
   [ "$rc" = 4 ] && printf '%s\n' "$out" | grep -q "this command wrote nothing" &&
     ok "watch with a real (non-signal) leftover push failure still exits 4" ||
     no "watch real leftover push failure did not exit 4 (exit $rc)" "$out"
+  # a stop that kills git as the leftover push reads the commit to publish (ad_head_oid right after ad_push's branch
+  # check): watch still exits 130, without the "no commit to push" notice
+  mkdir -p "$T/hw"; rm -f "$T/hw/p1" "$T/hw/p2"; : > "$T/hw/arm"
+  printf '#!/bin/sh
+real="%s"; d="%s"
+p1=$(cat "$d/p1" 2>/dev/null); p2=$(cat "$d/p2" 2>/dev/null)
+printf "%%s" "$p1" > "$d/p2"; printf "%%s" "$*" > "$d/p1"
+case "$*" in
+  (*"show-ref --verify -s refs/heads/main"*)
+    case "$p1|$p2" in
+      (*"symbolic-ref -q HEAD"*"|"*"show-ref -q --verify refs/remotes/origin/main"*)
+        if [ -f "$d/arm" ]; then rm -f "$d/arm"; kill -TERM "$(cat "$d/pid")" 2>/dev/null; exit 1; fi ;;
+    esac ;;
+esac
+exec "$real" "$@"
+' "$(command -v git)" "$T/hw" > "$T/hw/git"
+  chmod +x "$T/hw/git"
+  out=$(env HOME="$W/home-sp1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+    AGENT_MAILBOX_NAME= PATH="$T/hw:$T/fast:$PATH" "$SH" -c 'echo $$ > "$1"; shift; exec "$@"' sh "$T/hw/pid" \
+    "$SH" "$CLI" watch 1 5 2>&1); rc=$?
+  [ ! -e "$T/hw/arm" ] && [ "$rc" = 130 ] && ! printf '%s\n' "$out" | grep -q "no commit to push" &&
+    ok "watch stopped as its leftover push reads the commit exits 130, without a no-commit notice" ||
+    no "watch stopped while reading the leftover commit didn't exit 130 (exit $rc; armed: $([ -e "$T/hw/arm" ] && echo still || echo fired))" "$out"
   rm -f "$T/store.git/hooks/pre-receive"
   as sp1 agents >/dev/null 2>&1
   # end-to-end with hooks/claude-rewake.sh: one-shot TERM during watch's leftover push must NOT wake with "can't go on"
