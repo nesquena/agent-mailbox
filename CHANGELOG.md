@@ -12,6 +12,15 @@
   stderr.** A message consumed concurrently mid-listing no longer aborts `holds` or leaks stderr, while a persistent
   directory read error still fails loudly rather than returning fewer rows.
 
+- **`doctor` now says how a running watcher's polls are going, and warns when mail a watcher reported may not have
+  woken the agent.** `watch` keeps a health record beside its pid files (`run/<name>@<store id>.health` in the state
+  folder): when it last reached the store, how many polls in a row have failed and why, and when it last reported mail.
+  `read`, `consume` and `send` record when they last ran (`run/<name>@<store id>.activity`). `doctor` warns when no
+  poll of a running watcher has ended, reaching the store or failing to, for more than 3 of its intervals; shows
+  failed polls while `watch` is still retrying (before it gives up after 10); and warns when mail reported more than
+  10 minutes ago is still waiting with nothing read, consumed or sent here since. The records are advisory: one that
+  can't be written never changes a command's output or exit status.
+
 - **With the `dir` adapter, a stop signal (`INT`, `TERM` or `HUP`) arriving while `send` is writing or signing no longer
   leaves `.tmp.<pid>` or orphaned `.sig` files in the recipient's inbox; once a `reply` or `send --consume` has
   landed its new message, stop signals are ignored through the local removal(s) and final `"sent ..."` line so the
