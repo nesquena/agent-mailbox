@@ -565,37 +565,22 @@ ad_push() {
     # compare-and-swap the store's branch against what this clone last synced (only when HEAD descends from it, so push
     # can never rewrite the store): a rewind landing between sync and push is rejected as "(stale info)" and retried
     # through ad_pull's rewind path instead of fast-forwarding the dropped commits back (--force-with-lease: git 1.8.5+).
-    # A missing tracking ref (first publish) or a non-ancestor HEAD (merge-base exit 1, where a plain push is refused as
-    # non-fast-forward) pushes without a lease; any other error or signal stops before pushing so a broken check can
-    # never drop the lease and undo a rewind
+    # With no commit to compare against (first publish, or a tracking ref that's missing, broken or unreadable) the push
+    # expects the store to have no branch yet, so it can only create one, never move one; a non-ancestor HEAD
+    # (merge-base exit 1, where a plain push is refused as non-fast-forward) pushes without a lease; any other merge-base
+    # error or a signal stops before pushing
+    # ceiling: the retry after a rejected push goes through ad_pull, whose own read of the tracking ref treats an
+    # unreadable one as never seen, so it can't spot a rewind then; make ad_pull stop on that if it's ever seen in use
     # ceiling: a clone that fetches from a mirror lagging its push URL sees its own just-pushed commits as rewound and
     # its next push rejected as stale; compare against the push URL's tip instead if such setups need supporting
     ap_h=$(ad_head_oid) && [ -n "$ap_h" ] || { [ -z "${ap_sig:-}" ] || ad_sig_stop; ad_unpublished "no commit to push"; exit 4; }
-    ap_r="refs/remotes/origin/$BRANCH"
-    ap_o=""
-    ap_out=$( ( LC_ALL=C && export LC_ALL && ad_git for-each-ref --format='%(objectname) %(refname)' -- "$ap_r" ) 2>&1 ); ap_rc=$?
-    if [ "$ap_rc" != 0 ]; then
-      [ -z "${ap_sig:-}" ] || ad_sig_stop
-      ap_g=$(printf '%s\n' "$ap_out" | ad_gist)
-      ad_unpublished "can't check the store's branch before pushing${ap_g:+: $ap_g}"; exit 4
-    fi
-    ap_o=$(printf '%s\n' "$ap_out" | awk -v r="$ap_r" '$2 == r { print $1; exit }')
-    if [ -n "$ap_o" ]; then
-      ad_is_oid "$ap_o" || { [ -z "${ap_sig:-}" ] || ad_sig_stop; ad_unpublished "can't check the store's branch before pushing: bad tracking ref $ap_r"; exit 4; }
-    else
-      case "$ap_out" in (*"ignoring broken ref"*) ap_rc=1 ;; esac
-      if [ "$ap_rc" != 0 ] || [ -f "$AD_DIR/.git/$ap_r" ] || [ -L "$AD_DIR/.git/$ap_r" ]; then
-        [ -z "${ap_sig:-}" ] || ad_sig_stop
-        ap_g=$(printf '%s\n' "$ap_out" | ad_gist)
-        ad_unpublished "can't check the store's branch before pushing${ap_g:+: $ap_g}"; exit 4
-      fi
-    fi
-    ap_lease=""
+    ap_o=$(ad_git rev-parse -q --verify "refs/remotes/origin/$BRANCH^{commit}" 2>/dev/null) || ap_o=""
+    ap_lease="--force-with-lease=refs/heads/$BRANCH:"
     if [ -n "$ap_o" ]; then
       ap_merr=$( ( LC_ALL=C && export LC_ALL && ad_git merge-base --is-ancestor "$ap_o" "$ap_h" ) 2>&1 ); ap_mrc=$?
       case $ap_mrc in
         (0) ap_lease="--force-with-lease=refs/heads/$BRANCH:$ap_o" ;;
-        (1) ;;
+        (1) ap_lease="" ;;
         (*) [ -z "${ap_sig:-}" ] || ad_sig_stop
             ap_mg=$(printf '%s\n' "$ap_merr" | ad_gist)
             ad_unpublished "can't check the store's branch before pushing${ap_mg:+: $ap_mg}"; exit 4 ;;

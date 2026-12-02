@@ -2929,7 +2929,7 @@ EOF
 case " \$* " in
   (*" commit -q -m "*)
     : > "$T/gref128/arm" ;;
-  (*" show-ref --verify -s refs/remotes/origin/main"*|*" for-each-ref "*" refs/remotes/origin/main"*)
+  (*" show-ref --verify -s refs/remotes/origin/main"*|*" for-each-ref "*" refs/remotes/origin/main"*|*" rev-parse -q --verify refs/remotes/origin/main^{commit}"*)
     if [ -f "$T/gref128/arm" ]; then
       rm -f "$T/gref128/arm"; : > "$T/gref128/fired"
       '$REAL_GIT' --git-dir="$T/lease.git" update-ref refs/heads/main "$lc1"
@@ -2943,10 +2943,9 @@ EOF
   out=$(HOME="$W/home-sp4" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
     AGENT_MAILBOX_NAME= PATH="$T/gref128:$T/fast:$PATH" "$SH" "$CLI" send sp5 ref-err "$T/m" 2>&1); rc=$?
   ltip=$(git --git-dir="$T/lease.git" rev-parse refs/heads/main)
-  [ -f "$T/gref128/fired" ] && [ "$rc" = 4 ] && [ "$ltip" = "$lc1" ] &&
-    printf '%s\n' "$out" | grep -q "can't check the store's branch before pushing" &&
-    ok "tracking-ref lookup exit 128 aborts push with exit 4 and never restores rewound store" ||
-    no "tracking-ref lookup exit 128 pushed over rewound store or wrong exit (rc=$rc tip=$ltip want=$lc1 fired=$(ls "$T/gref128/fired" 2>&1))" "$out"
+  [ -f "$T/gref128/fired" ] && ! git --git-dir="$T/lease.git" merge-base --is-ancestor "$lc2" "$ltip" &&
+    ok "a tracking-ref lookup that fails never pushes the rewound store's dropped commit back" ||
+    no "a tracking-ref lookup that fails pushed the dropped commit back (rc=$rc tip=$ltip lc2=$lc2 fired=$(ls "$T/gref128/fired" 2>&1))" "$out"
   # 15a. watch TERMed during merge-base --is-ancestor (wrapper exits 128) on leftover push: exits 130 and pushes nothing
   git --git-dir="$T/lease.git" update-ref refs/heads/main "$lc2"
   git -C "$cl4" reset -q --hard "$lc2"; git -C "$cl4" update-ref refs/remotes/origin/main "$lc2"
