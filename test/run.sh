@@ -1456,11 +1456,17 @@ for AD in $ADAPTERS; do section "adapter-$AD" sec_adapter "$AD"; done
   else
     as ir1 init --title loser >/dev/null 2>&1; chmod -R u+w "$T/store.git/objects" "$T/store.git/refs"
     as ir2 init --title winner >/dev/null; tip=$(git --git-dir="$T/store.git" rev-parse main)
-    expect "the loser's next command drops its unpublished init, saying so, and works" 0 \
-      "dropped an init this clone made earlier but never published.*started the mailbox at 'mailbox/'" as ir1 agents
+    out_di=$(as ir1 agents 2>&1); rc_di=$?
+    [ "$rc_di" = 0 ] && printf '%s\n' "$out_di" | grep -q "dropped an init this clone made earlier but never published.*started the mailbox at 'mailbox/'" &&
+      ! printf '%s\n' "$out_di" | grep -q "publishing" &&
+      ok "the loser's next command drops its unpublished init, saying so, and works without publishing" ||
+      no "dropped init command failed or printed publishing (exit $rc_di)" "$out_di"
     [ "$(git --git-dir="$T/store.git" rev-parse main)" = "$tip" ] && ok "and leaves the store as it was" ||
       no "a dropped init changed the store" "$(git --git-dir="$T/store.git" log --format=%s main)"
-    expect "after which commands work" 0 "^register: ir1 " as ir1 register --kind t --about t --no-key
+    out_ir=$(as ir1 register --kind t --about t --no-key 2>&1); rc_ir=$?
+    [ "$rc_ir" = 0 ] && printf '%s\n' "$out_ir" | grep -q "^register: ir1 " && ! printf '%s\n' "$out_ir" | grep -q "publishing" &&
+      ok "after which commands work without trying to republish" ||
+      no "command after dropped init failed or tried to publish (exit $rc_ir)" "$out_ir"
     expect "on the winner's mailbox" 0 "^title: winner$" git --git-dir="$T/store.git" show main:mailbox/store.md
   fi
   # the same on a branch that already had a commit (a repository made with a README): the lost init would conflict
@@ -1786,8 +1792,8 @@ agent-mailbox: another agent-mailbox command (pid 1) x" "$SH" "$CLI" doctor
   echo real | as rw1 send rw3 real-s1 - >/dev/null 2>&1
   out=$(as rw3 list 2>&1); rc=$?
   [ "$rc" = 0 ] && printf '%s\n' "$out" | grep -q "rw1-real-s1\.md" &&
-    ! printf '%s\n' "$out" | grep -q "extra-e" &&
-    printf '%s\n' "$out" | grep -q "the store's branch was rewound; 1 commit(s) the store's branch no longer has were dropped from this copy, not republished" &&
+    ! printf '%s\n' "$out" | grep -q "rw1-extra-e\.md" &&
+    printf '%s\n' "$out" | grep -q "the store's branch was rewound; 1 commit(s) the store's branch no longer has were dropped from this copy, not republished (extra-e)" &&
     ! printf '%s\n' "$out" | grep -q "publishing" &&
     ok "diverged rewind drops the old ref's commit and reads the restored store's branch" ||
     no "diverged rewind failed or republished E (exit $rc)" "$out"
@@ -1927,6 +1933,287 @@ exec "$real" "$@"
     ok "ad_push does not use --force-with-lease when HEAD does not descend from origin/main" ||
     no "ad_push overwrote the store from a non-descendant HEAD" "$(git --git-dir="$S" rev-parse refs/heads/main) vs $t_oid"
   git -C "$Crw3" reset -q --hard "$t_oid"
+  # (j) send whose store branch is deleted between sync and push exits 4 with consistent recovery advice (not both
+  # "delete <clone>" and "don't resend"), does not recreate the branch, and restoring the branch publishes the message
+  r_pre_j=$(git --git-dir="$S" rev-parse refs/heads/main)
+  mkdir -p "$T/delpush"
+  printf '#!/bin/sh
+real="%s"; store="%s"; stamp="%s/done"
+case " $* " in
+  (*" push "*)
+    if [ ! -e "$stamp" ]; then
+      : > "$stamp"
+      "$real" --git-dir="$store" update-ref -d refs/heads/main
+    fi ;;
+esac
+exec "$real" "$@"
+' "$(command -v git)" "$S" "$T/delpush" > "$T/delpush/git"
+  chmod +x "$T/delpush/git"
+  out=$(echo delsend | env PATH="$T/delpush:$PATH" HOME="$W/home-rw1" "$SH" "$CLI" send rw2 del-mid - 2>&1); rc=$?
+  [ "$rc" = 4 ] &&
+    printf '%s\n' "$out" | grep -q "the store no longer has the branch main" &&
+    printf '%s\n' "$out" | grep -q "keep .* and re-run" &&
+    printf '%s\n' "$out" | grep -q "delete .* and send again" &&
+    ! printf '%s\n' "$out" | grep -q "don't resend" &&
+    ! git --git-dir="$S" show-ref -q --verify refs/heads/main &&
+    ok "send whose store branch is deleted between sync and push exits 4 with consistent recovery advice" ||
+    no "branch-deleted mid-send failed or contradicted itself (exit $rc)" "$out | refs=$(git --git-dir="$S" show-ref)"
+  git --git-dir="$S" update-ref refs/heads/main "$r_pre_j"
+  expect "keeping the clone and re-running after the branch is restored publishes the saved send" 0 "publishing 1 commit" as rw1 agents
+  expect "rw2 receives the message saved when the branch was deleted mid-send" 0 "rw1-del-mid\.md" as rw2 list
+  # (k) kill between ad_pull's fetch and rebase keeps refs/remotes/origin/main at pre so the next command still drops
+  # the rewound commit instead of republishing it
+  r_pre_k=$(git --git-dir="$S" rev-parse refs/heads/main)
+  echo dropkill | as rw1 send rw2 drop-kill - >/dev/null 2>&1
+  as rw2 list >/dev/null 2>&1
+  k_pre=$(git --git-dir="$S" rev-parse refs/heads/main)
+  git -C "$T/admin" fetch -q && git -C "$T/admin" reset -q --hard "$r_pre_k" && git -C "$T/admin" push -q --force origin main
+  mkdir -p "$T/killrb"
+  printf '#!/bin/sh
+real="%s"; kp="%s/pid"; stamp="%s/done"
+case " $* " in
+  (*" rebase "*)
+    if [ ! -e "$stamp" ]; then
+      : > "$stamp"
+      p=$(cat "$kp" 2>/dev/null)
+      gp=$(ps -o ppid= -p "$PPID" 2>/dev/null | tr -d " ")
+      [ -z "$gp" ] || kill -KILL "$gp" 2>/dev/null
+      [ -z "$p" ] || kill -KILL "$p" 2>/dev/null
+      kill -KILL "$PPID" 2>/dev/null
+      exit 137
+    fi ;;
+esac
+exec "$real" "$@"
+' "$(command -v git)" "$T/killrb" "$T/killrb" > "$T/killrb/git"
+  chmod +x "$T/killrb/git"
+  env PATH="$T/killrb:$PATH" HOME="$W/home-rw2" "$SH" -c 'echo $$ > "$1"; exec "$2" "$3" list' _ "$T/killrb/pid" "$SH" "$CLI" >/dev/null 2>&1
+  [ -e "$T/killrb/done" ] && [ "$(git -C "$Crw2" show-ref --verify -s refs/remotes/origin/main)" = "$k_pre" ] &&
+    ok "a kill between ad_pull fetch and rebase leaves refs/remotes/origin/main at pre" ||
+    no "kill between fetch and rebase moved refs/remotes/origin/main" "done=$(ls "$T/killrb/done" 2>&1) origin=$(git -C "$Crw2" show-ref --verify -s refs/remotes/origin/main) want=$k_pre"
+  out=$(as rw2 agents 2>&1); rc=$?
+  [ "$rc" = 0 ] &&
+    printf '%s\n' "$out" | grep -q "the store's branch was rewound; 1 commit(s) the store's branch no longer has were dropped from this copy, not republished" &&
+    ! printf '%s\n' "$out" | grep -q "publishing" &&
+    [ "$(git --git-dir="$S" rev-parse refs/heads/main)" = "$r_pre_k" ] &&
+    [ -z "$(git --git-dir="$S" ls-tree -r --name-only main | grep drop-kill)" ] &&
+    ok "and the next command after a mid-sync kill still drops the rewound commit instead of republishing" ||
+    no "next command after mid-sync kill republished or missed rewind (exit $rc)" "$out | tip=$(git --git-dir="$S" rev-parse refs/heads/main)"
+  # (l) rewind warning lists dropped commit subjects (cleaned and capped), and says "made under this name" with
+  # ad_unstick's re-run wording only for commits under this name (singular & plural)
+  r_pre_l=$(git --git-dir="$S" rev-parse refs/heads/main)
+  echo own1 | as rw1 send rw2 own-drop - >/dev/null 2>&1
+  as rw2 list >/dev/null 2>&1
+  git -C "$T/admin" fetch -q && git -C "$T/admin" reset -q --hard "$r_pre_l" && git -C "$T/admin" push -q --force origin main
+  out1=$(as rw1 agents 2>&1); rc1=$?
+  [ "$rc1" = 0 ] &&
+    printf '%s\n' "$out1" | grep -q "mail(to-rw2): own-drop" &&
+    printf '%s\n' "$out1" | grep -q "1 of them was made under this name: send that mail again, consume it again, or re-run update or register if still needed" &&
+    ok "rewind warning names dropped commit subject and says 1 of them was made under this name" ||
+    no "own dropped commit warning missing subject or updated wording (exit $rc1)" "$out1"
+  out2=$(as rw2 agents 2>&1); rc2=$?
+  [ "$rc2" = 0 ] &&
+    printf '%s\n' "$out2" | grep -q "mail(to-rw2): own-drop" &&
+    ! printf '%s\n' "$out2" | grep -q "made under this name" &&
+    ok "rewind warning lists another agent's dropped subject without saying made under this name" ||
+    no "other agent's dropped commit warning wrong (exit $rc2)" "$out2"
+  # plural: 2 commits made under this name say "2 of them were made under this name"
+  r_pre_lp=$(git --git-dir="$S" rev-parse refs/heads/main)
+  echo own2a | as rw1 send rw2 own-drop2a - >/dev/null 2>&1
+  echo own2b | as rw1 send rw2 own-drop2b - >/dev/null 2>&1
+  git -C "$T/admin" fetch -q && git -C "$T/admin" reset -q --hard "$r_pre_lp" && git -C "$T/admin" push -q --force origin main
+  outp=$(as rw1 agents 2>&1); rcp=$?
+  [ "$rcp" = 0 ] &&
+    printf '%s\n' "$outp" | grep -q "2 of them were made under this name: send that mail again, consume it again, or re-run update or register if still needed" &&
+    ok "rewind warning uses plural when 2 dropped commits were made under this name" ||
+    no "plural own dropped commits warning wrong (exit $rcp)" "$outp"
+  # control characters and long subjects from the store are cleaned and capped in the rewind warning
+  r_pre_lc=$(git --git-dir="$S" rev-parse refs/heads/main)
+  git -C "$T/admin" fetch -q && git -C "$T/admin" reset -q --hard "$r_pre_lc"
+  longs="subj-$(printf 'a%.0s' $(seq 1 240))"
+  printf 'x\n' > "$T/admin/mailbox/inbox/rw2/note-esc.txt"
+  git -C "$T/admin" add mailbox/inbox/rw2/note-esc.txt
+  git -C "$T/admin" -c user.name=ext -c user.email=ext@example.invalid commit -qm "$(printf '\033[31m%s' "$longs")"
+  git -C "$T/admin" push -q origin main
+  as rw2 list >/dev/null 2>&1
+  git -C "$T/admin" reset -q --hard "$r_pre_lc" && git -C "$T/admin" push -q --force origin main
+  outc=$(as rw2 agents 2>&1); rcc=$?
+  rwline=$(printf '%s\n' "$outc" | grep "the store's branch was rewound")
+  [ "$rcc" = 0 ] && [ -n "$rwline" ] &&
+    printf '%s\n' "$rwline" | grep -q '\\x1b\[31msubj-' &&
+    printf '%s\n' "$rwline" | grep -q '\.\.\.)' &&
+    ! printf '%s\n' "$rwline" | LC_ALL=C grep -q "$(printf '\033')" &&
+    ok "rewind warning escapes control bytes and caps long dropped commit subjects" ||
+    no "rewind warning did not clean/cap dropped subject (exit $rcc)" "$outc"
+  # (m) fresh refs/remotes/origin/main.lock makes ad_pull fail loudly (exit 1 with git's error), NOT false "publishing" + exit 4
+  echo lk1 | as rw2 send rw1 lk-msg - >/dev/null 2>&1
+  mkdir -p "$Crw1/.git/refs/remotes/origin"
+  : > "$Crw1/.git/refs/remotes/origin/main.lock"
+  outlk=$(echo lk2 | as rw1 send rw2 lk-fail - 2>&1); rclk=$?
+  rm -f "$Crw1/.git/refs/remotes/origin/main.lock"
+  [ "$rclk" = 1 ] && ! printf '%s\n' "$outlk" | grep -q "publishing" &&
+    printf '%s\n' "$outlk" | grep -q "can't update from the store:" &&
+    ok "fresh origin/main.lock makes ad_pull fail exit 1 loudly without false publishing" ||
+    no "fresh origin/main.lock didn't fail exit 1 loudly (exit $rclk)" "$outlk"
+  as rw1 list >/dev/null 2>&1
+  # (n) SIGKILL right at ad_pull's tracking update-ref after a rewind rebase completes: next command advances origin/main,
+  # emits the rewind warning (with the dropped commit's subject) once without republishing, and the command after is quiet
+  r_pre_n=$(git --git-dir="$S" rev-parse refs/heads/main)
+  echo rwn1 | as rw1 send rw2 rwn-drop - >/dev/null 2>&1
+  as rw2 list >/dev/null 2>&1
+  git -C "$T/admin" fetch -q && git -C "$T/admin" reset -q --hard "$r_pre_n" && git -C "$T/admin" push -q --force origin main
+  mkdir -p "$T/killur1"
+  printf '#!/bin/sh
+real="%s"; kp="%s/pid"; stamp="%s/done"
+case " $* " in
+  (*" update-ref refs/remotes/origin/main "*)
+    if [ ! -e "$stamp" ]; then
+      : > "$stamp"
+      p=$(cat "$kp" 2>/dev/null)
+      gp=$(ps -o ppid= -p "$PPID" 2>/dev/null | tr -d " ")
+      [ -z "$gp" ] || kill -KILL "$gp" 2>/dev/null
+      [ -z "$p" ] || kill -KILL "$p" 2>/dev/null
+      kill -KILL "$PPID" 2>/dev/null
+      exit 137
+    fi ;;
+esac
+exec "$real" "$@"
+' "$(command -v git)" "$T/killur1" "$T/killur1" > "$T/killur1/git"
+  chmod +x "$T/killur1/git"
+  env PATH="$T/killur1:$PATH" HOME="$W/home-rw2" "$SH" -c 'echo $$ > "$1"; exec "$2" "$3" list' _ "$T/killur1/pid" "$SH" "$CLI" >/dev/null 2>&1
+  outn=$(as rw2 agents 2>&1); rcn=$?
+  outn2=$(as rw2 agents 2>&1); rcn2=$?
+  [ -e "$T/killur1/done" ] && [ "$rcn" = 0 ] && [ "$rcn2" = 0 ] &&
+    ! printf '%s\n' "$outn" | grep -q "publishing" &&
+    [ "$(printf '%s\n' "$outn" | grep -c "the store's branch was rewound")" = 1 ] &&
+    printf '%s\n' "$outn" | grep -q "rwn-drop" &&
+    ! printf '%s\n' "$outn2" | grep -q "was rewound" &&
+    ! printf '%s\n' "$outn2" | grep -q "publishing" &&
+    [ "$(git --git-dir="$S" rev-parse refs/heads/main)" = "$r_pre_n" ] &&
+    [ "$(git -C "$Crw2" show-ref --verify -s refs/remotes/origin/main)" = "$r_pre_n" ] &&
+    ok "SIGKILL at update-ref after rewind rebase warns once with subject without republishing, and next command is quiet" ||
+    no "SIGKILL at update-ref after rewind rebase broke next command (exit $rcn/$rcn2)" "done=$(ls "$T/killur1/done" 2>&1) out=[$outn] out2=[$outn2]"
+  # (o) durable fetched checkpoint (addendum): SIGKILL after fast-forward from A to B (before origin/main advances from
+  # A to B), then store rewinds to A: next command uses leftover refs/agent-mailbox/fetched to detect the rewind and
+  # drop B with a warning instead of republishing B (RED on 8debaee)
+  r_pre_o=$(git --git-dir="$S" rev-parse refs/heads/main)
+  as rw2 list >/dev/null 2>&1
+  echo ffdrop | as rw1 send rw2 ff-ckpt-drop - >/dev/null 2>&1
+  r_b_o=$(git --git-dir="$S" rev-parse refs/heads/main)
+  mkdir -p "$T/killff"
+  printf '#!/bin/sh
+real="%s"; kp="%s/pid"; stamp="%s/done"
+case " $* " in
+  (*" update-ref refs/remotes/origin/main "*)
+    if [ ! -e "$stamp" ]; then
+      : > "$stamp"
+      p=$(cat "$kp" 2>/dev/null)
+      gp=$(ps -o ppid= -p "$PPID" 2>/dev/null | tr -d " ")
+      [ -z "$gp" ] || kill -KILL "$gp" 2>/dev/null
+      [ -z "$p" ] || kill -KILL "$p" 2>/dev/null
+      kill -KILL "$PPID" 2>/dev/null
+      exit 137
+    fi ;;
+esac
+exec "$real" "$@"
+' "$(command -v git)" "$T/killff" "$T/killff" > "$T/killff/git"
+  chmod +x "$T/killff/git"
+  env PATH="$T/killff:$PATH" HOME="$W/home-rw2" "$SH" -c 'echo $$ > "$1"; exec "$2" "$3" list' _ "$T/killff/pid" "$SH" "$CLI" >/dev/null 2>&1
+  [ -e "$T/killff/done" ] &&
+    [ "$(git -C "$Crw2" rev-parse HEAD)" = "$r_b_o" ] &&
+    [ "$(git -C "$Crw2" show-ref --verify -s refs/remotes/origin/main)" = "$r_pre_o" ] &&
+    [ "$(git -C "$Crw2" show-ref --verify -s refs/agent-mailbox/fetched)" = "$r_b_o" ] &&
+    ok "(SIGKILL after fast-forward left HEAD=B, origin/main=A, fetched=B)" ||
+    no "fast-forward SIGKILL setup failed" "head=$(git -C "$Crw2" rev-parse HEAD) orig=$(git -C "$Crw2" show-ref --verify -s refs/remotes/origin/main) f=$(git -C "$Crw2" show-ref --verify -s refs/agent-mailbox/fetched)"
+  git -C "$T/admin" fetch -q && git -C "$T/admin" reset -q --hard "$r_pre_o" && git -C "$T/admin" push -q --force origin main
+  outo=$(as rw2 agents 2>&1); rco=$?
+  [ "$rco" = 0 ] &&
+    printf '%s\n' "$outo" | grep -q "the store's branch was rewound" &&
+    ! printf '%s\n' "$outo" | grep -q "publishing" &&
+    [ "$(git --git-dir="$S" rev-parse refs/heads/main)" = "$r_pre_o" ] &&
+    [ "$(git -C "$Crw2" rev-parse HEAD)" = "$r_pre_o" ] &&
+    ok "leftover fetched checkpoint drops B on rewind after fast-forward SIGKILL instead of republishing it" ||
+    no "fast-forward SIGKILL + rewind republished B or missed rewind (exit $rco)" "out=[$outo] tip=$(git --git-dir="$S" rev-parse refs/heads/main) want=$r_pre_o"
+  # (p) unborn-HEAD reset update-ref: a clone opened before any branch exists resets onto the branch once another agent
+  # initializes it, and its next command does NOT print "publishing"
+  S_UB="$T/unborn-sync.git"; git init -q --bare "$S_UB"; git --git-dir="$S_UB" symbolic-ref HEAD refs/heads/main
+  for a in ubs1 ubs2; do as $a setup --store "$S_UB" --name $a >/dev/null; done
+  as ubs1 agents >/dev/null 2>&1 || :
+  as ubs2 init >/dev/null 2>&1
+  outub1=$(as ubs1 agents 2>&1); rcub1=$?
+  outub2=$(as ubs1 agents 2>&1); rcub2=$?
+  [ "$rcub1" = 0 ] && [ "$rcub2" = 0 ] && ! printf '%s\n%s\n' "$outub1" "$outub2" | grep -q "publishing" &&
+    ok "unborn-HEAD clone synced onto new branch doesn't try to republish" ||
+    no "unborn-HEAD clone printed publishing (rc=$rcub1/$rcub2)" "$outub1 | $outub2"
+  # (q) branch-deleted with unpublished commit: ad_sync die path and AD_LEFTOVER ad_push path both say "then run this one again"
+  r_pre_q=$(git --git-dir="$S" rev-parse refs/heads/main)
+  as rw1 agents >/dev/null 2>&1
+  printf '#!/bin/sh\nexit 1\n' > "$S/hooks/pre-receive"; chmod +x "$S/hooks/pre-receive"
+  echo q1 | env PATH="$T/fast:$PATH" HOME="$W/home-rw1" "$SH" "$CLI" send rw2 q-left - >/dev/null 2>&1 || :
+  rm -f "$S/hooks/pre-receive"
+  git --git-dir="$S" update-ref -d refs/heads/main
+  outq1=$(as rw1 list 2>&1); rcq1=$?
+  [ "$rcq1" = 1 ] && printf '%s\n' "$outq1" | grep -q "the store no longer has the branch main" &&
+    printf '%s\n' "$outq1" | grep -q "then run this one again" &&
+    ok "ad_sync branch-deleted error with unpublished commits says then run this one again" ||
+    no "ad_sync branch-deleted error missing 'then run this one again' (exit $rcq1)" "$outq1"
+  git --git-dir="$S" update-ref refs/heads/main "$r_pre_q"
+  # AD_LEFTOVER path: branch exists during ad_sync's pull, then deleted during leftover push
+  rm -f "$T/delpush/done"
+  outq2=$(echo q2 | env PATH="$T/delpush:$PATH" HOME="$W/home-rw1" "$SH" "$CLI" send rw2 q-second - 2>&1); rcq2=$?
+  [ "$rcq2" = 4 ] && printf '%s\n' "$outq2" | grep -q "this command wrote nothing:" &&
+    printf '%s\n' "$outq2" | grep -q "then run this one again" &&
+    ok "AD_LEFTOVER branch-deleted error says this command wrote nothing and then run this one again" ||
+    no "AD_LEFTOVER branch-deleted error missing expected text (exit $rcq2)" "$outq2"
+  git --git-dir="$S" update-ref refs/heads/main "$r_pre_q"
+  as rw1 agents >/dev/null 2>&1
+  # (r) a rewind with a new commit N on top, and the command replaying it killed before recording the store's tip: the
+  # next command must not take N for this clone's own. Then the store either rewinds again (dropping N) or another agent
+  # consumes N; either way N is never published again
+  for rmode in rewind consume; do
+    T="$W/rwkill-$rmode"; mkdir -p "$T/kb"; git init -q --bare "$T/store.git"; git --git-dir="$T/store.git" symbolic-ref HEAD refs/heads/main
+    for a in "rk1$rmode" "rk2$rmode" "rk3$rmode"; do as $a setup --store "$T/store.git" --name $a >/dev/null; done
+    as "rk1$rmode" init >/dev/null
+    for a in "rk1$rmode" "rk2$rmode" "rk3$rmode"; do as $a register --kind t --about t --no-key >/dev/null 2>&1; as $a agents >/dev/null 2>&1; done
+    r_a=$(git --git-dir="$T/store.git" rev-parse main)
+    echo d | as "rk1$rmode" send "rk2$rmode" rk-dropped - >/dev/null 2>&1
+    as "rk3$rmode" agents >/dev/null 2>&1
+    git clone -q "$T/store.git" "$T/admin" && git -C "$T/admin" reset -q --hard "$r_a" && git -C "$T/admin" push -q --force origin main
+    echo n | as "rk1$rmode" send "rk2$rmode" rk-new - >/dev/null 2>&1
+    r_n=$(git --git-dir="$T/store.git" rev-parse main)
+    printf '#!/bin/sh
+real="%s"; kp="%s/pid"; stamp="%s/done"
+case " $* " in
+  (*" update-ref refs/remotes/origin/main "*)
+    if [ ! -e "$stamp" ]; then
+      : > "$stamp"
+      p=$(cat "$kp" 2>/dev/null)
+      gp=$(ps -o ppid= -p "$PPID" 2>/dev/null | tr -d " ")
+      [ -z "$gp" ] || kill -KILL "$gp" 2>/dev/null
+      [ -z "$p" ] || kill -KILL "$p" 2>/dev/null
+      kill -KILL "$PPID" 2>/dev/null
+      exit 137
+    fi ;;
+esac
+exec "$real" "$@"
+' "$(command -v git)" "$T/kb" "$T/kb" > "$T/kb/git"
+    chmod +x "$T/kb/git"
+    env PATH="$T/kb:$PATH" HOME="$W/home-rk3$rmode" "$SH" -c 'echo $$ > "$1"; exec "$2" "$3" agents' _ "$T/kb/pid" "$SH" "$CLI" >/dev/null 2>&1
+    if [ "$rmode" = rewind ]; then
+      git -C "$T/admin" fetch -q && git -C "$T/admin" reset -q --hard "$r_a" && git -C "$T/admin" push -q --force origin main
+    else
+      nf=$(git --git-dir="$T/store.git" ls-tree -r --name-only main "mailbox/inbox/rk2$rmode/" | grep rk-new)
+      as "rk2$rmode" consume "${nf##*/}" >/dev/null 2>&1
+    fi
+    r_b=$(git --git-dir="$T/store.git" rev-parse main)
+    outr=$(as "rk3$rmode" agents 2>&1); rcr=$?
+    outr2=$(as "rk3$rmode" agents 2>&1); rcr2=$?
+    [ -e "$T/kb/done" ] && [ "$rcr" = 0 ] && [ "$rcr2" = 0 ] && [ "$r_n" != "$r_a" ] &&
+      ! printf '%s\n%s\n' "$outr" "$outr2" | grep -q "publishing" &&
+      [ "$(git --git-dir="$T/store.git" rev-parse main)" = "$r_b" ] &&
+      [ -z "$(git --git-dir="$T/store.git" ls-tree -r --name-only main "mailbox/inbox/rk2$rmode/" | grep rk-)" ] &&
+      ok "a rewind replay killed before recording the store's tip, then the store's N $rmode: N isn't published again" ||
+      no "a killed rewind replay republished N after the store's N $rmode (exit $rcr/$rcr2)" "out=[$outr] out2=[$outr2] store=$(git --git-dir="$T/store.git" log --format=%s main | tr '\n' '|')"
+  done
   }
   section git-foreign-history sec_git_foreign_history git
 
@@ -2198,10 +2485,12 @@ EOF
     cat > "$T/gupref/git" <<EOF
 #!/bin/sh
 case " \$* " in
-  (*" update-ref "*)
-    if [ -f "\$KILL_PID_FILE" ]; then
+  (*" push "*)
+    [ ! -f "\$KILL_PID_FILE" ] || : > "\$KILL_PID_FILE.pushed" ;;
+  (*" update-ref refs/remotes/origin/"*)
+    if [ -f "\$KILL_PID_FILE" ] && [ -f "\$KILL_PID_FILE.pushed" ]; then
       pg=\$(cat "\$KILL_PID_FILE")
-      rm -f "\$KILL_PID_FILE"
+      rm -f "\$KILL_PID_FILE" "\$KILL_PID_FILE.pushed"
       kill -TERM -"\$pg" 2>/dev/null || :
     fi ;;
 esac
@@ -3354,7 +3643,14 @@ exec "%s" "$@"
     "another agent initialized the mailbox at 'mailbox/' first.*title: pcr-winner" \
     env PATH="$T/pcrbin:$PATH" REAL_GIT="$(command -v git)" RACE_DONE="$T/pcrraced" \
       RACE_CMD="HOME='$W/home-pcrb' '$SH' '$CLI' init --title pcr-winner" HOME="$W/home-pcra" "$SH" "$CLI" init --title pcr-loser
-  expect "and the live init-race loser's next command works beside refs/remotes/origin/main" 0 "NAME" as pcra agents
+  for Cpcra in "$W/home-pcra/.local/state/agent-mailbox/checkouts/"*; do :; done
+  [ "$(git -C "$Cpcra" show-ref --verify -s refs/remotes/origin/main)" = "$(git --git-dir="$PCRACE" rev-parse refs/heads/main)" ] &&
+    ok "and the live init-race loser's tracking ref already matches the winner's commit" ||
+    no "live init-race loser left refs/remotes/origin/main stale" "got=$(git -C "$Cpcra" show-ref --verify -s refs/remotes/origin/main) want=$(git --git-dir="$PCRACE" rev-parse refs/heads/main)"
+  out_pcr=$(as pcra agents 2>&1); rc_pcr=$?
+  [ "$rc_pcr" = 0 ] && printf '%s\n' "$out_pcr" | grep -q 'NAME' && ! printf '%s\n' "$out_pcr" | grep -q 'publishing' &&
+    ok "and the live init-race loser's next command works beside refs/remotes/origin/main without publishing" ||
+    no "live init-race loser's next command failed or tried to publish (exit $rc_pcr)" "$out_pcr"
   # (f2) ad_show passes -- after <commit>:<path> so a working-tree file named <commit>:<path> does not break holds
   SCOLL="$T/show-coll.git"; git init -q --bare "$SCOLL"; git --git-dir="$SCOLL" symbolic-ref HEAD refs/heads/main
   for a in sca scb; do as $a setup --store "$SCOLL" --name $a >/dev/null; done
