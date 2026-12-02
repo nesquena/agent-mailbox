@@ -3924,7 +3924,7 @@ wakes() { d=$1 f=$2; shift 2
 # the Stop hook as Claude Code does: the JSON on stdin, CLAUDE_PID naming it (or, with FAKEBG set, a process it starts
 # beside itself, with the same output, that isn't it)
 # (the hook's stderr to CCERR, when set, so the stand-in's own output can stay a terminal)
-printf '%s\n' 'j=$1; shift; [ -z "${CCERR:-}" ] || exec 2>"$CCERR"' \
+printf '%s\n' 'j=$1; shift; [ -z "${CCERR:-}" ] || exec 2>|"$CCERR"' \
   '[ -z "${FAKEBG:-}" ] || { "$RSH" -c "sleep 3; :" & FAKEPID=$!; }' \
   'printf "%s" "$j" | env CLAUDE_PID="${FAKEPID:-$$}" "$RSH" "$RHOOK"; exit $?' > "$T/cc.sh"
 STREAM="--input-format stream-json"
@@ -3941,11 +3941,11 @@ if [ -n "$PTY" ]; then
 # runs it in the background (an interactive session: its output a terminal), with a 1 s interval and a 2 s limit.
 # rewake <session id> [VAR=value...]
 # onterm.sh <command...>: it, on a terminal; then the text it wrote to the file CCERR names, its exit code kept (with
-# CCOUT set, that text goes straight to the file CCOUT names instead, as it's written; it clears errexit, which a test
-# can export through SHELLOPTS for the hook)
-printf '%s\n' 'set +e; e=${CCOUT:-}; [ -n "$e" ] || e=$(mktemp "${TMPDIR:-/tmp}/amterm.XXXXXX") || exit 1' \
-  '[ -z "${CCOUT:-}" ] || : > "$e"; CCERR=$e python3 -c "import os, pty, sys' \
-  'sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))" "$@" < /dev/null > /dev/null 2>&1; r=$?' \
+# CCOUT set, that text goes straight to the file CCOUT names instead, as it's written; it runs under errexit and
+# noclobber too, which a test can export through SHELLOPTS for the hook)
+printf '%s\n' 'e=${CCOUT:-}; [ -n "$e" ] || e=$(mktemp "${TMPDIR:-/tmp}/amterm.XXXXXX") || exit 1' \
+  '[ -z "${CCOUT:-}" ] || : >| "$e"; CCERR=$e python3 -c "import os, pty, sys' \
+  'sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))" "$@" < /dev/null > /dev/null 2>&1 && r=0 || r=$?' \
   '[ -n "${CCOUT:-}" ] || { cat "$e"; rm -f "$e"; }; exit $r' > "$T/onterm.sh"
 rewakej() { j=$1; shift; ccenv "$@" "$SH" "$T/onterm.sh" "$SH" "$T/cc.sh" "$j"; }
 rewake() { s=$1; shift; rewakej "{\"session_id\":\"$s\"}" "$@"; }
@@ -4932,7 +4932,7 @@ print(ss_rw[0]["command"])
 ' "$ROOTDIR/hooks/hooks.json" 2>"$T/ss.err") && [ -n "$ss_cmd" ] &&
   ok "hooks/hooks.json registers claude-rewake.sh on SessionStart with asyncRewake and timeout 86400" ||
   no "hooks/hooks.json registers claude-rewake.sh on SessionStart with asyncRewake and timeout 86400" "$(cat "$T/ss.err" 2>/dev/null)"
-printf '%s\n' 'j=$1; shift; [ -z "${CCERR:-}" ] || exec 2>"$CCERR"' \
+printf '%s\n' 'j=$1; shift; [ -z "${CCERR:-}" ] || exec 2>|"$CCERR"' \
   'printf "%s" "$j" | env CLAUDE_PID="$$" CLAUDE_PLUGIN_ROOT="$RPLUG" "$RSH" -c "$RCMD"; exit $?' > "$T/ccss.sh"
 rewakess() { [ -n "$ss_cmd" ] || return 1; j=$1; shift; ccenv RPLUG="$P" RCMD="$ss_cmd" "$@" "$SH" "$T/onterm.sh" "$SH" "$T/ccss.sh" "$j"; }
 rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid "$R1/pid"
@@ -4997,6 +4997,16 @@ if [ -n "$G_BASH" ]; then
   [ "$rc" = 2 ] && printf '%s\n' "$r" | grep -q "new mail" &&
     ok "multi-store claude-rewake.sh wakes with its notice under SHELLOPTS=errexit" ||
     no "multi-store claude-rewake.sh woke without its notice under SHELLOPTS=errexit (exit $rc)" "$r"
+  # (with sh being bash, as on some systems, so the hook's per-store children take the option too)
+  mkdir -p "$T/bash-sh"; ln -sf "$G_BASH" "$T/bash-sh/sh"
+  rcs=""
+  for k in 1 2; do
+    echo hi | as rx send rw "rx-gopt-c$k" - >/dev/null 2>&1
+    r=$(RWMAX=10 rewake r-ss2 RSH="$G_BASH" SHELLOPTS=noclobber PATH="$T/bash-sh:$PATH"); rc=$?
+    printf '%s\n' "$r" | grep -q "new mail" || rcs="$rcs run $k: exit $rc [$r]"
+  done
+  [ -z "$rcs" ] && ok "multi-store claude-rewake.sh wakes on every run under SHELLOPTS=noclobber" ||
+    no "multi-store claude-rewake.sh stopped waking under SHELLOPTS=noclobber" "$rcs"
 fi
 rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid
 # (a session that never ran watch starts nothing on SessionStart)
@@ -6432,6 +6442,7 @@ if [ -n "$BASH_BIN" ]; then
   expect "list on non-empty inbox works under SHELLOPTS=noglob" 0 "gopt\.md$" env SHELLOPTS=noglob HOME="$W/home-gb" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$BASH_BIN" "$CLI" list
   expect "sent on non-empty inbox works under SHELLOPTS=noglob" 0 "gopt\.md" env SHELLOPTS=noglob HOME="$W/home-ga" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$BASH_BIN" "$CLI" sent
   expect "agents --names lists registered agents under SHELLOPTS=errexit" 0 "^gb$" env SHELLOPTS=errexit HOME="$W/home-ga" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$BASH_BIN" "$CLI" agents --names
+  expect "agents --names lists registered agents under SHELLOPTS=keyword" 0 "^gb$" env SHELLOPTS=keyword HOME="$W/home-ga" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$BASH_BIN" "$CLI" agents --names
   if command -v ssh-keygen >/dev/null 2>&1 && ssh-keygen -Y 2>&1 | grep -Eq 'sign|verify'; then
     expect "doctor finds ssh-keygen -Y under SHELLOPTS=pipefail" 0 "^ok +ssh-keygen -Y is available" env SHELLOPTS=pipefail HOME="$W/home-ga" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$BASH_BIN" "$CLI" doctor
   else
@@ -6439,6 +6450,16 @@ if [ -n "$BASH_BIN" ]; then
   fi
 else
   sk "glob options tests (no bash)"
+fi
+# a variable named like a bash one in the environment of another shell changes nothing: the option reset never runs
+# what that shell lacks
+if command -v dash >/dev/null 2>&1; then
+  expect "the CLI under dash works with BASH_VERSION in its environment" 0 "^agent-mailbox " env BASH_VERSION=5 dash "$CLI" --version
+  out=$(printf '{"session_id":"bv-none"}' | env HOME="$W/home-ga" XDG_CONFIG_HOME= XDG_STATE_HOME= BASH_VERSION=5 dash "$ROOTDIR/hooks/claude-rewake.sh" 2>&1); rc=$?
+  [ "$rc" = 0 ] && ok "the wake hook under dash exits quietly for an unknown session with BASH_VERSION in its environment" ||
+    no "the wake hook under dash failed with BASH_VERSION in its environment (exit $rc)" "$out"
+else
+  sk "the CLI and wake hook under dash with BASH_VERSION in the environment (no dash)"
 fi
 }
 section cli-hardening sec_cli_hardening
