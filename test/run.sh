@@ -4387,7 +4387,7 @@ wakes() { d=$1 f=$2; shift 2
 # the Stop hook as Claude Code does: the JSON on stdin, CLAUDE_PID naming it (or, with FAKEBG set, a process it starts
 # beside itself, with the same output, that isn't it)
 # (the hook's stderr to CCERR, when set, so the stand-in's own output can stay a terminal)
-printf '%s\n' 'j=$1; shift; [ -z "${CCERR:-}" ] || exec 2>"$CCERR"' \
+printf '%s\n' 'j=$1; shift; [ -z "${CCERR:-}" ] || exec 2>|"$CCERR"' \
   '[ -z "${FAKEBG:-}" ] || { "$RSH" -c "sleep 3; :" & FAKEPID=$!; }' \
   'printf "%s" "$j" | env CLAUDE_PID="${FAKEPID:-$$}" "$RSH" "$RHOOK"; exit $?' > "$T/cc.sh"
 STREAM="--input-format stream-json"
@@ -4404,10 +4404,11 @@ if [ -n "$PTY" ]; then
 # runs it in the background (an interactive session: its output a terminal), with a 1 s interval and a 2 s limit.
 # rewake <session id> [VAR=value...]
 # onterm.sh <command...>: it, on a terminal; then the text it wrote to the file CCERR names, its exit code kept (with
-# CCOUT set, that text goes straight to the file CCOUT names instead, as it's written)
+# CCOUT set, that text goes straight to the file CCOUT names instead, as it's written; it runs under errexit and
+# noclobber too, which a test can export through SHELLOPTS for the hook)
 printf '%s\n' 'e=${CCOUT:-}; [ -n "$e" ] || e=$(mktemp "${TMPDIR:-/tmp}/amterm.XXXXXX") || exit 1' \
-  '[ -z "${CCOUT:-}" ] || : > "$e"; CCERR=$e python3 -c "import os, pty, sys' \
-  'sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))" "$@" < /dev/null > /dev/null 2>&1; r=$?' \
+  '[ -z "${CCOUT:-}" ] || : >| "$e"; CCERR=$e python3 -c "import os, pty, sys' \
+  'sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))" "$@" < /dev/null > /dev/null 2>&1 && r=0 || r=$?' \
   '[ -n "${CCOUT:-}" ] || { cat "$e"; rm -f "$e"; }; exit $r' > "$T/onterm.sh"
 rewakej() { j=$1; shift; ccenv "$@" "$SH" "$T/onterm.sh" "$SH" "$T/cc.sh" "$j"; }
 rewake() { s=$1; shift; rewakej "{\"session_id\":\"$s\"}" "$@"; }
@@ -5509,7 +5510,7 @@ print(ss_rw[0]["command"])
 ' "$ROOTDIR/hooks/hooks.json" 2>"$T/ss.err") && [ -n "$ss_cmd" ] &&
   ok "hooks/hooks.json registers claude-rewake.sh on SessionStart with asyncRewake and timeout 86400" ||
   no "hooks/hooks.json registers claude-rewake.sh on SessionStart with asyncRewake and timeout 86400" "$(cat "$T/ss.err" 2>/dev/null)"
-printf '%s\n' 'j=$1; shift; [ -z "${CCERR:-}" ] || exec 2>"$CCERR"' \
+printf '%s\n' 'j=$1; shift; [ -z "${CCERR:-}" ] || exec 2>|"$CCERR"' \
   'printf "%s" "$j" | env CLAUDE_PID="$$" CLAUDE_PLUGIN_ROOT="$RPLUG" "$RSH" -c "$RCMD"; exit $?' > "$T/ccss.sh"
 rewakess() { [ -n "$ss_cmd" ] || return 1; j=$1; shift; ccenv RPLUG="$P" RCMD="$ss_cmd" "$@" "$SH" "$T/onterm.sh" "$SH" "$T/ccss.sh" "$j"; }
 rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid "$R1/pid"
@@ -5549,6 +5550,41 @@ else
       ok "SessionStart wakes a two-store (--also) session for mail on its second store" ||
       no "SessionStart wakes a two-store (--also) session for mail on its second store" "$(cat "$RS/rewake/rw/r-ss2@$S2/woke" 2>/dev/null)" ;;
     (*) no "SessionStart wakes a two-store (--also) session for mail on its second store" "$rc $r" ;; esac
+fi
+rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid
+# multi-store claude-rewake.sh finish() globs "$each"/err.*: must work under BASHOPTS=failglob and SHELLOPTS=noglob
+G_BASH=$(command -v bash 2>/dev/null || :)
+if [ -n "$G_BASH" ]; then
+  if env BASHOPTS=failglob "$G_BASH" -c 'shopt -q failglob' >/dev/null 2>&1; then
+    echo hi | as rx send rw rx-gopt - >/dev/null 2>&1
+    r=$(RWMAX=10 rewake r-ss2 RSH="$G_BASH" BASHOPTS=failglob); rc=$?
+    [ "$rc" = 2 ] && printf '%s\n' "$r" | grep -q "new mail" && ! printf '%s\n' "$r" | grep -q "no match" &&
+      ok "multi-store claude-rewake.sh wakes cleanly under BASHOPTS=failglob" ||
+      no "multi-store claude-rewake.sh failed or printed failglob error (exit $rc)" "$r"
+  fi
+  for f in $(as rw list 2>/dev/null | sed 's#.*/##'); do as rw consume "$f" >/dev/null 2>&1; done
+  for f in $(am2 list 2>/dev/null | sed 's#.*/##'); do am2 consume "$f" >/dev/null 2>&1; done
+  mv "$T/store2/mailbox/store.md" "$T/store2/mailbox/store.md.off"
+  r=$(RWMAX=10 rewake r-ss2 RSH="$G_BASH" SHELLOPTS=noglob); rc=$?
+  mv "$T/store2/mailbox/store.md.off" "$T/store2/mailbox/store.md"
+  [ "$rc" = 2 ] && printf '%s\n' "$r" | grep -q "can't go on" &&
+    ok "multi-store claude-rewake.sh emits error notice under SHELLOPTS=noglob" ||
+    no "multi-store claude-rewake.sh dropped error notice under SHELLOPTS=noglob (exit $rc)" "$r"
+  echo hi | as rx send rw rx-gopt-e - >/dev/null 2>&1
+  r=$(RWMAX=10 rewake r-ss2 RSH="$G_BASH" SHELLOPTS=errexit); rc=$?
+  [ "$rc" = 2 ] && printf '%s\n' "$r" | grep -q "new mail" &&
+    ok "multi-store claude-rewake.sh wakes with its notice under SHELLOPTS=errexit" ||
+    no "multi-store claude-rewake.sh woke without its notice under SHELLOPTS=errexit (exit $rc)" "$r"
+  # (with sh being bash, as on some systems, so the hook's per-store children take the option too)
+  mkdir -p "$T/bash-sh"; ln -sf "$G_BASH" "$T/bash-sh/sh"
+  rcs=""
+  for k in 1 2; do
+    echo hi | as rx send rw "rx-gopt-c$k" - >/dev/null 2>&1
+    r=$(RWMAX=10 rewake r-ss2 RSH="$G_BASH" SHELLOPTS=noclobber PATH="$T/bash-sh:$PATH"); rc=$?
+    printf '%s\n' "$r" | grep -q "new mail" || rcs="$rcs run $k: exit $rc [$r]"
+  done
+  [ -z "$rcs" ] && ok "multi-store claude-rewake.sh wakes on every run under SHELLOPTS=noclobber" ||
+    no "multi-store claude-rewake.sh stopped waking under SHELLOPTS=noclobber" "$rcs"
 fi
 rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid
 # (a session that never ran watch starts nothing on SessionStart)
@@ -6935,6 +6971,89 @@ if [ -n "$SSH" ]; then
   else sk "no script command to give signing a terminal"; fi
   : > "$T/asklog"; runner 10.2 pp4; "$T/r.sh" < /dev/null >/dev/null 2>&1
   [ "$(asked)" = unset ] && ok "with no terminal, signing leaves SSH_ASKPASS_REQUIRE alone" || no "no terminal, yet SSH_ASKPASS_REQUIRE was set" "$(cat "$T/asklog")"
+fi
+# exported bash glob options (BASHOPTS=failglob|nullglob, SHELLOPTS=noglob) must not break CLI or rewake hook glob loops
+T="$W/glob-opts"; mkdir -p "$T/s1" "$T/s2"
+BASH_BIN=$(command -v bash 2>/dev/null || :)
+if [ -n "$BASH_BIN" ]; then
+  have_bashopts=0; env BASHOPTS=failglob "$BASH_BIN" -c 'shopt -q failglob' >/dev/null 2>&1 && have_bashopts=1
+  as ga setup --store "$T/s1" --adapter dir --name ga >/dev/null
+  as gb setup --store "$T/s1" --adapter dir --name gb >/dev/null
+  as ga init >/dev/null
+  # empty agents/ folder (before any registration)
+  if [ "$have_bashopts" = 1 ]; then
+    expect "agents with empty agents/ works under BASHOPTS=failglob" 0 "^NAME " env BASHOPTS=failglob HOME="$W/home-ga" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$BASH_BIN" "$CLI" agents
+    expect "agents --names with empty agents/ works under BASHOPTS=failglob" 0 '^$' env BASHOPTS=failglob HOME="$W/home-ga" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$BASH_BIN" "$CLI" agents --names
+  else
+    sk "agents with empty agents/ under BASHOPTS=failglob (bash lacks BASHOPTS)"
+  fi
+  expect "agents with empty agents/ works under SHELLOPTS=noglob" 0 "^NAME " env SHELLOPTS=noglob HOME="$W/home-ga" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$BASH_BIN" "$CLI" agents
+  # register ga and gb, empty inbox for gb
+  as ga register --kind t --about t --no-key >/dev/null
+  as gb register --kind t --about t --no-key >/dev/null
+  if [ "$have_bashopts" = 1 ]; then
+    expect "list on empty inbox works under BASHOPTS=failglob" 3 "no mail for gb" env BASHOPTS=failglob HOME="$W/home-gb" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$BASH_BIN" "$CLI" list
+    expect "agents --names lists registered agents under BASHOPTS=failglob" 0 "^gb$" env BASHOPTS=failglob HOME="$W/home-ga" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$BASH_BIN" "$CLI" agents --names
+    expect "agents --names lists registered agents under BASHOPTS=nullglob" 0 "^gb$" env BASHOPTS=nullglob HOME="$W/home-ga" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$BASH_BIN" "$CLI" agents --names
+  fi
+  expect "list on empty inbox works under SHELLOPTS=noglob" 3 "no mail for gb" env SHELLOPTS=noglob HOME="$W/home-gb" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$BASH_BIN" "$CLI" list
+  expect "agents --names lists registered agents under SHELLOPTS=noglob" 0 "^gb$" env SHELLOPTS=noglob HOME="$W/home-ga" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$BASH_BIN" "$CLI" agents --names
+  # empty inbox/ folder for sent under BASHOPTS=failglob
+  mkdir -p "$T/s-empty"
+  as ge setup --store "$T/s-empty" --adapter dir --name ge >/dev/null
+  as ge init >/dev/null
+  as ge register --kind t --about t --no-key >/dev/null
+  rm -rf "$T/s-empty/mailbox/inbox/ge"
+  if [ "$have_bashopts" = 1 ]; then
+    out=$(env BASHOPTS=failglob HOME="$W/home-ge" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+      "$BASH_BIN" "$CLI" sent 2>&1); rc=$?
+    [ "$rc" = 3 ] && printf '%s\n' "$out" | grep -q "no mail from ge waiting" && ! printf '%s\n' "$out" | grep -q "no match" &&
+      ok "sent with empty inbox/ folder works under BASHOPTS=failglob" ||
+      no "sent with empty inbox/ folder failed under BASHOPTS=failglob (exit $rc)" "$out"
+  fi
+  # non-empty inbox: send a message from ga to gb
+  echo hi | as ga send gb gopt - >/dev/null
+  if [ "$have_bashopts" = 1 ]; then
+    expect "list on non-empty inbox works under BASHOPTS=failglob" 0 "gopt\.md$" env BASHOPTS=failglob HOME="$W/home-gb" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$BASH_BIN" "$CLI" list
+    expect "sent on non-empty inbox works under BASHOPTS=failglob" 0 "gopt\.md" env BASHOPTS=failglob HOME="$W/home-ga" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$BASH_BIN" "$CLI" sent
+  fi
+  expect "list on non-empty inbox works under SHELLOPTS=noglob" 0 "gopt\.md$" env SHELLOPTS=noglob HOME="$W/home-gb" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$BASH_BIN" "$CLI" list
+  expect "sent on non-empty inbox works under SHELLOPTS=noglob" 0 "gopt\.md" env SHELLOPTS=noglob HOME="$W/home-ga" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$BASH_BIN" "$CLI" sent
+  expect "agents --names lists registered agents under SHELLOPTS=errexit" 0 "^gb$" env SHELLOPTS=errexit HOME="$W/home-ga" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$BASH_BIN" "$CLI" agents --names
+  expect "agents --names lists registered agents under SHELLOPTS=keyword" 0 "^gb$" env SHELLOPTS=keyword HOME="$W/home-ga" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$BASH_BIN" "$CLI" agents --names
+  if command -v ssh-keygen >/dev/null 2>&1 && ssh-keygen -Y 2>&1 | grep -Eq 'sign|verify'; then
+    expect "doctor finds ssh-keygen -Y under SHELLOPTS=pipefail" 0 "^ok +ssh-keygen -Y is available" env SHELLOPTS=pipefail HOME="$W/home-ga" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$BASH_BIN" "$CLI" doctor
+  else
+    sk "doctor finds ssh-keygen -Y under SHELLOPTS=pipefail (no ssh-keygen -Y)"
+  fi
+else
+  sk "glob options tests (no bash)"
+fi
+# the Stop guard under exported options: a session that never ran watch is let through quietly (errexit), and a
+# blocked stop's note follows the latest stop (noclobber)
+if [ -n "$BASH_BIN" ] && command -v jq >/dev/null 2>&1; then
+  gst="$W/guard-opts"; mkdir -p "$gst/sessions"
+  out=$(printf '{"session_id":"gnone","prompt_id":"q1"}' | env AGENT_MAILBOX_STATE="$gst" SHELLOPTS=errexit "$BASH_BIN" "$ROOTDIR/hooks/claude-watch-guard.sh" 2>&1); rc=$?
+  [ "$rc" = 0 ] && [ -z "$out" ] && ok "the Stop guard lets an unwatched session stop quietly under SHELLOPTS=errexit" ||
+    no "the Stop guard under SHELLOPTS=errexit (exit $rc)" "$out"
+  echo gb > "$gst/sessions/gblk"
+  for q in p1 p2; do
+    printf '{"session_id":"gblk","prompt_id":"%s"}' "$q" | env AGENT_MAILBOX_STATE="$gst" SHELLOPTS=noclobber "$BASH_BIN" "$ROOTDIR/hooks/claude-watch-guard.sh" >/dev/null 2>&1
+  done
+  [ "$(cat "$gst/rewake/gb/gblk/blocked" 2>/dev/null)" = p2 ] && ok "the Stop guard's note follows the latest stop under SHELLOPTS=noclobber" ||
+    no "the Stop guard's note didn't follow the latest stop under SHELLOPTS=noclobber" "blocked=[$(cat "$gst/rewake/gb/gblk/blocked" 2>&1)]"
+else
+  sk "the Stop guard under exported shell options (no bash or no jq)"
+fi
+# a variable named like a bash one in the environment of another shell changes nothing: the option reset never runs
+# what that shell lacks
+if command -v dash >/dev/null 2>&1; then
+  expect "the CLI under dash works with BASH_VERSION in its environment" 0 "^agent-mailbox " env BASH_VERSION=5 dash "$CLI" --version
+  out=$(printf '{"session_id":"bv-none"}' | env HOME="$W/home-ga" XDG_CONFIG_HOME= XDG_STATE_HOME= BASH_VERSION=5 dash "$ROOTDIR/hooks/claude-rewake.sh" 2>&1); rc=$?
+  [ "$rc" = 0 ] && ok "the wake hook under dash exits quietly for an unknown session with BASH_VERSION in its environment" ||
+    no "the wake hook under dash failed with BASH_VERSION in its environment (exit $rc)" "$out"
+else
+  sk "the CLI and wake hook under dash with BASH_VERSION in the environment (no dash)"
 fi
 }
 section cli-hardening sec_cli_hardening
