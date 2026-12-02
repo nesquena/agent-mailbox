@@ -2,10 +2,14 @@
 
 ## Unreleased
 
-- **With the git adapter, a push never runs without its rewind check: if git cannot read the clone's tracking ref or
-  check whether the store's branch is an ancestor, the command stops with exit 4 (or 130 when `watch` is stopped by a
-  signal) instead of pushing without `--force-with-lease`.** A transient git error or stop signal during the check can
-  no longer bypass the lease and push dropped commits back onto a rewound store branch.
+- **With the git adapter, a push no longer skips its rewind check when the check itself fails.** If the clone's record
+  of the store's branch is missing, damaged or unreadable, the push may only create the branch, never move it; if git
+  can't tell whether that record is an ancestor of the commit being pushed, the command stops with exit 4 (130 when
+  `watch` is stopped by a signal). A failed check can no longer push commits dropped by a store rewind back.
+- **With the git adapter, if a command is killed right after setting aside a conflicting unpublished commit under
+  `refs/agent-mailbox/stuck/<n>` and before printing its warning, the next command now announces that set-aside commit
+  so it isn't silently lost.** Set-aside commits from before upgrading aren't announced again, and one whose change was
+  replayed cleanly and published isn't announced as unpublished.
 
 - **With the `dir` adapter, `watch` now polls only the agent's own inbox instead of walking the whole mailbox.** It
   wakes reliably when `mailbox/` or `mailbox/inbox/` is traversable-only (`chmod 111`/`711`) and never hashes a partial
