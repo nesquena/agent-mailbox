@@ -2148,6 +2148,54 @@ exec "$real" "$@"
     no "AD_LEFTOVER branch-deleted error missing expected text (exit $rcq2)" "$outq2"
   git --git-dir="$S" update-ref refs/heads/main "$r_pre_q"
   as rw1 agents >/dev/null 2>&1
+  # (r) a rewind with a new commit N on top, and the command replaying it killed before recording the store's tip: the
+  # next command must not take N for this clone's own. Then the store either rewinds again (dropping N) or another agent
+  # consumes N; either way N is never published again
+  for rmode in rewind consume; do
+    T="$W/rwkill-$rmode"; mkdir -p "$T/kb"; git init -q --bare "$T/store.git"; git --git-dir="$T/store.git" symbolic-ref HEAD refs/heads/main
+    for a in "rk1$rmode" "rk2$rmode" "rk3$rmode"; do as $a setup --store "$T/store.git" --name $a >/dev/null; done
+    as "rk1$rmode" init >/dev/null
+    for a in "rk1$rmode" "rk2$rmode" "rk3$rmode"; do as $a register --kind t --about t --no-key >/dev/null 2>&1; as $a agents >/dev/null 2>&1; done
+    r_a=$(git --git-dir="$T/store.git" rev-parse main)
+    echo d | as "rk1$rmode" send "rk2$rmode" rk-dropped - >/dev/null 2>&1
+    as "rk3$rmode" agents >/dev/null 2>&1
+    git clone -q "$T/store.git" "$T/admin" && git -C "$T/admin" reset -q --hard "$r_a" && git -C "$T/admin" push -q --force origin main
+    echo n | as "rk1$rmode" send "rk2$rmode" rk-new - >/dev/null 2>&1
+    r_n=$(git --git-dir="$T/store.git" rev-parse main)
+    printf '#!/bin/sh
+real="%s"; kp="%s/pid"; stamp="%s/done"
+case " $* " in
+  (*" update-ref refs/remotes/origin/main "*)
+    if [ ! -e "$stamp" ]; then
+      : > "$stamp"
+      p=$(cat "$kp" 2>/dev/null)
+      gp=$(ps -o ppid= -p "$PPID" 2>/dev/null | tr -d " ")
+      [ -z "$gp" ] || kill -KILL "$gp" 2>/dev/null
+      [ -z "$p" ] || kill -KILL "$p" 2>/dev/null
+      kill -KILL "$PPID" 2>/dev/null
+      exit 137
+    fi ;;
+esac
+exec "$real" "$@"
+' "$(command -v git)" "$T/kb" "$T/kb" > "$T/kb/git"
+    chmod +x "$T/kb/git"
+    env PATH="$T/kb:$PATH" HOME="$W/home-rk3$rmode" "$SH" -c 'echo $$ > "$1"; exec "$2" "$3" agents' _ "$T/kb/pid" "$SH" "$CLI" >/dev/null 2>&1
+    if [ "$rmode" = rewind ]; then
+      git -C "$T/admin" fetch -q && git -C "$T/admin" reset -q --hard "$r_a" && git -C "$T/admin" push -q --force origin main
+    else
+      nf=$(git --git-dir="$T/store.git" ls-tree -r --name-only main "mailbox/inbox/rk2$rmode/" | grep rk-new)
+      as "rk2$rmode" consume "${nf##*/}" >/dev/null 2>&1
+    fi
+    r_b=$(git --git-dir="$T/store.git" rev-parse main)
+    outr=$(as "rk3$rmode" agents 2>&1); rcr=$?
+    outr2=$(as "rk3$rmode" agents 2>&1); rcr2=$?
+    [ -e "$T/kb/done" ] && [ "$rcr" = 0 ] && [ "$rcr2" = 0 ] && [ "$r_n" != "$r_a" ] &&
+      ! printf '%s\n%s\n' "$outr" "$outr2" | grep -q "publishing" &&
+      [ "$(git --git-dir="$T/store.git" rev-parse main)" = "$r_b" ] &&
+      [ -z "$(git --git-dir="$T/store.git" ls-tree -r --name-only main "mailbox/inbox/rk2$rmode/" | grep rk-)" ] &&
+      ok "a rewind replay killed before recording the store's tip, then the store's N $rmode: N isn't published again" ||
+      no "a killed rewind replay republished N after the store's N $rmode (exit $rcr/$rcr2)" "out=[$outr] out2=[$outr2] store=$(git --git-dir="$T/store.git" log --format=%s main | tr '\n' '|')"
+  done
   }
   section git-foreign-history sec_git_foreign_history git
 
