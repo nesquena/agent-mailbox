@@ -380,15 +380,7 @@ ad_pull() {
   if [ -n "$pl_h" ]; then
     if [ -n "$pre" ] && ! ad_git merge-base --is-ancestor "$pre" "$post"; then
       # the store's branch was rewound: replay only this clone's own unpublished commits (pre..HEAD) onto fetched,
-      # dropping commits the store no longer has rather than republishing them. If an earlier command already finished
-      # that rebase (post is an ancestor of HEAD and pre no longer is) and died before advancing origin/$BRANCH, just
-      # advance origin/$BRANCH without replaying or warning again.
-      if ad_git merge-base --is-ancestor "$post" "$pl_h" 2>/dev/null &&
-        ! ad_git merge-base --is-ancestor "$pre" "$pl_h" 2>/dev/null; then
-        uerr=$(ad_git update-ref "refs/remotes/origin/$BRANCH" "$post" 2>&1) || { printf '%s\n' "$uerr"; return 1; }
-        ad_git update-ref -d "$fetched" 2>/dev/null || :
-        return 0
-      fi
+      # dropping commits the store no longer has rather than republishing them
       rw_n=$(ad_git rev-list --count "$post..$pre" --)
       rw_sub=$(ad_git log --reverse --format='%s' "$post..$pre" -- | awk '{ s = (s ? s ", " : "") $0 } END { if (s != "") print s }' | clean "$CAP")
       rw_own=0
@@ -562,6 +554,10 @@ ad_push() {
   # leftover push in ad_sync, keep ap_sig trapping in the shell so a signal during update-ref still stops this command
   # with exit 130 before it writes anything of its own; otherwise ignore signals in the shell too while the caller
   # reports success
+  # ceiling: an update-ref failure or kill between the store accepting the push and this update-ref leaves
+  # refs/remotes/origin/$BRANCH behind the pushed tip, so a rewind of that commit before the next command can still
+  # republish it; upgrade path: record the pushed tip durably before pushing (e.g. in refs/agent-mailbox/fetched) and
+  # treat it as the checkpoint on the next ad_pull
   if [ -n "${AD_LEFTOVER:-}" ]; then
     ( trap '' INT TERM HUP; ad_git update-ref "refs/remotes/origin/$BRANCH" "$ap_h" 2>/dev/null || : )
     ad_sig_trap

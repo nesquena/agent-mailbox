@@ -2037,8 +2037,8 @@ exec "$real" "$@"
     ok "fresh origin/main.lock makes ad_pull fail exit 1 loudly without false publishing" ||
     no "fresh origin/main.lock didn't fail exit 1 loudly (exit $rclk)" "$outlk"
   as rw1 list >/dev/null 2>&1
-  # (n) SIGKILL right at ad_pull's tracking update-ref after a rewind rebase completes: next command advances origin/main
-  # cleanly without replaying store commits or warning a second time
+  # (n) SIGKILL right at ad_pull's tracking update-ref after a rewind rebase completes: next command advances origin/main,
+  # emits the rewind warning (with the dropped commit's subject) once without republishing, and the command after is quiet
   r_pre_n=$(git --git-dir="$S" rev-parse refs/heads/main)
   echo rwn1 | as rw1 send rw2 rwn-drop - >/dev/null 2>&1
   as rw2 list >/dev/null 2>&1
@@ -2063,13 +2063,17 @@ exec "$real" "$@"
   chmod +x "$T/killur1/git"
   env PATH="$T/killur1:$PATH" HOME="$W/home-rw2" "$SH" -c 'echo $$ > "$1"; exec "$2" "$3" list' _ "$T/killur1/pid" "$SH" "$CLI" >/dev/null 2>&1
   outn=$(as rw2 agents 2>&1); rcn=$?
-  [ -e "$T/killur1/done" ] && [ "$rcn" = 0 ] &&
+  outn2=$(as rw2 agents 2>&1); rcn2=$?
+  [ -e "$T/killur1/done" ] && [ "$rcn" = 0 ] && [ "$rcn2" = 0 ] &&
     ! printf '%s\n' "$outn" | grep -q "publishing" &&
-    ! printf '%s\n' "$outn" | grep -q "was rewound" &&
+    [ "$(printf '%s\n' "$outn" | grep -c "the store's branch was rewound")" = 1 ] &&
+    printf '%s\n' "$outn" | grep -q "rwn-drop" &&
+    ! printf '%s\n' "$outn2" | grep -q "was rewound" &&
+    ! printf '%s\n' "$outn2" | grep -q "publishing" &&
     [ "$(git --git-dir="$S" rev-parse refs/heads/main)" = "$r_pre_n" ] &&
     [ "$(git -C "$Crw2" show-ref --verify -s refs/remotes/origin/main)" = "$r_pre_n" ] &&
-    ok "SIGKILL at update-ref after rewind rebase completes advances origin cleanly with no extra publish or warning" ||
-    no "SIGKILL at update-ref after rewind rebase broke next command (exit $rcn)" "done=$(ls "$T/killur1/done" 2>&1) out=[$outn]"
+    ok "SIGKILL at update-ref after rewind rebase warns once with subject without republishing, and next command is quiet" ||
+    no "SIGKILL at update-ref after rewind rebase broke next command (exit $rcn/$rcn2)" "done=$(ls "$T/killur1/done" 2>&1) out=[$outn] out2=[$outn2]"
   # (o) durable fetched checkpoint (addendum): SIGKILL after fast-forward from A to B (before origin/main advances from
   # A to B), then store rewinds to A: next command uses leftover refs/agent-mailbox/fetched to detect the rewind and
   # drop B with a warning instead of republishing B (RED on 8debaee)
