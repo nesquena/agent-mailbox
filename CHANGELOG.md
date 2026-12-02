@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **With the git adapter, if a command is killed right after setting aside a conflicting unpublished commit under
+  `refs/agent-mailbox/stuck/<n>` and before printing its warning, the next command now announces that set-aside commit
+  so it isn't silently lost.** Set-aside commits from before upgrading aren't announced again, and one whose change was
+  replayed cleanly and published isn't announced as unpublished.
+
 - **With the `dir` adapter, `watch` now polls only the agent's own inbox instead of walking the whole mailbox.** It
   wakes reliably when `mailbox/` or `mailbox/inbox/` is traversable-only (`chmod 111`/`711`) and never hashes a partial
   listing when a folder cannot be read.
