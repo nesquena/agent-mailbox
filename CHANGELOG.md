@@ -3,9 +3,10 @@
 ## Unreleased
 
 - **With the `dir` adapter, a stop signal (`INT`, `TERM` or `HUP`) arriving while `send` is writing or signing no longer
-  leaves `.tmp.<pid>` or orphaned `.sig` files in the recipient's inbox; and once a `reply` or `send --consume` has
+  leaves `.tmp.<pid>` or orphaned `.sig` files in the recipient's inbox; once a `reply` or `send --consume` has
   landed its new message, stop signals are ignored through the local removal(s) and final `"sent ..."` line so the
-  original message isn't silently left unconsumed.**
+  original message isn't silently left unconsumed; a `TERM` sent to the command alone now waits for a blocking signer
+  (a passphrase prompt or security-key touch) before stopping and cleaning up, while Ctrl-C still stops it at once.**
 
 ## 0.1.5 (2026-11-29)
 

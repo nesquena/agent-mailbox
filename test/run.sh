@@ -6046,7 +6046,7 @@ section dir-name-race sec_dir_name_race dir
 
 sec_dir_interrupted_write() {
 echo "== dir: a stop signal mid-write leaves no debris and doesn't silently split reply or send --consume"
-T="$W/dirsig"; mkdir -p "$T/store" "$T/lnbin" "$T/rmbin" "$T/skbin"
+T="$W/dirsig"; mkdir -p "$T/store" "$T/lnbin" "$T/lnubin" "$T/rmbin" "$T/rmpg" "$T/rmok" "$T/rmsig" "$T/rmtmp" "$T/skbin"
 for a in dw1 dw2; do as $a setup --store "$T/store" --adapter dir --name $a >/dev/null; done
 as dw1 init >/dev/null
 if [ -n "$SSH" ]; then
@@ -6063,8 +6063,15 @@ run_dpid() { _a=$1 _pp=$2 _pf=$3; shift 3
   HOME="$W/home-$_a" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
     AGENT_MAILBOX_NAME= KILL_PID_FILE="$_pf" PATH="$_pp:$PATH" \
     "$SH" -c 'echo $$ > "$KILL_PID_FILE"; exec "$@"' sh "$SH" "$CLI" "$@"; }
+# run_dpg <agent> <path-prefix> <pidfile> <args...>: same, in its own process group (PID == PGID) for group signals
+run_dpg() { _a=$1 _pp=$2 _pf=$3; shift 3
+  HOME="$W/home-$_a" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+    AGENT_MAILBOX_NAME= KILL_PID_FILE="$_pf" PATH="$_pp:$PATH" \
+    perl -e '$p = fork; defined $p or exit 127; if (!$p) { setpgrp(0, 0); exec @ARGV or exit 127 }
+      waitpid $p, 0; exit($? & 127 ? 128 + ($? & 127) : $? >> 8)' \
+    "$SH" -c 'echo $$ > "$KILL_PID_FILE"; exec "$@"' sh "$SH" "$CLI" "$@"; }
 if [ -n "$SSH" ]; then
-  # 1. TERM right after ln lands <msg>.md.sig (before <msg>.md lands): leaves neither .sig nor .tmp.*
+  # 1. TERM right after ln lands <msg>.md.sig (before <msg>.md lands): exits 143 and leaves neither .sig nor .tmp.*
   cat > "$T/lnbin/date" <<EOF
 #!/bin/sh
 if [ "\$*" = "-u +%Y%m%dT%H%M%SZ" ]; then echo 20261202T030500Z; exit 0; fi
@@ -6078,7 +6085,7 @@ case "\$2" in
   (*.sig)
     if [ -f "\$KILL_PID_FILE" ]; then
       pid=\$(cat "\$KILL_PID_FILE")
-      rm -f "\$KILL_PID_FILE"
+      '$REAL_RM' -f "\$KILL_PID_FILE"
       kill -TERM "\$pid" 2>/dev/null || :
     fi ;;
 esac
@@ -6087,9 +6094,9 @@ EOF
   chmod +x "$T/lnbin/date" "$T/lnbin/ln"
   out=$(run_dpid dw1 "$T/lnbin" "$T/p1" send dw2 sigln "$T/m" 2>&1); rc=$?
   left=$(ls -A "$T/store/mailbox/inbox/dw2" | grep -v '^\.keep$' | tr '\n' ' ')
-  [ "$rc" != 0 ] && [ -z "$left" ] &&
-    ok "dir: a signed send TERMed after landing .sig leaves no .sig or .tmp debris" ||
-    no "dir: a signed send TERMed after landing .sig left debris (exit $rc)" "left=[$left] out=[$out]"
+  [ "$rc" = 143 ] && [ -z "$left" ] &&
+    ok "dir: a signed send TERMed after landing .sig exits 143 and leaves no .sig or .tmp debris" ||
+    no "dir: a signed send TERMed after landing .sig failed or left debris (exit $rc)" "left=[$left] out=[$out]"
   # an unsigned send in that same second (different body) lands cleanly and reads [unsigned], not [bad]
   printf 'unsigned body\n' > "$T/mu"
   out=$(PATH="$T/lnbin:$PATH" AGENT_MAILBOX_KEY="$T/no-such-key" AGENT_MAILBOX_STATE="$T/st-u" \
@@ -6099,7 +6106,7 @@ EOF
     ok "and an unsigned send in the same second reads unsigned, not bad" ||
     no "same-second unsigned send after interrupted signed send failed or read bad (exit $rc)" "$out | $(as dw2 read 2>&1)"
   as dw2 consume 20261202T030500Z-dw1-sigln.md >/dev/null 2>&1
-  # 2. TERM during ssh-keygen -Y sign leaves no .tmp.* or .sig debris
+  # 2. TERM during ssh-keygen -Y sign exits 143 and leaves no .tmp.* or .sig debris
   REAL_SK=$(command -v ssh-keygen)
   cat > "$T/skbin/ssh-keygen" <<EOF
 #!/bin/sh
@@ -6107,7 +6114,7 @@ case " \$* " in
   (*" -Y sign "*)
     if [ -f "\$KILL_PID_FILE" ]; then
       pid=\$(cat "\$KILL_PID_FILE")
-      rm -f "\$KILL_PID_FILE"
+      '$REAL_RM' -f "\$KILL_PID_FILE"
       kill -TERM "\$pid" 2>/dev/null || :
     fi ;;
 esac
@@ -6116,13 +6123,131 @@ EOF
   chmod +x "$T/skbin/ssh-keygen"
   out=$(run_dpid dw1 "$T/skbin" "$T/p2" send dw2 sigsk "$T/m" 2>&1); rc=$?
   left=$(ls -A "$T/store/mailbox/inbox/dw2" | grep -v '^\.keep$' | tr '\n' ' ')
-  [ "$rc" != 0 ] && [ -z "$left" ] &&
-    ok "dir: a signed send TERMed during ssh-keygen leaves no .tmp or .sig debris" ||
-    no "dir: a signed send TERMed during ssh-keygen left debris (exit $rc)" "left=[$left] out=[$out]"
+  [ "$rc" = 143 ] && [ -z "$left" ] &&
+    ok "dir: a signed send TERMed during ssh-keygen exits 143 and leaves no .tmp or .sig debris" ||
+    no "dir: a signed send TERMed during ssh-keygen failed or left debris (exit $rc)" "left=[$left] out=[$out]"
 else
   sk "dir: interrupted signed send cleanup checks (no ssh-keygen -Y)"
 fi
-# 3 & 4. TERM right before rm consumes the original message during reply and send --consume: finishes consume and prints sent
+# 3. Interrupted unsigned send (put path, even when ssh-keygen is installed): TERM during ln leaves no .tmp.* and exits 143
+cat > "$T/lnubin/ln" <<EOF
+#!/bin/sh
+if [ -f "\$KILL_PID_FILE" ]; then
+  pid=\$(cat "\$KILL_PID_FILE")
+  '$REAL_RM' -f "\$KILL_PID_FILE"
+  kill -TERM "\$pid" 2>/dev/null || :
+  exit 1
+fi
+exec '$REAL_LN' "\$@"
+EOF
+chmod +x "$T/lnubin/ln"
+out=$(AGENT_MAILBOX_KEY="$T/no-such-key" run_dpid dw1 "$T/lnubin" "$T/pu1" send dw2 unsigln "$T/m" 2>&1); rc=$?
+left=$(ls -A "$T/store/mailbox/inbox/dw2" | grep -v '^\.keep$' | tr '\n' ' ')
+[ "$rc" = 143 ] && [ -z "$left" ] &&
+  ok "dir: an unsigned send TERMed during land exits 143 and leaves no .tmp debris" ||
+  no "dir: an unsigned send TERMed during land failed or left debris (exit $rc)" "left=[$left] out=[$out]"
+# 4. Process-group signal windows (Ctrl-C / timeout) and post-land trap '' enforcement
+if command -v perl >/dev/null 2>&1; then
+  if [ -n "$SSH" ]; then
+    # 4a. Group TERM killing rm -f "$ps.ok" in put_signed leaves no .ok / .tmp / .sig debris
+    cat > "$T/rmok/rm" <<EOF
+#!/bin/sh
+for a in "\$@"; do
+  case "\$a" in
+    (*.ok)
+      if [ -f "\$a" ] && [ -f "\$KILL_PID_FILE" ]; then
+        pg=\$(cat "\$KILL_PID_FILE"); '$REAL_RM' -f "\$KILL_PID_FILE"
+        kill -TERM -"\$pg" 2>/dev/null || :; sleep 1
+      fi ;;
+  esac
+done
+exec '$REAL_RM' "\$@"
+EOF
+    chmod +x "$T/rmok/rm"
+    out=$(run_dpg dw1 "$T/rmok" "$T/pg1" send dw2 pgok "$T/m" 2>&1); rc=$?
+    left=$(ls -A "$T/store/mailbox/inbox/dw2" | grep -v '^\.keep$' | tr '\n' ' ')
+    [ "$rc" = 143 ] && [ -z "$left" ] &&
+      ok "dir: group TERM during rm of .ok exits 143 and leaves no debris" ||
+      no "dir: group TERM during rm of .ok failed or left debris (exit $rc)" "left=[$left] out=[$out]"
+    # 4b. Group TERM killing land's rm -f "$ps.sig" leaves no .tmp.*.sig, .sig, or .tmp debris
+    cat > "$T/rmsig/rm" <<EOF
+#!/bin/sh
+for a in "\$@"; do
+  case "\$a" in
+    (*.tmp.*.sig)
+      if [ -f "\$a" ] && [ -f "\$KILL_PID_FILE" ]; then
+        pg=\$(cat "\$KILL_PID_FILE"); '$REAL_RM' -f "\$KILL_PID_FILE"
+        kill -TERM -"\$pg" 2>/dev/null || :; sleep 1
+      fi ;;
+  esac
+done
+exec '$REAL_RM' "\$@"
+EOF
+    chmod +x "$T/rmsig/rm"
+    out=$(run_dpg dw1 "$T/rmsig" "$T/pg2" send dw2 pgsig "$T/m" 2>&1); rc=$?
+    left=$(ls -A "$T/store/mailbox/inbox/dw2" | grep -v '^\.keep$' | tr '\n' ' ')
+    [ "$rc" = 143 ] && [ -z "$left" ] &&
+      ok "dir: group TERM during land's rm of .tmp.sig exits 143 and leaves no debris" ||
+      no "dir: group TERM during land's rm of .tmp.sig failed or left debris (exit $rc)" "left=[$left] out=[$out]"
+    # 4c. Group TERM killing land's rm -f "$ps" after landing the message: message lands rc 0 and temp hard link is removed
+    cat > "$T/rmtmp/rm" <<EOF
+#!/bin/sh
+for a in "\$@"; do
+  case "\$a" in
+    (*.sig|*.ok|*.old) ;;
+    (*.md.tmp.*)
+      if [ -f "\$a" ] && [ -f "\$KILL_PID_FILE" ]; then
+        pg=\$(cat "\$KILL_PID_FILE"); '$REAL_RM' -f "\$KILL_PID_FILE"
+        kill -TERM -"\$pg" 2>/dev/null || :; sleep 1
+      fi ;;
+  esac
+done
+exec '$REAL_RM' "\$@"
+EOF
+    chmod +x "$T/rmtmp/rm"
+    out=$(run_dpg dw1 "$T/rmtmp" "$T/pg3" send dw2 pgtmp "$T/m" 2>&1); rc=$?
+    debris=$(ls -A "$T/store/mailbox/inbox/dw2" | grep '\.tmp\.' | tr '\n' ' ')
+    [ "$rc" = 0 ] && printf '%s\n' "$out" | grep -q "^sent mailbox/inbox/dw2/.*-dw1-pgtmp\.md$" && [ -z "$debris" ] &&
+      ok "dir: group TERM during land's final rm finishes send cleanly with no .tmp hard link left" ||
+      no "dir: group TERM during land's final rm failed or left .tmp debris (exit $rc)" "debris=[$debris] out=[$out]"
+    for f in $(as dw2 list 2>/dev/null); do as dw2 consume "$f" >/dev/null 2>&1; done
+  else
+    sk "dir: process-group signed temp cleanup checks (no ssh-keygen -Y)"
+  fi
+  # 4d. Group TERM right before rm consumes the original message: both signed (put_signed) and unsigned (put) ignore signals
+  cat > "$T/rmpg/rm" <<EOF
+#!/bin/sh
+for a in "\$@"; do
+  case "\$a" in
+    (*/inbox/dw2/*.md)
+      if [ -f "\$KILL_PID_FILE" ]; then
+        pg=\$(cat "\$KILL_PID_FILE"); '$REAL_RM' -f "\$KILL_PID_FILE"
+        kill -TERM -"\$pg" 2>/dev/null || :
+      fi ;;
+  esac
+done
+exec '$REAL_RM' "\$@"
+EOF
+  chmod +x "$T/rmpg/rm"
+  as dw1 send dw2 pgrep-t "$T/m" >/dev/null 2>&1
+  mp1=$(as dw2 list | grep -- '-dw1-pgrep-t\.md$' | head -n 1)
+  out=$(run_dpg dw2 "$T/rmpg" "$T/pg4" reply "$mp1" "$T/m" 2>&1); rc=$?
+  [ "$rc" = 0 ] && printf '%s\n' "$out" | grep -q "^sent mailbox/inbox/dw1/.*-dw2-pgrep-t\.md$" &&
+    ok "dir: reply under group TERM before consume finishes consuming and reports sent" ||
+    no "dir: reply under group TERM before consume failed (exit $rc)" "$out"
+  expect "and dw2's original message was consumed under group TERM" 3 "no mail for dw2" as dw2 list
+  as dw1 send dw2 pgsc-t "$T/m" >/dev/null 2>&1
+  mp2=$(as dw2 list | grep -- '-dw1-pgsc-t\.md$' | head -n 1)
+  out=$(AGENT_MAILBOX_KEY="$T/no-such-key" run_dpg dw2 "$T/rmpg" "$T/pg5" send dw1 pgsc-ans "$T/m" --consume "$mp2" 2>&1); rc=$?
+  [ "$rc" = 0 ] && printf '%s\n' "$out" | grep -q "^sent mailbox/inbox/dw1/.*-dw2-pgsc-ans\.md$" &&
+    ok "dir: unsigned send --consume under group TERM before consume finishes consuming and reports sent" ||
+    no "dir: unsigned send --consume under group TERM before consume failed (exit $rc)" "$out"
+  expect "and dw2's unsigned-consumed message is gone under group TERM" 3 "no mail for dw2" as dw2 list
+  for f in $(as dw1 list 2>/dev/null); do as dw1 consume "$f" >/dev/null 2>&1; done
+else
+  sk "dir: process-group signal checks (no perl)"
+fi
+# 5 & 6. PID-only TERM right before rm consumes the original message during reply and send --consume: finishes consume and prints sent
 cat > "$T/rmbin/rm" <<EOF
 #!/bin/sh
 for a in "\$@"; do
