@@ -1999,7 +1999,7 @@ exit 1
 EOF
   chmod +x "$T/store.git/hooks/pre-receive"
   out=$(run_pid sp1 "$T/p1" send sp2 sigpre "$T/m" 2>&1); rc=$?
-  [ "$rc" = 4 ] && printf '%s\n' "$out" | grep -q "written locally, not published (stopped by a signal)" &&
+  [ "$rc" = 4 ] && printf '%s\n' "$out" | grep -q "written locally, and the push may or may not have reached the store (stopped by a signal)" &&
     printf '%s\n' "$out" | grep -q "don't resend" &&
     ok "send TERMed during pre-receive exits 4 with unpublished notice" ||
     no "send TERMed during pre-receive did not exit 4 with notice (exit $rc)" "$out"
@@ -2044,13 +2044,13 @@ exit 1
 EOF
   chmod +x "$T/store.git/hooks/pre-receive"
   out=$(run_pid sp2 "$T/p3" consume "$m_pre" 2>&1); rc=$?
-  [ "$rc" = 4 ] && printf '%s\n' "$out" | grep -q "written locally, not published (stopped by a signal)" &&
+  [ "$rc" = 4 ] && printf '%s\n' "$out" | grep -q "written locally, and the push may or may not have reached the store (stopped by a signal)" &&
     ok "consume TERMed during pre-receive exits 4 with unpublished notice" ||
     no "consume TERMed during pre-receive did not exit 4 (exit $rc)" "$out"
   # 4. leftover push in ad_sync TERMed during pre-receive preserves "this command wrote nothing"
   out=$(run_pid sp2 "$T/p4" consume "$m_post" 2>&1); rc=$?
   rm -f "$T/store.git/hooks/pre-receive"
-  [ "$rc" = 4 ] && printf '%s\n' "$out" | grep -q "this command wrote nothing: an earlier command's change is saved locally but not published (stopped by a signal)" &&
+  [ "$rc" = 4 ] && printf '%s\n' "$out" | grep -q "this command wrote nothing: an earlier command's change is saved locally and may or may not have reached the store (stopped by a signal)" &&
     ok "leftover push TERMed during ad_sync exits 4 saying this command wrote nothing" ||
     no "leftover push TERMed during ad_sync wrong exit/msg (exit $rc)" "$out"
   as sp2 agents >/dev/null 2>&1
@@ -2069,19 +2069,155 @@ EOF
   [ "$rc" = 0 ] && printf '%s\n' "$out" | grep -qx "consumed" &&
     ok "consume TERMed in post-receive exits 0 and prints consumed" ||
     no "consume TERMed in post-receive did not exit 0 (exit $rc)" "$out"
-  # 5. waiting on ad_lock and TERMed still exits 130 silently (foreign host name so ad_lock waits portably on Linux & macOS)
+  # 5. waiting on ad_lock and TERMed still exits 130 silently (poll for the lock-wait sleep child instead of a fixed sleep)
   ld=$(find "$W/home-sp1/.local/state/agent-mailbox/locks" -maxdepth 1 -mindepth 1 -type d | head -n 1)
   printf '999999 %s other-host-sigtest\n' "$(date +%s)" > "$ld/lock"
   rm -f "$T/p6"
   HOME="$W/home-sp1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
     AGENT_MAILBOX_NAME= KILL_PID_FILE="$T/p6" \
     "$SH" -c 'echo $$ > "$KILL_PID_FILE"; exec "$@"' sh "$SH" "$CLI" list > "$T/lout" 2>&1 & wp=$!
-  i=0; while [ ! -s "$T/p6" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done
-  sleep 1; kill -TERM "$(cat "$T/p6")" 2>/dev/null; wait "$wp"; rc=$?
+  i=0; while [ ! -s "$T/p6" ] && kill -0 "$wp" 2>/dev/null && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done
+  lpid=$(cat "$T/p6" 2>/dev/null)
+  i=0; while [ -n "$lpid" ] && ! pgrep -P "$lpid" >/dev/null 2>&1 && kill -0 "$lpid" 2>/dev/null && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done
+  kill -TERM "$lpid" 2>/dev/null; wait "$wp"; rc=$?
   rm -f "$ld/lock"
   [ "$rc" = 130 ] && [ ! -s "$T/lout" ] &&
     ok "a command TERMed while waiting on ad_lock still exits 130 silently" ||
     no "lock-wait TERM contract changed (exit $rc)" "$(cat "$T/lout")"
+  # 6. pid-only signal right as git commit finishes (guards ad_commit signal trap / M1) -> exits 4, never silent 130
+  REAL_GIT=$(command -v git)
+  mkdir -p "$T/gcommit"
+  cat > "$T/gcommit/git" <<EOF
+#!/bin/sh
+'$REAL_GIT' "\$@"
+rc=\$?
+case " \$* " in
+  (*" commit "*)
+    if [ -f "\$KILL_PID_FILE" ]; then
+      pid=\$(cat "\$KILL_PID_FILE")
+      rm -f "\$KILL_PID_FILE"
+      kill -TERM "\$pid" 2>/dev/null || :
+    fi ;;
+esac
+exit \$rc
+EOF
+  chmod +x "$T/gcommit/git"
+  out=$(HOME="$W/home-sp1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+    AGENT_MAILBOX_NAME= KILL_PID_FILE="$T/p7" PATH="$T/gcommit:$T/fast:$PATH" \
+    "$SH" -c 'echo $$ > "$KILL_PID_FILE"; exec "$@"' sh "$SH" "$CLI" send sp2 sigcmt "$T/m" 2>&1); rc=$?
+  [ "$rc" = 4 ] && printf '%s\n' "$out" | grep -q "written locally, and the push may or may not have reached the store (stopped by a signal)" &&
+    ok "pid-only TERM right as git commit finishes exits 4 with unpublished notice" ||
+    no "pid-only TERM during git commit did not exit 4 (exit $rc)" "$out"
+  as sp1 agents >/dev/null 2>&1
+  # 7. group signal killing git commit after HEAD already moved (e.g. during gc --auto) -> exits 4, never silent 130
+  HAVE_PG=""
+  if command -v perl >/dev/null 2>&1 && perl -MPOSIX=setsid -e '1' 2>/dev/null; then HAVE_PG=perl
+  elif command -v setsid >/dev/null 2>&1; then HAVE_PG=setsid; fi
+  run_pg() { _a=$1 _pf=$2 _pp=$3; shift 3
+    if [ "$HAVE_PG" = perl ]; then
+      HOME="$W/home-$_a" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+        AGENT_MAILBOX_NAME= KILL_PID_FILE="$_pf" PATH="$_pp:$T/fast:$PATH" \
+        perl -MPOSIX=setsid -e 'POSIX::setsid() > 0 or die; exec @ARGV' "$SH" -c 'echo $$ > "$KILL_PID_FILE"; exec "$@"' sh "$SH" "$CLI" "$@"
+    else
+      HOME="$W/home-$_a" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+        AGENT_MAILBOX_NAME= KILL_PID_FILE="$_pf" PATH="$_pp:$T/fast:$PATH" \
+        setsid "$SH" -c 'echo $$ > "$KILL_PID_FILE"; exec "$@"' sh "$SH" "$CLI" "$@"
+    fi; }
+  if [ -n "$HAVE_PG" ]; then
+    mkdir -p "$T/ggroup"
+    cat > "$T/ggroup/git" <<EOF
+#!/bin/sh
+'$REAL_GIT' "\$@"
+rc=\$?
+case " \$* " in
+  (*" commit "*)
+    if [ -f "\$KILL_PID_FILE" ]; then
+      pg=\$(cat "\$KILL_PID_FILE")
+      rm -f "\$KILL_PID_FILE"
+      kill -INT -"\$pg" 2>/dev/null || :
+      exit 130
+    fi ;;
+esac
+exit \$rc
+EOF
+    chmod +x "$T/ggroup/git"
+    out=$(run_pg sp1 "$T/p8" "$T/ggroup" send sp2 siggrp "$T/m" 2>&1); rc=$?
+    [ "$rc" = 4 ] && printf '%s\n' "$out" | grep -q "written locally, and the push may or may not have reached the store (stopped by a signal)" &&
+      ok "group INT killing git commit after HEAD moved exits 4 with unpublished notice" ||
+      no "group INT after git commit moved HEAD did not exit 4 (exit $rc)" "$out"
+    as sp1 agents >/dev/null 2>&1
+    # 8. group TERM during update-ref after push landed (guards trap '' INT TERM HUP / M4): child inherits SIG_IGN so update-ref completes
+    mkdir -p "$T/gupref"
+    cat > "$T/gupref/git" <<EOF
+#!/bin/sh
+case " \$* " in
+  (*" update-ref "*)
+    if [ -f "\$KILL_PID_FILE" ]; then
+      pg=\$(cat "\$KILL_PID_FILE")
+      rm -f "\$KILL_PID_FILE"
+      kill -TERM -"\$pg" 2>/dev/null || :
+    fi ;;
+esac
+exec '$REAL_GIT' "\$@"
+EOF
+    chmod +x "$T/gupref/git"
+    out=$(run_pg sp1 "$T/p9" "$T/gupref" send sp2 sigref "$T/m" 2>&1); rc=$?
+    cl1=$(find "$W/home-sp1/.local/state/agent-mailbox/checkouts" -maxdepth 1 -mindepth 1 -type d | head -n 1)
+    h_loc=$(git -C "$cl1" rev-parse HEAD 2>/dev/null)
+    h_trk=$(git -C "$cl1" rev-parse refs/remotes/origin/main 2>/dev/null)
+    [ "$rc" = 0 ] && printf '%s\n' "$out" | grep -q "^sent mailbox/inbox/sp2/.*-sp1-sigref\.md$" &&
+      [ -n "$h_loc" ] && [ "$h_loc" = "$h_trk" ] &&
+      ok "group TERM during update-ref after landed push still updates tracking ref and prints sent" ||
+      no "group TERM during update-ref broke tracking ref or sent line (rc=$rc head=$h_loc trk=$h_trk)" "out=[$out]"
+  else
+    sk "group-signal commit and update-ref checks (neither perl POSIX::setsid nor setsid available)"
+  fi
+  # 9. command that publishes a leftover is still stoppable by TERM afterwards (guards AD_LEFTOVER trap-restore / M2)
+  printf '#!/bin/sh\nexit 1\n' > "$T/store.git/hooks/pre-receive"; chmod +x "$T/store.git/hooks/pre-receive"
+  fast sp1 send sp2 sigleft1 "$T/m" >/dev/null 2>&1 || :
+  rm -f "$T/store.git/hooks/pre-receive"
+  mkdir -p "$T/fkill"
+  REAL_FIND=$(command -v find)
+  cat > "$T/fkill/find" <<EOF
+#!/bin/sh
+case " \$* " in
+  (*"/inbox/sp1"*)
+    if [ -f "\$KILL_PID_FILE" ]; then
+      pid=\$(cat "\$KILL_PID_FILE")
+      rm -f "\$KILL_PID_FILE"
+      kill -TERM "\$pid" 2>/dev/null || :
+    fi ;;
+esac
+exec '$REAL_FIND' "\$@"
+EOF
+  chmod +x "$T/fkill/find"
+  out=$(HOME="$W/home-sp1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+    AGENT_MAILBOX_NAME= KILL_PID_FILE="$T/p10" PATH="$T/fkill:$T/fast:$PATH" \
+    "$SH" -c 'echo $$ > "$KILL_PID_FILE"; exec "$@"' sh "$SH" "$CLI" list 2>&1); rc=$?
+  [ "$rc" = 130 ] &&
+    ok "a command that published a leftover is still stoppable by TERM afterwards (exit 130)" ||
+    no "TERM after leftover publish did not exit 130 (exit $rc)" "$out"
+  # 10. signal arriving during a leftover push stops before the command writes anything of its own (guards M3)
+  printf '#!/bin/sh\nexit 1\n' > "$T/store.git/hooks/pre-receive"; chmod +x "$T/store.git/hooks/pre-receive"
+  fast sp1 send sp2 sigleft2 "$T/m" >/dev/null 2>&1 || :
+  rm -f "$T/store.git/hooks/pre-receive"
+  cat > "$T/store.git/hooks/post-receive" <<'EOF'
+#!/bin/sh
+if [ -f "$KILL_PID_FILE" ]; then
+  pid=$(cat "$KILL_PID_FILE")
+  rm -f "$KILL_PID_FILE"
+  kill -TERM "$pid" 2>/dev/null || :
+fi
+exit 0
+EOF
+  chmod +x "$T/store.git/hooks/post-receive"
+  out=$(run_pid sp1 "$T/p11" send sp2 sigafterleft "$T/m" 2>&1); rc=$?
+  rm -f "$T/store.git/hooks/post-receive"
+  sp2l=$(as sp2 list 2>&1)
+  [ "$rc" = 130 ] && printf '%s\n' "$sp2l" | grep -q -- '-sp1-sigleft2\.md$' &&
+    ! printf '%s\n' "$sp2l" | grep -q -- '-sp1-sigafterleft\.md$' &&
+    ok "TERM during leftover push stops with 130 after publishing leftover, without sending the new command" ||
+    no "TERM during leftover push did not stop before writing new command (exit $rc)" "out=[$out] sp2=[$sp2l]"
   }
   section git-signal-push sec_git_signal_push git
 

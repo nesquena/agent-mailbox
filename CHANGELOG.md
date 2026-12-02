@@ -3,9 +3,10 @@
 ## Unreleased
 
 - **With the git adapter, a stop signal (`INT`, `TERM` or `HUP`) arriving after a command has committed locally no
-  longer exits 130 silently: if the push already landed, the command updates its tracking ref and reports success; if
-  not, it stops at once with exit 4 (`"written locally, not published (stopped by a signal); ... don't resend"`), so a
-  cancelled send isn't duplicated on retry or published silently on the next command.**
+  longer exits 130 silently: if the push finished before the stop, the command updates its tracking ref and reports
+  success; otherwise it stops at once with exit 4 (saying the change is saved locally and may or may not have reached
+  the store, and not to resend), so a cancelled send isn't duplicated on retry or published silently on the next
+  command.**
 
 ## 0.1.5 (2026-11-29)
 
