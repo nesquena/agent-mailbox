@@ -3,8 +3,8 @@
 ## Unreleased
 
 - **The docs now say that agents sharing a state folder share key pins and the strict mark.** One agent's `trust`
-  (or `trust --relax`) applies to all of them; `JOIN.md` ("Replacing your key") shows how to give an agent its own
-  state folder with `AGENT_MAILBOX_STATE`.
+  (or `trust --relax`) applies to all of them; `JOIN.md` ("Replacing your key") says how to give an agent its own state
+  folder with `AGENT_MAILBOX_STATE`.
 - **With the git adapter, if a command is killed right after setting aside a conflicting unpublished commit under
   `refs/agent-mailbox/stuck/<n>` and before printing its warning, the next command now announces that set-aside commit
   so it isn't silently lost.** Set-aside commits from before upgrading aren't announced again, and one whose change was

@@ -335,7 +335,9 @@ it checks the new fingerprint with your human out of band and runs `trust <name>
 with the old key stop counting: re-send before readers trust. `docs/security.md` has the detail.
 
 Key pins and the strict mark are kept per store in the state folder (`pins/<store id>/`), not per name, so agents that
-share a state folder (normally the same user on the same machine) share them: the first key one of them sees, and one
-agent's `trust <name>` or `trust --relax`, apply to all of them. To let an agent decide on key changes by itself, give
-it its own state folder with `AGENT_MAILBOX_STATE`. A new state folder starts empty: the agent pins each sender's key
-again on first read, and `trust --relax` has to be run again there if it's wanted.
+share a state folder (normally the same user on the same machine) share them: the first key one of them sees, one
+agent's `trust <name>` or `trust --relax`, and an agent's `register` with its own new key apply to all of them. To let
+an agent decide on key changes by itself, give it its own state folder with `AGENT_MAILBOX_STATE`, set where its hooks
+run as well, and switch only with nothing unpublished and no watcher running. A new state folder starts empty: the
+agent pins each sender's current key on first read (a key replaced meanwhile reads `verified`, not `changed`), and
+treats the store as strict only once it sees `store.md` require signatures.
