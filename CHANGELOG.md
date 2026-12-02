@@ -7,6 +7,14 @@
   landed its new message, stop signals are ignored through the local removal(s) and final `"sent ..."` line so the
   original message isn't silently left unconsumed; a `TERM` sent to the command alone now waits for a blocking signer
   (a passphrase prompt or security-key touch) before stopping and cleaning up, while Ctrl-C still stops it at once.**
+
+- **With the git adapter, a stop signal (`INT`, `TERM` or `HUP`) arriving after a command has committed locally no
+  longer exits 130 silently: if the push finished before the stop, the command updates its tracking ref and reports
+  success; otherwise it stops at once with exit 4 (saying the change is saved locally and may or may not have reached
+  the store, and not to resend), so a cancelled send isn't duplicated on retry or published silently on the next
+  command; a stop while publishing an earlier command's leftover likewise exits 4 saying this command wrote nothing, or
+  exits 130 once that leftover push finished before writing this command's own change.**
+
 - **The git adapter now ignores global git signing settings (`commit.gpgsign`, `push.gpgSign`, `tag.gpgSign`), so
   `init`, `register`, `update`, `send`, `reply`, `consume`, and rebases no longer fail, prompt for a personal signing
   key, or sign mailbox commits with your personal key when commit or push signing is enabled in `~/.gitconfig`.**

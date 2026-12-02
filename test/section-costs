@@ -8,6 +8,7 @@ git-take-turns 68
 git-first-init 1
 git-foreign-history 18
 git-unpublished 8
+git-signal-push 5
 git-user-signing 5
 git-leftover-conflict 11
 git-planted 7
