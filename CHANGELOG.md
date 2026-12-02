@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **`doctor` now checks configured Claude Code wake hooks in Claude Code settings and warns when a hook runs an older
+  CLI version than the CLI running `doctor`.** Hooks pointing at the same CLI or version report `info`, and a hook whose
+  CLI version can't be read reports `can't tell` without failing `doctor`.
+
 - **`doctor` now says how a running watcher's polls are going, and warns when mail a watcher reported may not have
   woken the agent.** `watch` keeps a health record beside its pid files (`run/<name>@<store id>.health` in the state
   folder): when it last reached the store, how many polls in a row have failed and why, and when it last reported mail.
