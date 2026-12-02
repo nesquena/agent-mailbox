@@ -1431,18 +1431,20 @@ watch)
               case " $except " in (*" $b "*) ;; (*) echo "$p" ;; esac; done; }
   inbox_ok "$ME"; last=$(ad_poll 2>/dev/null) || last=""
   if mail=$(check); then [ -z "$mail" ] || { echo "mail for $ME:"; printf '%s\n' "$mail" | clean; exit 0; }; else last=""; fi
-  # a store it can't reach or read ends the watch loudly after 10 failures in a row, so the agent wakes and sees why
-  start=$(date +%s); fails=0
+  # a store it can't reach or read ends the watch loudly after 10 failures in a row, or if max expires while failing, so
+  # the agent wakes and sees why rather than getting "no mail" (exit 2)
+  start=$(date +%s); fails=0; fail_why=""
   while [ "$max" -eq 0 ] || [ $(( $(date +%s) - start )) -lt "$max" ]; do
     sleep "$interval"; inbox_ok "$ME"
     if now=$(ad_poll 2>/dev/null) && [ -n "$now" ]; then :; else
-      fails=$((fails+1)); [ "$fails" -lt 10 ] && continue; die "watch: can't reach the store ($fails tries in a row)"
+      fails=$((fails+1)); fail_why="can't reach the store"; [ "$fails" -lt 10 ] && continue; die "watch: $fail_why ($fails tries in a row)"
     fi
     [ "$now" != "$last" ] || { fails=0; continue; }
-    if ! mail=$(check); then fails=$((fails+1)); [ "$fails" -lt 10 ] && continue; die "watch: can't read the store ($fails tries in a row)"; fi
+    if ! mail=$(check); then fails=$((fails+1)); fail_why="can't read the store"; [ "$fails" -lt 10 ] && continue; die "watch: $fail_why ($fails tries in a row)"; fi
     fails=0; last=$now
     [ -n "$mail" ] && { echo "mail for $ME:"; printf '%s\n' "$mail" | clean; exit 0; }
   done
+  [ "$fails" -eq 0 ] || { [ "$fails" -eq 1 ] && die "watch: $fail_why" || die "watch: $fail_why ($fails tries in a row)"; }
   echo "no mail for $ME after ${max}s"; exit 2 ;;
 whoami)
   [ $# -eq 0 ] || unknown "$1"

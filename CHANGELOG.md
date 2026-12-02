@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- **The `dir` adapter's `ad_poll` now polls the agent's own inbox via `ad_peek` (failing non-zero rather than hashing a
+  partial listing when `find` cannot read a folder), so `watch` wakes reliably when `mailbox/` or `mailbox/inbox/` is
+  traversable-only (`chmod 111`/`711`).**
+- **`watch` now exits 1 with the store failure reason when its time limit expires while polls or reads are failing,
+  instead of reporting `"no mail"` (exit 2).**
+- **The `dir` adapter's `ad_peek` now checks `store.md` and folder listability before and after `find` (suppressing
+  `find` stderr and ignoring its exit status, as `inbox_files` does), so a message consumed mid-listing no longer aborts
+  `holds` or leaks `find` errors into `watch`.**
+
 ## 0.1.5 (2026-11-29)
 
 The git adapter reads its clone's current commit by id, uses only the store's exact mailbox branch, and no longer

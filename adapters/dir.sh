@@ -23,16 +23,26 @@ ad_unlock() { :; }
 ad_commit() { :; }
 # a mailbox folder (or its store.md) that's gone, say the store folder was moved away, fails the poll and the peek:
 # cksum of no files still prints a value, and a missing folder would otherwise read as "no mail". An inbox folder that
-# doesn't exist yet, in a mailbox that does, is no mail
+# doesn't exist yet, in a mailbox that does, is no mail. When ME is set (watch), poll only $ROOT/inbox/$ME via ad_peek:
+# cheaper on large stores, works when mailbox/ or mailbox/inbox/ is traversable-only (chmod 111/711), and fails non-zero
+# whenever the inbox or store can't be read. Without ME, check find's exit status explicitly so an unreadable folder
+# never hashes a partial listing
 ad_poll() { [ -f "$AD_DIR/$ROOT/store.md" ] || return 1
-  find "$AD_DIR/$ROOT" -type f -name '*.md' 2>/dev/null | LC_ALL=C sort | cksum | cut -d' ' -f1-2 | tr ' ' '-'; }
-# (the peek checks store.md before and after listing, so a store moved away, or whose store.md goes before the listing
-# ends, fails it rather than reading as no mail, or as fewer messages)
+  if [ -n "${ME:-}" ]; then
+    ap=$(ad_peek "$ROOT/inbox/$ME") || return 1
+  else
+    ap=$(find "$AD_DIR/$ROOT" -type f -name '*.md' 2>/dev/null) || return 1
+  fi
+  printf '%s\n' "$ap" | LC_ALL=C sort | cksum | cut -d' ' -f1-2 | tr ' ' '-'; }
+# (the peek checks store.md and folder listability before and after find, ignoring find's exit status and stderr so a
+# message consumed concurrently between readdir and lstat doesn't look like an unreadable store, as inbox_files does)
 # (a folder that isn't there is no files only when the folder above it can be searched: one that can't be hides it, and
 # the peek fails, rather than reading an inbox it can't see as empty)
 ad_peek() { [ -f "$AD_DIR/$ROOT/store.md" ] || return 1; pl=""
   if [ -d "$AD_DIR/$1" ] && [ ! -L "$AD_DIR/$1" ]; then
-    pl=$(CDPATH= cd -P -- "$AD_DIR" && find "$1" -maxdepth 1 -type f ! -name "*$NL*") || return 1
+    ( CDPATH= cd -P -- "$AD_DIR/$1" && ls -A >/dev/null ) 2>/dev/null || return 1
+    pl=$(CDPATH= cd -P -- "$AD_DIR" && find "$1" -maxdepth 1 -type f ! -name "*$NL*" 2>/dev/null)
+    ( CDPATH= cd -P -- "$AD_DIR/$1" && ls -A >/dev/null ) 2>/dev/null || return 1
   elif [ ! -e "$AD_DIR/$1" ] && [ ! -L "$AD_DIR/$1" ]; then
     ( CDPATH= cd -P -- "$AD_DIR/$(dirname -- "$1")" ) 2>/dev/null || [ ! -e "$AD_DIR/$(dirname -- "$1")" ] || return 1; fi
   [ -f "$AD_DIR/$ROOT/store.md" ] || return 1

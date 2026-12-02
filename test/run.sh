@@ -6181,6 +6181,72 @@ expect "and so does holds on one whose store.md goes during the listing" 1 "can'
 mv "$T/store.md.gone" "$T/store/mailbox/store.md"
 }
 section dir-store-gone sec_dir_store_gone dir
+sec_dir_watch_reads() {
+echo "== dir: watch poll, max-expiry failure exit, and concurrent-consume peek"
+T="$W/dwr"; mkdir -p "$T/store"
+for a in dw1 dw2; do as $a setup --store "$T/store" --adapter dir --name $a >/dev/null; done
+as dw1 init >/dev/null; for a in dw1 dw2; do as $a register --kind t --about t --no-key >/dev/null 2>&1; done
+# 1. traversable-only parent (chmod 111 on mailbox/inbox or mailbox): watch wakes on new mail; direct ad_poll with
+#    no ME fails non-zero when find can't read a folder instead of hashing a partial listing
+mkdir -p "$T/store/mailbox/inbox/dw2"
+chmod 111 "$T/store/mailbox/inbox"
+if ls "$T/store/mailbox/inbox" >/dev/null 2>&1; then
+  chmod 755 "$T/store/mailbox/inbox"
+  sk "dir: traversable-only mailbox/inbox poll checks (this user lists 111 folders)"
+else
+  (as dw2 watch 1 6 > "$T/w1.out" 2>&1; echo "exit $?" >> "$T/w1.out") & wj=$!
+  sleep 1
+  echo hi | as dw1 send dw2 ping1 - >/dev/null 2>&1
+  wait "$wj"
+  grep -q '^mail for dw2:' "$T/w1.out" && grep -q -- '-dw1-ping1\.md$' "$T/w1.out" && grep -qx 'exit 0' "$T/w1.out" &&
+    ok "watch wakes on new mail when mailbox/inbox is traversable-only (chmod 111)" ||
+    no "watch missed new mail with mailbox/inbox chmod 111" "$(cat "$T/w1.out")"
+  chmod 755 "$T/store/mailbox/inbox"
+  as dw2 consume "$(as dw2 list | sed 's#.*/##')" >/dev/null 2>&1
+  chmod 111 "$T/store/mailbox"
+  (as dw2 watch 1 6 > "$T/w2.out" 2>&1; echo "exit $?" >> "$T/w2.out") & wj=$!
+  sleep 1
+  echo hi | as dw1 send dw2 ping2 - >/dev/null 2>&1
+  wait "$wj"
+  grep -q '^mail for dw2:' "$T/w2.out" && grep -q -- '-dw1-ping2\.md$' "$T/w2.out" && grep -qx 'exit 0' "$T/w2.out" &&
+    ok "and when mailbox/ itself is traversable-only (chmod 111)" ||
+    no "watch missed new mail with mailbox/ chmod 111" "$(cat "$T/w2.out")"
+  chmod 755 "$T/store/mailbox"
+  as dw2 consume "$(as dw2 list | sed 's#.*/##')" >/dev/null 2>&1
+  # direct ad_poll without ME fails non-zero and prints no token when a subfolder can't be listed
+  chmod 000 "$T/store/mailbox/inbox/dw2"
+  ptok=$(AD_DIR=$T/store ROOT=mailbox ME="" "$SH" -c 'die() { exit 1; }; warn() { :; }; . "$1"; ad_poll' sh "$ROOTDIR/adapters/dir.sh" 2>/dev/null); prc=$?
+  chmod 755 "$T/store/mailbox/inbox/dw2"
+  [ "$prc" != 0 ] && [ -z "$ptok" ] &&
+    ok "ad_poll without ME fails non-zero and prints no token when find can't read a folder" ||
+    no "ad_poll without ME hashed a partial listing (exit $prc, tok=$ptok)"
+fi
+# 2. watch ending at max with fails > 0 exits 1 with the failure reason, never "no mail ... exit 2"
+(as dw2 watch 1 3 > "$T/w3.out" 2>&1; echo "exit $?" >> "$T/w3.out") & wj=$!
+i=0; while [ ! -f "$W/home-dw2/.local/state/agent-mailbox/run/dw2.pid" ] && kill -0 "$wj" 2>/dev/null && [ $i -lt 30 ]; do sleep 0.2; i=$((i+1)); done
+mv "$T/store" "$T/store.away"
+wait "$wj"
+grep -qx 'exit 1' "$T/w3.out" && grep -q "watch: can't reach the store" "$T/w3.out" && ! grep -q '^no mail for dw2' "$T/w3.out" &&
+  ok "watch ending at max with failing ticks exits 1 with the reason, not no mail (exit 2)" ||
+  no "watch ending at max while store was gone reported no mail or wrong exit" "$(cat "$T/w3.out")"
+rm -rf "$T/store"; mv "$T/store.away" "$T/store"
+# 3. ad_peek ignores find exit/stderr from an entry vanishing mid-listing (concurrent consume), while checks before/after still guard readability
+echo "hold body" | as dw1 send dw2 h1 - --hold "dwr#1 v1" >/dev/null 2>&1
+mkdir -p "$T/fshim"
+printf '#!/bin/sh\n"%s" "$@"\necho "find: $1/20260101T000000Z-dw1-gone.md: No such file or directory" >&2\nexit 1\n' \
+  "$(command -v find)" > "$T/fshim/find"; chmod +x "$T/fshim/find"
+out=$(PATH="$T/fshim:$PATH" HOME="$W/home-dw2" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+  "$SH" "$CLI" holds "dwr#1" --version v1 2>&1); rc=$?
+[ "$rc" = 5 ] && printf '%s\n' "$out" | grep -q "dwr#1 is held by dw1" && ! printf '%s\n' "$out" | grep -q "^find:" &&
+  ok "holds still sees holds when find exits non-zero from a vanishing entry, with no find stderr" ||
+  no "holds failed or leaked find stderr on a vanishing entry (exit $rc)" "$out"
+out=$(PATH="$T/fshim:$PATH" HOME="$W/home-dw2" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+  "$SH" "$CLI" watch 1 3 2>&1); rc=$?
+[ "$rc" = 0 ] && printf '%s\n' "$out" | grep -q "^mail for dw2:" && ! printf '%s\n' "$out" | grep -q "^find:" &&
+  ok "watch still wakes when find exits non-zero from a vanishing entry, with no find stderr" ||
+  no "watch failed or leaked find stderr on a vanishing entry (exit $rc)" "$out"
+}
+section dir-watch-reads sec_dir_watch_reads dir
 sec_dir_unreadable() {
 echo "== dir: an inbox, record, message or signature that can't be read stops the command, never reads as a verdict"
 if [ -n "$SSH" ]; then
