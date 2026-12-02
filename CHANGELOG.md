@@ -2,9 +2,9 @@
 
 ## Unreleased
 
-- **`doctor` now reports the CLI version each configured Claude Code wake hook runs (from Claude Code settings and
-  installed plugins) and warns when a hook points to an older copy than the CLI running `doctor`, without flagging the
-  same CLI or failing when a hook's CLI version can't be read.**
+- **`doctor` now checks configured Claude Code wake hooks in Claude Code settings and warns when a hook runs an older
+  CLI version than the CLI running `doctor`.** Hooks pointing at the same CLI or version report `info`, and a hook whose
+  CLI version can't be read reports `can't tell` without failing `doctor`.
 
 ## 0.1.5 (2026-11-29)
 
