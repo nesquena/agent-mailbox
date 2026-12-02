@@ -4924,6 +4924,121 @@ if up "$RS/rewake/rw/r9@$S1/pid"; then sleep 2; echo hi | as rx send rw rx-3 - >
       no "and the other store's mail still wakes it" "$(cat "$RS/rewake/rw/r9@$S1/woke")" ;; (*) no "and the other store's mail still wakes it" "$rc $(cat "$T/bg.out")" ;; esac
 else no "and the other store's mail still wakes it" "it didn't start"; kill "$bg" 2>/dev/null; wait "$bg" 2>/dev/null; fi
 mv "$C2.off" "$C2"
+# a TERM landing in the multi-store parent after a store's run has committed its wake, before finish 2 runs, still
+# exits 2 with the error notice (otherwise finish 0 exits 0 while $run/error is already written, so the error is never
+# announced)
+mkdir -p "$T/plug-ms/hooks"; ln -sf "$P/bin" "$T/plug-ms/bin"; ln -sf "$P/adapters" "$T/plug-ms/adapters"
+PH_P="$T/plug-ms/hooks/claude-rewake.sh"
+awk '/\|\| finish 2;/ { sub(/\|\| finish 2;/, "|| { kill -TERM $$; finish 2; };") } { print }' \
+  "$P/hooks/claude-rewake.sh" > "$PH_P"
+if [ "$(grep -c 'kill -TERM \$\$' "$PH_P")" != 1 ]; then
+  no "the hook copy for a TERM in the multi-store parent before finish 2 has its stop in place" "$(grep -n 'kill -TERM' "$PH_P")"
+else
+  C1="$W/home-rw/.config/agent-mailbox/config"
+  rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid "$RS/rewake/rw/r9@$S1/pid" "$RS/rewake/rw/r9@$S2/pid" "$RS/rewake/rw/r9@$S1/error"
+  mv "$C1" "$C1.off"
+  out=$(rewake r9 RHOOK="$PH_P" AGENT_MAILBOX_REWAKE_MAX=60); rc=$?
+  mv "$C1.off" "$C1"
+  [ "$rc" = 2 ] && printf '%s\n' "$out" | grep -q "can't go on" && [ -s "$RS/rewake/rw/r9@$S1/error" ] &&
+    [ ! -e "$RS/rewake/rw/r9@$S1/pid" ] && [ ! -e "$RS/rewake/rw/r9@$S2/pid" ] &&
+    ok "a TERM in the multi-store parent before finish 2 still exits 2 with the notice" ||
+    no "a TERM in the multi-store parent before finish 2 dropped the error wake (exit $rc)" "$out | $(ls "$RS/rewake/rw/r9@$S1" "$RS/rewake/rw/r9@$S2" 2>/dev/null)"
+  rm -f "$RS/rewake/rw/r9@$S1/error"
+fi
+# wider gap: a TERM landing in the multi-store parent while it is still sleeping/polling, after a store's run has
+# passed its commit point and written $run/error (before exiting), still exits 2 with the notice
+PH_C="$T/plug-ms/hooks/claude-rewake.sh"
+awk '{ print } /the watcher for \$name can'\''t go on \(exit \$rc\)/ { print "    kill -TERM \"$PPID\" 2>/dev/null; sleep 0.2" }' \
+  "$P/hooks/claude-rewake.sh" > "$PH_C"
+if [ "$(grep -c 'kill -TERM "\$PPID"' "$PH_C")" != 1 ]; then
+  no "the hook copy for a TERM from a committed store run has its stop in place" "$(grep -n 'kill -TERM' "$PH_C")"
+else
+  C1="$W/home-rw/.config/agent-mailbox/config"
+  rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid "$RS/rewake/rw/r9@$S1/pid" "$RS/rewake/rw/r9@$S2/pid" "$RS/rewake/rw/r9@$S1/error"
+  mv "$C1" "$C1.off"
+  out=$(rewake r9 RHOOK="$PH_C" AGENT_MAILBOX_REWAKE_MAX=60); rc=$?
+  mv "$C1.off" "$C1"
+  [ "$rc" = 2 ] && printf '%s\n' "$out" | grep -q "can't go on" && [ -s "$RS/rewake/rw/r9@$S1/error" ] &&
+    [ ! -e "$RS/rewake/rw/r9@$S1/pid" ] && [ ! -e "$RS/rewake/rw/r9@$S2/pid" ] &&
+    ok "a TERM in the multi-store parent after a store run commits still exits 2 with the notice" ||
+    no "a TERM in the multi-store parent after a store run commits dropped the error wake (exit $rc)" "$out | $(ls "$RS/rewake/rw/r9@$S1" "$RS/rewake/rw/r9@$S2" 2>/dev/null)"
+  rm -f "$RS/rewake/rw/r9@$S1/error"
+fi
+# if the shell Claude Code started the hook through (top) dies just as a store's run commits a mail wake, finish 0
+# must NOT promote pending -> woke (exiting 2 would go to no one), so the next run still wakes for that mail
+PH_TOP="$T/plug-ms/hooks/claude-rewake.sh"
+awk '
+  /^  top=\$PPID/ { print; print "  [ -z \"${TOP_PID_FILE:-}\" ] || echo \"$top\" > \"$TOP_PID_FILE\"; [ -z \"${PAR_PID_FILE:-}\" ] || echo \"$$\" > \"$PAR_PID_FILE\""; next }
+  /agent-mailbox: new mail for \$name/ { print; print "      if [ -n \"$kid\" ] && [ -n \"${TOP_PID_FILE:-}\" ] && [ -f \"$TOP_PID_FILE\" ]; then _tp=$(cat \"$TOP_PID_FILE\" 2>/dev/null); rm -f \"$TOP_PID_FILE\"; kill -KILL \"$_tp\" 2>/dev/null; sleep 0.2; fi"; next }
+  { print }
+' "$P/hooks/claude-rewake.sh" > "$PH_TOP"
+if [ "$(grep -c 'TOP_PID_FILE' "$PH_TOP")" -lt 2 ]; then
+  no "the hook copy for top dying on a committed mail wake has its hooks in place" "$(grep -n 'TOP_PID_FILE' "$PH_TOP")"
+else
+  for f in $(as rw list 2>/dev/null | sed 's#.*/##'); do echo "$f" >> "$RS/rewake/rw/r9@$S1/woke"; done
+  for f in $(am2 list 2>/dev/null | sed 's#.*/##'); do echo "$f" >> "$RS/rewake/rw/r9@$S2/woke"; done
+  rm -f "$T/top.pid" "$T/par.pid" "$RS/run/rw.pid" "$RS/run/rw@"*.pid "$RS/rewake/rw/r9@$S1/pid" "$RS/rewake/rw/r9@$S2/pid" "$RS/rewake/rw/r9@$S1/pending"
+  echo hi | as rx send rw rx-top - >/dev/null 2>&1
+  rewake r9 RHOOK="$PH_TOP" TOP_PID_FILE="$T/top.pid" PAR_PID_FILE="$T/par.pid" AGENT_MAILBOX_REWAKE_MAX=60 >/dev/null 2>&1 || :
+  _par=$(cat "$T/par.pid" 2>/dev/null)
+  _n=0; while [ $_n -lt 50 ] && [ -n "$_par" ] && kill -0 "$_par" 2>/dev/null; do sleep 0.1; _n=$((_n+1)); done
+  if grep -q rx-top "$RS/rewake/rw/r9@$S1/woke" 2>/dev/null; then
+    no "a multi-store hook whose top shell died during a mail wake promoted pending to woke" "$(cat "$RS/rewake/rw/r9@$S1/woke")"
+  else
+    r=$(rewake r9 AGENT_MAILBOX_REWAKE_MAX=60); rc=$?
+    [ "$rc" = 2 ] && printf '%s\n' "$r" | grep -q "new mail for rw" && grep -q rx-top "$RS/rewake/rw/r9@$S1/woke" &&
+      ok "a multi-store hook whose top shell dies during a mail wake leaves pending unpromoted so the next run wakes" ||
+      no "the next run after top died didn't wake for rx-top (exit $rc)" "$r | $(cat "$RS/rewake/rw/r9@$S1/woke" 2>/dev/null)"
+  fi
+fi
+# multi-store pre-watch limit check: two stores both fail quickly (already reported), sleep past max, and hit the
+# top-of-loop limit check -> parent exits 2 with the daily-limit notice
+C1="$W/home-rw/.config/agent-mailbox/config"
+rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid "$RS/rewake/rw/r9@$S1/pid" "$RS/rewake/rw/r9@$S2/pid" "$RS/rewake/rw/r9@$S1/error" "$RS/rewake/rw/r9@$S2/error"
+mv "$C1" "$C1.off"
+rewake r9 AGENT_MAILBOX_REWAKE_MAX=60 >/dev/null 2>&1 || :
+mv "$C1.off" "$C1"; mv "$C2" "$C2.off"
+rewake r9 AGENT_MAILBOX_REWAKE_MAX=60 >/dev/null 2>&1 || :
+mv "$C1" "$C1.off"
+out=$(rewake r9 AGENT_MAILBOX_REWAKE_INTERVAL=3 AGENT_MAILBOX_REWAKE_MAX=2); rc=$?
+mv "$C1.off" "$C1"; mv "$C2.off" "$C2"
+rm -f "$RS/rewake/rw/r9@$S1/error" "$RS/rewake/rw/r9@$S2/error"
+[ "$rc" = 2 ] && printf '%s\n' "$out" | grep -q "reached its daily limit; it starts again at this turn's end" &&
+  ok "a multi-store hook hitting the top-of-loop limit check exits 2 with the daily-limit notice" ||
+  no "a multi-store hook hitting the top-of-loop limit check didn't exit 2 with the notice (exit $rc)" "$out"
+# multi-store still-failing daily limit: two stores both fail slowly past max (via $P2 FAKEHANG, after recording the
+# error once) -> parent exits 2 with the still-failing daily-limit notice
+rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid "$RS/rewake/rw/r9@$S1/pid" "$RS/rewake/rw/r9@$S2/pid" "$RS/rewake/rw/r9@$S1/error" "$RS/rewake/rw/r9@$S2/error"
+(RWMAX=60 rewake r9 RHOOK="$P2/hooks/claude-rewake.sh" FAKEERR="$T/fakeerr" FAKEN="$T/faken" FAKEHANG=0) >/dev/null 2>&1 || :
+# seed both stores' error file so neither exits early on "can't go on"
+cp "$RS/rewake/rw/r9@$S1/error" "$RS/rewake/rw/r9@$S2/error" 2>/dev/null || cp "$RS/rewake/rw/r9@$S2/error" "$RS/rewake/rw/r9@$S1/error" 2>/dev/null || :
+for _m in 2:4 15:17; do
+  out=$(RWMAX=${_m%:*} rewake r9 RHOOK="$P2/hooks/claude-rewake.sh" FAKEERR="$T/fakeerr" FAKEN="$T/faken" FAKEHANG=${_m#*:}); rc=$?
+  case "$out" in (*"daily limit; it starts again"*) ;; (*) break ;; esac
+done
+rm -f "$RS/rewake/rw/r9@$S1/error" "$RS/rewake/rw/r9@$S2/error"
+[ "$rc" = 2 ] && printf '%s\n' "$out" | grep -q "daily limit, still failing" &&
+  ok "a multi-store hook whose stores keep failing until the daily limit exits 2 with the still-failing notice" ||
+  no "a multi-store hook still failing at the daily limit didn't exit 2 with the notice (exit $rc)" "$out"
+# multi-store deadline trap: watchdog writes deadline.<pid> and TERMs a child -> parent exits 2 with the daily-limit notice
+for f in $(as rw list 2>/dev/null | sed 's#.*/##'); do echo "$f" >> "$RS/rewake/rw/r9@$S1/woke"; done
+for f in $(am2 list 2>/dev/null | sed 's#.*/##'); do echo "$f" >> "$RS/rewake/rw/r9@$S2/woke"; done
+rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid "$RS/rewake/rw/r9@$S1/pid" "$RS/rewake/rw/r9@$S2/pid"
+: > "$T/dl.out"; rewake r9 AGENT_MAILBOX_REWAKE_MAX=60 CCOUT="$T/dl.out" & bg=$!
+if up "$RS/rewake/rw/r9@$S1/pid" && up "$RS/rewake/rw/r9@$S2/pid"; then
+  p1=$(cut -d' ' -f1 "$RS/rewake/rw/r9@$S1/pid")
+  p2=$(cut -d' ' -f1 "$RS/rewake/rw/r9@$S2/pid")
+  : > "$RS/rewake/rw/r9@$S1/deadline.$p1"
+  : > "$RS/rewake/rw/r9@$S2/deadline.$p2"
+  kill -TERM "$p1" "$p2" 2>/dev/null
+  wait "$bg"; rc=$?
+  [ "$rc" = 2 ] && grep -q "reached its daily limit; it starts again at this turn's end" "$T/dl.out" &&
+    ok "a multi-store hook stopped by its deadline file exits 2 with the daily-limit notice" ||
+    no "a multi-store hook stopped by its deadline file didn't exit 2 with the notice (exit $rc)" "$(cat "$T/dl.out")"
+else
+  no "a multi-store hook stopped by its deadline file (children didn't start)" "$(cat "$T/dl.out")"
+  kill "$bg" 2>/dev/null; wait "$bg" 2>/dev/null
+fi
 # retiring the name on one store records it so, and the hook then watches only the other (--force: mail sent above is
 # still waiting there, and this is about the session's list, not the inbox)
 HOME="$W/home-rw" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_CONFIG= AGENT_MAILBOX_STATE= AGENT_MAILBOX_NAME= \
