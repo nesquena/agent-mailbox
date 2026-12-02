@@ -1714,9 +1714,9 @@ doctor)
   hook_list=$(
     for sf in "$cdir/settings.json" "$cdir/settings.local.json"; do
       [ -f "$sf" ] && [ -r "$sf" ] || continue
-      LC_ALL=C grep -Eo '["'\'']/[^"'\''\\]*hooks/claude-rewake\.sh|/[^[:space:]"'\''\\]*hooks/claude-rewake\.sh' "$sf" 2>/dev/null |
-        LC_ALL=C sed 's/^["'\'']//'
-    done
+      LC_ALL=C grep -Eo '["'\'']/[^"'\''\\]*hooks/claude-rewake\.sh' "$sf" 2>/dev/null | LC_ALL=C sed 's/^["'\'']//'
+      LC_ALL=C grep -Eo '(^|[[:space:]"'\''=;&|(])/[^[:space:]"'\''\\;&|()<>]*hooks/claude-rewake\.sh' "$sf" 2>/dev/null | LC_ALL=C sed 's|^[^/]*||'
+    done | LC_ALL=C sort -u
   )
   seen_hooks=""
   while IFS= read -r hp; do
@@ -1726,7 +1726,7 @@ doctor)
     hkey=$(real "$hcli" 2>/dev/null || printf '%s' "$hcli")
     case "$NL$seen_hooks$NL" in (*"$NL$hkey$NL"*) continue ;; esac
     seen_hooks="$seen_hooks$NL$hkey"
-    hcdisp=$(printf '%s' "$hcli" | clean "$CAP")
+    hcdisp=$(printf '%s' "$hcli" | LC_ALL=C awk '{ if (NR > 1) printf "\\x0a"; printf "%s", $0 } END { printf "\n" }' | clean "$CAP")
     if [ -n "$SELF" ] && [ "$hkey" = "$SELF" ]; then
       printf 'info wake hook runs this CLI (%s) at %s\n' "$VERSION" "$hcdisp"
       continue
@@ -1745,9 +1745,17 @@ doctor)
         if (xi < yi) exit 0; if (xi > yi) exit 1
       }
       exit 1 }'; then
-      # the clone's path as one shell word, ready to paste; a path cleaning would change isn't printed
-      if [ "$(printf '%s' "$pd" | clean "$CAP")" = "$pd" ]; then hup="git -C $(word "$pd") pull --ff-only"
-      else hup="git pull --ff-only in that clone"; fi
+      # explicit --git-dir / --work-tree so git never walks up into an enclosing repo even if .git is damaged, printed
+      # only when pd has a .git of its own (a dir, or a worktree's file) and clean leaves pd unchanged (no line break,
+      # control byte or cap); checked directly without running git in an unowned folder
+      hup="git pull --ff-only in that clone"
+      case "$pd" in
+        (*"$NL"*) ;;
+        (*) if { [ -d "$pd/.git" ] || [ -f "$pd/.git" ]; } &&
+               [ "$(printf '%s' "$pd" | clean "$CAP")" = "$pd" ]; then
+              hup="git --git-dir=$(word "$pd/.git") --work-tree=$(word "$pd") pull --ff-only"
+            fi ;;
+      esac
       printf 'warn wake hook runs an older CLI at %s (%s; this CLI is %s): fast-forward that clone (%s)\n' \
         "$hcdisp" "$hver" "$VERSION" "$hup"
     else
