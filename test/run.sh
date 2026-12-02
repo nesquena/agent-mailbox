@@ -1974,6 +1974,44 @@ exec "$real" "$@"
   }
   section git-unpublished sec_git_unpublished git
 
+  sec_git_user_signing() {
+  echo "== git: the user's global git signing settings don't break or sign mailbox commits and pushes"
+  T="$W/gpgsign"; mkdir -p "$T"; fast_sleep
+  # (each check uses its own store or clean setup so a failure in an earlier check doesn't mask a later one)
+  printf '[commit]\n\tgpgsign = true\n[tag]\n\tgpgSign = true\n[gpg]\n\tprogram = /usr/bin/false\n' > "$T/commit.cfg"
+  printf '[push]\n\tgpgSign = true\n[gpg]\n\tprogram = /usr/bin/false\n' > "$T/push.cfg"
+  asg() { _a=$1 _gc=$2; shift 2; GIT_CONFIG_GLOBAL="$_gc" PATH="$T/fast:$PATH" HOME="$W/home-$_a" \
+    XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+    "$SH" "$CLI" "$@"; }
+  # 1. init under commit.gpgsign=true
+  git init -q --bare "$T/s1.git"; git --git-dir="$T/s1.git" symbolic-ref HEAD refs/heads/main
+  as gs0 setup --store "$T/s1.git" --name gs0 >/dev/null
+  expect "init ignores commit.gpgsign=true" 0 "initialized a mailbox" asg gs0 "$T/commit.cfg" init
+  # 2-6. register, send, consume, rebase, and push.gpgSign=true on a clean store
+  git init -q --bare "$T/s2.git"; git --git-dir="$T/s2.git" symbolic-ref HEAD refs/heads/main
+  for a in gs1 gs2 gs3; do as $a setup --store "$T/s2.git" --name $a >/dev/null; done
+  as gs2 init >/dev/null
+  as gs2 register --kind t --about t --no-key >/dev/null 2>&1
+  as gs3 register --kind t --about t --no-key >/dev/null 2>&1
+  expect "register ignores commit.gpgsign=true" 0 "register: gs1" asg gs1 "$T/commit.cfg" register --kind t --about t --no-key
+  printf 'body\n' > "$T/m"
+  expect "send ignores commit.gpgsign=true" 0 "sent mailbox/inbox/gs3/" asg gs2 "$T/commit.cfg" send gs3 gs-send "$T/m"
+  as gs2 send gs3 gs-for-consume "$T/m" >/dev/null 2>&1
+  cm=$(as gs3 list | grep -- '-gs2-gs-for-consume\.md$' | head -n 1)
+  expect "consume ignores commit.gpgsign=true" 0 "^consumed$" asg gs3 "$T/commit.cfg" consume "$cm"
+  # rebase path: leave an unpublished commit in gs2's clone, advance remote via gs3, then sync gs2 under commit.gpgsign=true
+  printf '#!/bin/sh\nexit 1\n' > "$T/s2.git/hooks/pre-receive"; chmod +x "$T/s2.git/hooks/pre-receive"
+  expect "(setup: unpublished send for rebase check)" 4 "written locally, not published" fast gs2 send gs3 gs-rb "$T/m"
+  rm -f "$T/s2.git/hooks/pre-receive"
+  as gs3 send gs2 gs-adv "$T/m" >/dev/null 2>&1
+  expect "rebase during ad_sync ignores commit.gpgsign=true" 0 "gs2" asg gs2 "$T/commit.cfg" agents
+  expect "and the rebased message reached gs3" 0 "-gs2-gs-rb\.md$" as gs3 list
+  # push.gpgSign=true (from gs3, whose clone is clean even if gs2's rebase failed above)
+  expect "send ignores push.gpgSign=true" 0 "sent mailbox/inbox/gs2/" asg gs3 "$T/push.cfg" send gs2 gs-push "$T/m"
+  expect "and the message reached gs2" 0 "-gs3-gs-push\.md$" as gs2 list
+  }
+  section git-user-signing sec_git_user_signing git
+
   sec_git_leftover_conflict() {
   echo "== git: a leftover commit that conflicts with the store doesn't wedge the clone"
   T="$W/stuck"; mkdir -p "$T"; git init -q --bare "$T/store.git"; git --git-dir="$T/store.git" symbolic-ref HEAD refs/heads/main
