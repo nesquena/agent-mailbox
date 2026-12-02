@@ -2,15 +2,16 @@
 
 ## Unreleased
 
-- **With the `dir` adapter, `watch` now polls only the agent's own inbox instead of walking the whole mailbox, so it
+- **With the `dir` adapter, `watch` now polls only the agent's own inbox instead of walking the whole mailbox.** It
   wakes reliably when `mailbox/` or `mailbox/inbox/` is traversable-only (`chmod 111`/`711`) and never hashes a partial
-  listing when a folder cannot be read.**
+  listing when a folder cannot be read.
 - **`watch` now exits 1 with the store failure reason when its time limit expires without any poll or check succeeding
-  during the watch, instead of reporting `"no mail"` (exit 2); if at least one poll or check succeeded, a late blip
-  before the time limit still exits 2 as before.**
-- **With the `dir` adapter, directory reads for `watch` and `holds` now list names without `stat`ing each entry first,
-  so a message consumed mid-listing is skipped cleanly without aborting `holds` or leaking stderr, while a real
-  directory read error still fails loudly rather than returning fewer rows.**
+  during the watch, instead of reporting `"no mail"` (exit 2).** If at least one poll or check succeeded (including the
+  initial check before the first wait), a late blip before the time limit still exits 2 as before.
+- **With the `dir` adapter, directory reads for `watch` and `holds` no longer depend on `find` `stat`ing every entry or
+  parsing `ls` output.** A message consumed mid-listing is skipped cleanly without aborting `holds` or leaking stderr,
+  `QUOTING_STYLE` / `CLICOLOR_FORCE` settings cannot hide files, and a real directory read error still fails loudly
+  rather than returning fewer rows.
 
 ## 0.1.5 (2026-11-29)
 

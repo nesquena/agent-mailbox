@@ -1429,11 +1429,15 @@ watch)
             printf '%s\n' "$files" | while IFS= read -r p; do
               b=$(basename "$p"); matches "$MSG_RE" "$b" || continue
               case " $except " in (*" $b "*) ;; (*) echo "$p" ;; esac; done; }
+  polled=0
   inbox_ok "$ME"; last=$(ad_poll "$ROOT/inbox/$ME" 2>/dev/null) || last=""
-  if mail=$(check); then [ -z "$mail" ] || { echo "mail for $ME:"; printf '%s\n' "$mail" | clean; exit 0; }; else last=""; fi
+  if mail=$(check); then
+    [ -z "$mail" ] || { echo "mail for $ME:"; printf '%s\n' "$mail" | clean; exit 0; }
+    [ -z "$last" ] || polled=1
+  else last=""; fi
   # a store it can't reach or read ends the watch loudly after 10 failures in a row, or if max expires without any poll
   # or check succeeding during the watch, so the agent wakes and sees why instead of getting "no mail" (exit 2)
-  start=$(date +%s); fails=0; fail_why=""; polled=0
+  start=$(date +%s); fails=0; fail_why=""
   while [ "$max" -eq 0 ] || [ $(( $(date +%s) - start )) -lt "$max" ]; do
     sleep "$interval"; inbox_ok "$ME"
     if now=$(ad_poll "$ROOT/inbox/$ME" 2>/dev/null) && [ -n "$now" ]; then :; else
