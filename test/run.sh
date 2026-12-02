@@ -4062,7 +4062,8 @@ if up "$R1/pid"; then
     no "the hook copy for a TERM on the watch daily-limit branch has its stop in place" "$(grep -n 'kill -TERM' "$PH")"
   else
     rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid "$R1/pid" "$R1/claiming" "$R1"/deadline*
-    out=$(rewake r1 RHOOK="$PH" AGENT_MAILBOX_REWAKE_INTERVAL=1 AGENT_MAILBOX_REWAKE_MAX=1); rc=$?
+    # (a few seconds of limit, so the hook's own setup can't use it all up and end on the loop-top branch instead)
+    out=$(rewake r1 RHOOK="$PH" AGENT_MAILBOX_REWAKE_INTERVAL=1 AGENT_MAILBOX_REWAKE_MAX=4); rc=$?
     [ "$rc" = 2 ] && printf '%s\n' "$out" | grep -q 'reached its daily limit with no new mail' &&
       [ ! -e "$R1/claiming" ] && [ ! -e "$R1/pid" ] &&
       ok "a TERM after note last on the watch daily-limit branch still exits 2 with the daily-limit note" ||
