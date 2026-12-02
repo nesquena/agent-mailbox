@@ -3,10 +3,11 @@
 ## Unreleased
 
 - **Shell options exported to bash (`BASHOPTS=failglob`, or `SHELLOPTS` with `noglob`, `errexit`, `pipefail`,
-  `noclobber` or `keyword`) no longer break the CLI or the Claude Code wake hook.** They made `agents` and `sent` fail
+  `noclobber` or `keyword`) no longer break the CLI, `install.sh` or the Claude Code hooks.** They made `agents` and `sent` fail
   or list nothing, made every command fail (`keyword`), stopped `send` silently, made the CLI think `ssh-keygen -Y` was
   missing (so mail went out unsigned), dropped or emptied the wake hook's notices, and kept the hook from watching
-  again after its first run (`noclobber`). The CLI and the hook now reset these options at startup.
+  again after its first run (`noclobber`); the Stop guard blocked every stop with no reason (`errexit`) or kept a
+  stale note that stopped the wake hook (`noclobber`). Every script now resets these options at startup.
 
 - **With the `dir` adapter, a stop signal (`INT`, `TERM` or `HUP`) arriving while `send` is writing or signing no longer
   leaves `.tmp.<pid>` or orphaned `.sig` files in the recipient's inbox; once a `reply` or `send --consume` has

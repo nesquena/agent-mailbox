@@ -6451,6 +6451,22 @@ if [ -n "$BASH_BIN" ]; then
 else
   sk "glob options tests (no bash)"
 fi
+# the Stop guard under exported options: a session that never ran watch is let through quietly (errexit), and a
+# blocked stop's note follows the latest stop (noclobber)
+if [ -n "$BASH_BIN" ] && command -v jq >/dev/null 2>&1; then
+  gst="$W/guard-opts"; mkdir -p "$gst/sessions"
+  out=$(printf '{"session_id":"gnone","prompt_id":"q1"}' | env AGENT_MAILBOX_STATE="$gst" SHELLOPTS=errexit "$BASH_BIN" "$ROOTDIR/hooks/claude-watch-guard.sh" 2>&1); rc=$?
+  [ "$rc" = 0 ] && [ -z "$out" ] && ok "the Stop guard lets an unwatched session stop quietly under SHELLOPTS=errexit" ||
+    no "the Stop guard under SHELLOPTS=errexit (exit $rc)" "$out"
+  echo gb > "$gst/sessions/gblk"
+  for q in p1 p2; do
+    printf '{"session_id":"gblk","prompt_id":"%s"}' "$q" | env AGENT_MAILBOX_STATE="$gst" SHELLOPTS=noclobber "$BASH_BIN" "$ROOTDIR/hooks/claude-watch-guard.sh" >/dev/null 2>&1
+  done
+  [ "$(cat "$gst/rewake/gb/gblk/blocked" 2>/dev/null)" = p2 ] && ok "the Stop guard's note follows the latest stop under SHELLOPTS=noclobber" ||
+    no "the Stop guard's note didn't follow the latest stop under SHELLOPTS=noclobber" "blocked=[$(cat "$gst/rewake/gb/gblk/blocked" 2>&1)]"
+else
+  sk "the Stop guard under exported shell options (no bash or no jq)"
+fi
 # a variable named like a bash one in the environment of another shell changes nothing: the option reset never runs
 # what that shell lacks
 if command -v dash >/dev/null 2>&1; then
