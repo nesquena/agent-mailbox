@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **`agent-mailbox watch` stopped by `INT`, `TERM`, or `HUP` while publishing an earlier unpublished git commit now
+  exits 130 instead of 4.** The Claude Code wake hook and supervisor scripts no longer mistake a normal watcher stop
+  during initial sync for a publish failure, while genuine push failures and one-shot commands still exit 4.
+
 - **With the git adapter, a stop signal (`INT`, `TERM` or `HUP`) arriving after a command has committed locally no
   longer exits 130 silently: if the push finished before the stop, the command updates its tracking ref and reports
   success; otherwise it stops at once with exit 4 (saying the change is saved locally and may or may not have reached

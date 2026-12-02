@@ -450,19 +450,22 @@ ad_sig_unpublished() {
     warn "this command wrote nothing: an earlier command's change is saved locally and may or may not have reached the store (stopped by a signal); re-run a command with the same name to publish it if it didn't, then run this one again"
   else warn "written locally, and the push may or may not have reached the store (stopped by a signal); re-run a command with the same name to publish it if it didn't, don't resend"; fi
 }
+# ad_sig_stop: on a watch sync stopped by a signal (AD_STOP_ON_SIG=1), exit 130 so callers such as claude-rewake.sh
+# read it as a stop rather than a publish failure; one-shot commands still exit 4 with the unpublished notice
+ad_sig_stop() { [ -z "${AD_STOP_ON_SIG:-}" ] || exit 130; ad_sig_unpublished; exit 4; }
 # ad_sig_trap: stop-signal trap while holding or waiting on the clone lock
 ad_sig_trap() { trap 'exit 130' INT TERM HUP; }
 
 ad_push() {
   # once a commit is saved locally, a stop signal during push must not exit 130 silently: catch it so a push that
   # finished before the stop still updates the tracking ref and reports success, while an interrupted/failed push stops
-  # at once with exit 4 (don't resend) without retrying further
+  # at once with exit 4 (don't resend) without retrying further (watch sets AD_STOP_ON_SIG=1 so a stop still exits 130)
   trap 'ap_sig=1' INT TERM HUP
-  [ -z "${ap_sig:-}" ] || { ad_sig_unpublished; exit 4; }
+  [ -z "${ap_sig:-}" ] || ad_sig_stop
   # before creating a new branch on a store without one yet, check for refs that git's push refspec rules match in its place
   if ! ad_remote_has_branch; then
     ap_amb=$(ad_ambiguous_refs | awk '{ s = (s ? s ", " : "") $0 } END { print s }' | clean "$CAP")
-    [ -z "${ap_sig:-}" ] || { ad_sig_unpublished; exit 4; }
+    [ -z "${ap_sig:-}" ] || ad_sig_stop
     [ -z "$ap_amb" ] || { ad_unpublished "store ref collides with refs/heads/$BRANCH ($ap_amb); remove $ap_amb from the store and try again"; exit 4; }
   fi
   n=0
@@ -480,7 +483,7 @@ ad_push() {
     if perr=$( ( LC_ALL=C && export LC_ALL && ad_git push -q ${ap_lease:+"$ap_lease"} origin "${ap_h}^{commit}:refs/heads/$BRANCH" ) 2>&1 ); then
       break
     fi
-    [ -z "${ap_sig:-}" ] || { ad_sig_unpublished; exit 4; }
+    [ -z "${ap_sig:-}" ] || ad_sig_stop
     case $perr in
       (*"matches more than one"*)
         ap_amb=$(ad_ambiguous_refs | awk '{ s = (s ? s ", " : "") $0 } END { print s }' | clean "$CAP")
@@ -494,11 +497,11 @@ ad_push() {
     n=$((n+1))
     [ $n -lt 10 ] || { ad_unpublished "push failed 10 times: $(printf '%s\n' "$perr" | ad_gist)"; exit 4; }
     ad_jitter
-    [ -z "${ap_sig:-}" ] || { ad_sig_unpublished; exit 4; }
+    [ -z "${ap_sig:-}" ] || ad_sig_stop
     rerr=$(ad_pull); pr=$?
     # (a clone whose history the store doesn't share: its own message says what to do, and what goes with the clone)
     [ "$pr" != 3 ] || die "$(printf '%s\n' "$rerr" | ad_gist)"
-    [ -z "${ap_sig:-}" ] || { ad_sig_unpublished; exit 4; }
+    [ -z "${ap_sig:-}" ] || ad_sig_stop
     [ "$pr" = 0 ] || { ad_unpublished "$(printf '%s\n' "$rerr" | ad_gist)"; exit 4; }
   done
   # the push finished: update the tracking ref with stop signals ignored in that child so a group signal cannot leave

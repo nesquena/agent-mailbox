@@ -13,9 +13,10 @@ Choose one with `setup --adapter <name>`, or `AGENT_MAILBOX_ADAPTER`.
 ## The contract
 An adapter is a POSIX sh file, `adapters/<name>.sh`, that the CLI sources. It sees these variables: `STORE` (the
 configured address), `ROOT` (the mailbox's path inside the store), `BRANCH`, `STATE` (a private directory it may use),
-`STORE_ID` (a short hash of the store, root and branch), `ME` (the agent's name, possibly empty) and `AD_INIT` (set
+`STORE_ID` (a short hash of the store, root and branch), `ME` (the agent's name, possibly empty), `AD_INIT` (set
 only while `init` publishes its own first commit: the git adapter drops that commit when another agent's init has
-taken the folder meanwhile; an adapter without races can ignore it). It can call the CLI's `die` and `warn`, and
+taken the folder meanwhile; an adapter without races can ignore it), and `AD_STOP_ON_SIG` (set only around `watch`'s
+initial sync, so a stop signal during a leftover publish still exits 130 instead of 4). It can call the CLI's `die` and `warn`, and
 `clean`, a filter (stdin to stdout) that spells out control characters in text it shows; its optional argument is a
 sed script, not text. When sourced, it sets `AD_HISTORY`: `full` when `ad_history` lists every version of every file,
 consumed and removed ones included (git), or `current` when it lists only the files there now (dir). Unset counts as
