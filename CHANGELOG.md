@@ -6,7 +6,7 @@
   the Claude Code hooks now run the CLI from `cli/agent-mailbox` through `sh` when execute bits are missing.** Download
   the zip from a GitHub release (or build it with `sh scripts/claude-ai-package.sh <ref> <out-dir>`), upload it under
   My Uploads on claude.ai, and replace it with each new release's zip (account uploads don't update themselves). Both
-  hooks now also print `sh <path>` in their wake and guard notices when the CLI isn't executable.
+  hooks, and `doctor`'s re-arm command, now also print `sh <path>` when the CLI isn't executable.
 
 - **With the git adapter, if a command is killed right after setting aside a conflicting unpublished commit under
   `refs/agent-mailbox/stuck/<n>` and before printing its warning, the next command now announces that set-aside commit

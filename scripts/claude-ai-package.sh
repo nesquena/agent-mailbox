@@ -33,6 +33,10 @@ unset $(git rev-parse --local-env-vars 2>/dev/null)
 commit=$(git -C "$repo" rev-parse --verify "${ref}^{commit}" 2>/dev/null) ||
   die "can't resolve commit for '$ref'"
 
+# a commit from before this script has hooks that only look for bin/, so its zip would never wake
+git -C "$repo" cat-file -e "$commit:scripts/claude-ai-package.sh" 2>/dev/null ||
+  die "$commit predates the claude.ai package: build from a commit that has scripts/claude-ai-package.sh"
+
 ver=$(git -C "$repo" show "$commit:bin/agent-mailbox" 2>/dev/null |
   sed -n 's/^VERSION=\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)$/\1/p' | head -n 1)
 [ -n "$ver" ] || die "can't read VERSION from $commit:bin/agent-mailbox"
@@ -47,7 +51,8 @@ tmp=$(CDPATH= cd -P -- "$tmp" && pwd -P) && [ -n "$tmp" ] || die "can't resolve 
 trap 'rm -rf "$tmp"' EXIT
 trap 'exit 130' INT TERM HUP
 
-git -C "$repo" archive --format=tar -o "$tmp/tree.tar" "${commit}^{commit}" ||
+# the scripts must keep LF line ends whatever the builder's git settings
+git -c core.autocrlf=false -c core.eol=lf -C "$repo" archive --format=tar -o "$tmp/tree.tar" "${commit}^{commit}" ||
   die "git archive failed for $commit"
 mkdir -p "$tmp/stage" || die "can't create staging folder"
 tar -xf "$tmp/tree.tar" -C "$tmp/stage" || die "tar extract failed"

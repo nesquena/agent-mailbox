@@ -8760,11 +8760,28 @@ ln -s "$(command -v git)" "$T/nozip/git"
 sh_bin=$(command -v "$SH")
 expect "claude-ai-package.sh fails clearly when zip is missing" 1 "zip" \
   env PATH="$T/nozip" TMPDIR="$T/tmp" "$sh_bin" "$PKG" HEAD "$T/out"
-expect "claude-ai-package.sh fails cleanly on an unknown git ref" 1 "can't resolve commit" \
-  env TMPDIR="$T/tmp" "$SH" "$PKG" no-such-ref-claude-ai "$T/out"
 
 if command -v zip >/dev/null 2>&1 && command -v unzip >/dev/null 2>&1 &&
    git -C "$ROOTDIR" rev-parse --verify "HEAD^{commit}" >/dev/null 2>&1; then
+  expect "claude-ai-package.sh fails cleanly on an unknown git ref" 1 "can't resolve commit" \
+    env TMPDIR="$T/tmp" "$SH" "$PKG" no-such-ref-claude-ai "$T/out"
+  # a commit from before the package script: its hooks only know bin/
+  pre=$(git -C "$ROOTDIR" log --format=%H -n 1 --diff-filter=A -- scripts/claude-ai-package.sh 2>/dev/null)
+  if [ -n "$pre" ] && git -C "$ROOTDIR" rev-parse -q --verify "$pre^^{commit}" >/dev/null 2>&1; then
+    expect "claude-ai-package.sh refuses a commit from before it" 1 "predates the claude.ai package" \
+      env TMPDIR="$T/tmp" "$SH" "$PKG" "$pre^" "$T/out-pre"
+  else
+    sk "claude-ai-package.sh on a commit from before it (history not available)"
+  fi
+  # the builder's line-end settings don't reach the scripts
+  printf '[core]\n\tautocrlf = true\n' > "$T/crlf.gitconfig"
+  if TMPDIR="$T/tmp" GIT_CONFIG_GLOBAL="$T/crlf.gitconfig" "$SH" "$PKG" HEAD "$T/out-crlf" >/dev/null 2>&1 &&
+     mkdir -p "$T/unzip-crlf" && unzip -q "$T/out-crlf/agent-mailbox-$ver-claude-ai.zip" cli/agent-mailbox -d "$T/unzip-crlf" &&
+     ! LC_ALL=C grep -q "$(printf '\r')" "$T/unzip-crlf/cli/agent-mailbox"; then
+    ok "claude-ai-package.sh keeps LF line ends with core.autocrlf=true"
+  else
+    no "claude-ai-package.sh with core.autocrlf=true built CRLF scripts or failed"
+  fi
   pout=$(TMPDIR="$T/tmp" "$SH" "$PKG" HEAD "$T/out" 2>&1); prc=$?
   Z="$(CDPATH= cd -P -- "$T/out" && pwd -P)/agent-mailbox-$ver-claude-ai.zip"
   if [ "$prc" = 0 ] && [ -f "$Z" ]; then
@@ -8820,6 +8837,17 @@ if command -v zip >/dev/null 2>&1 && command -v unzip >/dev/null 2>&1 &&
   echo "zip git hi" | env HOME="$W/home-cag" "$SH" "$U/cli/agent-mailbox" send cag zgit-1 - >/dev/null 2>&1
   expect "unzipped cli/agent-mailbox resolves git adapter without exec bits" 0 "zgit-1\.md" \
     env HOME="$W/home-cag" "$SH" "$U/cli/agent-mailbox" read
+
+  # doctor's re-arm command, for a session that ran watch but has no watcher, runs the non-exec CLI with sh
+  env HOME="$W/home-caz" AGENT_MAILBOX_SESSION=sz2 "$SH" "$U/cli/agent-mailbox" watch 1 1 >/dev/null 2>&1
+  zd=$(env PATH="$NOPATH" HOME="$W/home-caz" AGENT_MAILBOX_SESSION=sz2 "$SH" "$U/cli/agent-mailbox" doctor 2>&1 |
+    sed -n 's/.*as a background command: //p')
+  zdcmd=$(printf '%s\n' "$zd" | sed 's/ --config .*//; s/ --as .*//')
+  case "$zdcmd" in
+    ("sh '"*"/cli/agent-mailbox'") expect "unzipped doctor's re-arm command runs the CLI with exec bits stripped" 0 \
+      "^agent-mailbox $ver \(protocol 1\)\$" env HOME="$W/home-caz" "$SH" -c "$zdcmd --version" ;;
+    (*) no "unzipped doctor's re-arm command doesn't run the non-exec CLI with sh" "$zd" ;;
+  esac
 
   # rewake hook inside the unzipped non-exec tree finds cli/agent-mailbox, wakes, and its printed lookup runs --version + read
   env HOME="$W/home-caz" AGENT_MAILBOX_SESSION=sz1 "$SH" "$U/cli/agent-mailbox" watch 1 1 >/dev/null 2>&1
