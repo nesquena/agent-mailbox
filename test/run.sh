@@ -1764,8 +1764,8 @@ agent-mailbox: another agent-mailbox command (pid 1) x" "$SH" "$CLI" doctor
   echo real | as rw1 send rw3 real-s1 - >/dev/null 2>&1
   out=$(as rw3 list 2>&1); rc=$?
   [ "$rc" = 0 ] && printf '%s\n' "$out" | grep -q "rw1-real-s1\.md" &&
-    ! printf '%s\n' "$out" | grep -q "extra-e" &&
-    printf '%s\n' "$out" | grep -q "the store's branch was rewound; 1 commit(s) the store's branch no longer has were dropped from this copy, not republished" &&
+    ! printf '%s\n' "$out" | grep -q "rw1-extra-e\.md" &&
+    printf '%s\n' "$out" | grep -q "the store's branch was rewound; 1 commit(s) the store's branch no longer has were dropped from this copy, not republished (extra-e)" &&
     ! printf '%s\n' "$out" | grep -q "publishing" &&
     ok "diverged rewind drops the old ref's commit and reads the restored store's branch" ||
     no "diverged rewind failed or republished E (exit $rc)" "$out"
@@ -1905,6 +1905,107 @@ exec "$real" "$@"
     ok "ad_push does not use --force-with-lease when HEAD does not descend from origin/main" ||
     no "ad_push overwrote the store from a non-descendant HEAD" "$(git --git-dir="$S" rev-parse refs/heads/main) vs $t_oid"
   git -C "$Crw3" reset -q --hard "$t_oid"
+  # (j) send whose store branch is deleted between sync and push exits 4 with consistent recovery advice (not both
+  # "delete <clone>" and "don't resend"), does not recreate the branch, and restoring the branch publishes the message
+  r_pre_j=$(git --git-dir="$S" rev-parse refs/heads/main)
+  mkdir -p "$T/delpush"
+  printf '#!/bin/sh
+real="%s"; store="%s"; stamp="%s/done"
+case " $* " in
+  (*" push "*)
+    if [ ! -e "$stamp" ]; then
+      : > "$stamp"
+      "$real" --git-dir="$store" update-ref -d refs/heads/main
+    fi ;;
+esac
+exec "$real" "$@"
+' "$(command -v git)" "$S" "$T/delpush" > "$T/delpush/git"
+  chmod +x "$T/delpush/git"
+  out=$(echo delsend | env PATH="$T/delpush:$PATH" HOME="$W/home-rw1" "$SH" "$CLI" send rw2 del-mid - 2>&1); rc=$?
+  [ "$rc" = 4 ] &&
+    printf '%s\n' "$out" | grep -q "the store no longer has the branch main" &&
+    printf '%s\n' "$out" | grep -q "keep .* and re-run" &&
+    printf '%s\n' "$out" | grep -q "delete .* and send again" &&
+    ! printf '%s\n' "$out" | grep -q "don't resend" &&
+    ! git --git-dir="$S" show-ref -q --verify refs/heads/main &&
+    ok "send whose store branch is deleted between sync and push exits 4 with consistent recovery advice" ||
+    no "branch-deleted mid-send failed or contradicted itself (exit $rc)" "$out | refs=$(git --git-dir="$S" show-ref)"
+  git --git-dir="$S" update-ref refs/heads/main "$r_pre_j"
+  expect "keeping the clone and re-running after the branch is restored publishes the saved send" 0 "publishing 1 commit" as rw1 agents
+  expect "rw2 receives the message saved when the branch was deleted mid-send" 0 "rw1-del-mid\.md" as rw2 list
+  # (k) kill between ad_pull's fetch and rebase keeps refs/remotes/origin/main at pre so the next command still drops
+  # the rewound commit instead of republishing it
+  r_pre_k=$(git --git-dir="$S" rev-parse refs/heads/main)
+  echo dropkill | as rw1 send rw2 drop-kill - >/dev/null 2>&1
+  as rw2 list >/dev/null 2>&1
+  k_pre=$(git --git-dir="$S" rev-parse refs/heads/main)
+  git -C "$T/admin" fetch -q && git -C "$T/admin" reset -q --hard "$r_pre_k" && git -C "$T/admin" push -q --force origin main
+  mkdir -p "$T/killrb"
+  printf '#!/bin/sh
+real="%s"; kp="%s/pid"; stamp="%s/done"
+case " $* " in
+  (*" rebase "*)
+    if [ ! -e "$stamp" ]; then
+      : > "$stamp"
+      p=$(cat "$kp" 2>/dev/null)
+      gp=$(ps -o ppid= -p "$PPID" 2>/dev/null | tr -d " ")
+      [ -z "$gp" ] || kill -KILL "$gp" 2>/dev/null
+      [ -z "$p" ] || kill -KILL "$p" 2>/dev/null
+      kill -KILL "$PPID" 2>/dev/null
+      exit 137
+    fi ;;
+esac
+exec "$real" "$@"
+' "$(command -v git)" "$T/killrb" "$T/killrb" > "$T/killrb/git"
+  chmod +x "$T/killrb/git"
+  env PATH="$T/killrb:$PATH" HOME="$W/home-rw2" "$SH" -c 'echo $$ > "$1"; exec "$2" "$3" list' _ "$T/killrb/pid" "$SH" "$CLI" >/dev/null 2>&1
+  [ -e "$T/killrb/done" ] && [ "$(git -C "$Crw2" show-ref --verify -s refs/remotes/origin/main)" = "$k_pre" ] &&
+    ok "a kill between ad_pull fetch and rebase leaves refs/remotes/origin/main at pre" ||
+    no "kill between fetch and rebase moved refs/remotes/origin/main" "done=$(ls "$T/killrb/done" 2>&1) origin=$(git -C "$Crw2" show-ref --verify -s refs/remotes/origin/main) want=$k_pre"
+  out=$(as rw2 agents 2>&1); rc=$?
+  [ "$rc" = 0 ] &&
+    printf '%s\n' "$out" | grep -q "the store's branch was rewound; 1 commit(s) the store's branch no longer has were dropped from this copy, not republished" &&
+    ! printf '%s\n' "$out" | grep -q "publishing" &&
+    [ "$(git --git-dir="$S" rev-parse refs/heads/main)" = "$r_pre_k" ] &&
+    [ -z "$(git --git-dir="$S" ls-tree -r --name-only main | grep drop-kill)" ] &&
+    ok "and the next command after a mid-sync kill still drops the rewound commit instead of republishing" ||
+    no "next command after mid-sync kill republished or missed rewind (exit $rc)" "$out | tip=$(git --git-dir="$S" rev-parse refs/heads/main)"
+  # (l) rewind warning lists dropped commit subjects (cleaned and capped), and says "send again" only for commits
+  # made by this clone
+  r_pre_l=$(git --git-dir="$S" rev-parse refs/heads/main)
+  echo own1 | as rw1 send rw2 own-drop - >/dev/null 2>&1
+  as rw2 list >/dev/null 2>&1
+  git -C "$T/admin" fetch -q && git -C "$T/admin" reset -q --hard "$r_pre_l" && git -C "$T/admin" push -q --force origin main
+  out1=$(as rw1 agents 2>&1); rc1=$?
+  [ "$rc1" = 0 ] &&
+    printf '%s\n' "$out1" | grep -q "mail(to-rw2): own-drop" &&
+    printf '%s\n' "$out1" | grep -q "1 of them were made by this clone: send again" &&
+    ok "rewind warning names dropped commit subject and says send again when this clone made it" ||
+    no "own dropped commit warning missing subject or send again (exit $rc1)" "$out1"
+  out2=$(as rw2 agents 2>&1); rc2=$?
+  [ "$rc2" = 0 ] &&
+    printf '%s\n' "$out2" | grep -q "mail(to-rw2): own-drop" &&
+    ! printf '%s\n' "$out2" | grep -q "send again" &&
+    ok "rewind warning lists another agent's dropped subject without saying send again" ||
+    no "other agent's dropped commit warning wrong (exit $rc2)" "$out2"
+  # control characters and long subjects from the store are cleaned and capped in the rewind warning
+  r_pre_lc=$(git --git-dir="$S" rev-parse refs/heads/main)
+  git -C "$T/admin" fetch -q && git -C "$T/admin" reset -q --hard "$r_pre_lc"
+  longs="subj-$(printf 'a%.0s' $(seq 1 240))"
+  printf 'x\n' > "$T/admin/mailbox/inbox/rw2/note-esc.txt"
+  git -C "$T/admin" add mailbox/inbox/rw2/note-esc.txt
+  git -C "$T/admin" -c user.name=ext -c user.email=ext@example.invalid commit -qm "$(printf '\033[31m%s' "$longs")"
+  git -C "$T/admin" push -q origin main
+  as rw2 list >/dev/null 2>&1
+  git -C "$T/admin" reset -q --hard "$r_pre_lc" && git -C "$T/admin" push -q --force origin main
+  outc=$(as rw2 agents 2>&1); rcc=$?
+  rwline=$(printf '%s\n' "$outc" | grep "the store's branch was rewound")
+  [ "$rcc" = 0 ] && [ -n "$rwline" ] &&
+    printf '%s\n' "$rwline" | grep -q '\\x1b\[31msubj-' &&
+    printf '%s\n' "$rwline" | grep -q '\.\.\.)' &&
+    ! printf '%s\n' "$rwline" | LC_ALL=C grep -q "$(printf '\033')" &&
+    ok "rewind warning escapes control bytes and caps long dropped commit subjects" ||
+    no "rewind warning did not clean/cap dropped subject (exit $rcc)" "$outc"
   }
   section git-foreign-history sec_git_foreign_history git
 

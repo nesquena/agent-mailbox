@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- **Git rewind recovery now survives a kill mid-sync, lists dropped commit subjects, and gives consistent advice when
+  a store branch is deleted mid-send.** `ad_pull` fetches into `refs/agent-mailbox/fetched` and advances
+  `refs/remotes/origin/<branch>` only once the reset or rebase completes, so a command killed between fetch and rebase
+  no longer loses the rewind record and republishes dropped commits. The rewind warning now lists the dropped commits'
+  subjects (cleaned and capped) and notes when any of them were made by this clone so you can send them again. When
+  the store's mailbox branch is deleted between sync and push, the exit-4 warning separates restoring the branch
+  (keep the clone and re-run) from a re-created branch (delete the clone and send again), instead of pairing
+  `"delete <clone>"` with `"don't resend"`.
+
 ## 0.1.5 (2026-11-29)
 
 The git adapter reads its clone's current commit by id, uses only the store's exact mailbox branch, and no longer
