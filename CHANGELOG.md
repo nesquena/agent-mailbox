@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **When the Claude Code plugin's rewake hook watches multiple stores and the outer hook process dies before printing a
+  store's watcher error, the error now stays pending (like mail) so the next hook run still announces it instead of
+  suppressing it as already reported.**
+
 - **With the `dir` adapter, a stop signal (`INT`, `TERM` or `HUP`) arriving while `send` is writing or signing no longer
   leaves `.tmp.<pid>` or orphaned `.sig` files in the recipient's inbox; once a `reply` or `send --consume` has
   landed its new message, stop signals are ignored through the local removal(s) and final `"sent ..."` line so the

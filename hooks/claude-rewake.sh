@@ -107,13 +107,14 @@ if [ "$n" -ge 2 ]; then
   while IFS= read -r l; do i=$((i+1)); split "$l"
     sh "$0" --store "$store" "$name" "$conf" < "$each/in" > /dev/null 2> "$each/err.$i" & kids="$kids $!:$i"
   done < "$each/list"
-  # (a run that's been waited for answers no more; one still running is stopped, then waited for. Only the mail its
-  # own runs that woke the session left pending is recorded as woken for: another hook's is that hook's to record)
+  # (a run that's been waited for answers no more; one still running is stopped, then waited for. Only the mail or error
+  # its own runs that woke the session left pending is recorded: another hook's is that hook's to record)
   finish() { trap '' TERM INT HUP; for k in $kids; do kill "${k%%:*}" 2>/dev/null; done
     for k in $kids; do wait "${k%%:*}" 2>/dev/null; [ $? != 2 ] || won="$won ${k#*:}"; done
     for f in "$each"/err.*; do [ ! -s "$f" ] || cat "$f" >&2; done
     [ "$1" != 2 ] || for j in $won; do d=$(sed -n "${j}p" "$each/dirs")
-      [ ! -f "$d/pending" ] || { cat "$d/pending" >> "$d/woke" && rm -f "$d/pending"; }; done
+      [ ! -f "$d/pending" ] || { cat "$d/pending" >> "$d/woke" && rm -f "$d/pending"; }
+      [ ! -f "$d/pending-error" ] || mv -f "$d/pending-error" "$d/error"; done
     rm -rf "$each"; exit "$1"; }
   won=""; trap 'finish 0' TERM INT HUP
   # (and once the shell Claude Code started this hook through is gone, as a single store's run stops then)
@@ -290,8 +291,8 @@ rm -f "$run/deadline"
 # (a stop between clearing held and the unclaim, one builtin's time, leaves the mutex, which the next hook clears after
 # a minute; clearing held after the unclaim instead would let cleanup remove a mutex another hook had just taken)
 printf '%s %s %s\n' $$ "$sid" "$ccpid" > "$run/pid.new" && mv -f "$run/pid.new" "$run/pid"; held=""; unclaim
-# (mail an earlier run left pending, never passed on, wakes the session again)
-rm -f "$run/pending"
+# (mail or an error an earlier run left pending, never passed on, wakes the session again)
+rm -f "$run/pending" "$run/pending-error"
 set -- --as "$name"; [ -z "$conf" ] || set -- --config "$conf" "$@"
 # word <text>: <text> as one shell word, quoted unless it's only characters the shell reads literally
 word() { case "$1" in (*[!A-Za-z0-9_./@%+:,-]*|'') printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")" ;; (*) printf '%s' "$1" ;; esac; }
@@ -394,8 +395,11 @@ while :; do
   ek=$(printf '%s' "$err" | sed -E 's/[0-9]+([.:][0-9]+)* ?(tries|try|ms|milliseconds?|seconds?|s|minutes?|m)([^A-Za-z]|$)/N \2\3/g')
   if [ "$rc" -le 128 ] && [ "$ek" != "$(cat "$run/error" 2>/dev/null)" ]; then
     trap '' TERM INT HUP
-    printf '%s' "$ek" > "$run/error"; note last
+    note last
     printf '%s\n' "agent-mailbox: the watcher for $name can't go on (exit $rc). See why: $(cmd) agents, or the watcher's last output in $(word "$run/out"). It keeps retrying quietly; tell your human." >&2
+    # (a run for one of several stores leaves the error pending, for the hook that started it to record once it has
+    # passed the wake on)
+    if [ -n "$kid" ]; then printf '%s' "$ek" > "$run/pending-error"; else printf '%s' "$ek" > "$run/error"; fi
     exit 2
   fi
   [ $(( $(date +%s) - start )) -lt "$max" ] || { trap '' TERM INT HUP; note last
