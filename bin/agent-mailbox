@@ -259,7 +259,10 @@ is_watcher() { case "$1" in ''|*[!0-9]*) return 1 ;; esac
 # renamed over it only once that write succeeds, so a reader never sees half of one. Records are advisory
 # (watch's health, read's and consume's activity): a write that fails (a full or read-only folder, a size limit, a
 # folder in the way, a record it can't read) leaves the record as it was, says nothing, and never changes the
-# command's output or status
+# command's output or status. ceiling: there's no lock, so two writes to one record at once (a watcher starting as
+# the last one writes its report; a read and a consume under one name at the same moment) can lose one's keys, the
+# last rename winning: at worst a time is lost until the next write, and doctor may warn once. A lock in run/ (as the
+# git adapter takes on its clone), taken with a short wait and skipped on timeout, is the upgrade
 rec_put() { rp_f=$1; shift; rp_t="${rp_f%/*}/.${rp_f##*/}.tmp.$$"
   ( trap '' XFSZ; set -C; [ ! -d "$rp_f" ] || exit 1
     mkdir -p "${rp_f%/*}" && rm -f "$rp_t" || exit 1
@@ -269,8 +272,9 @@ rec_put() { rp_f=$1; shift; rp_t="${rp_f%/*}/.${rp_f##*/}.tmp.$$"
       if [ -f "$rp_f" ] && [ ! -L "$rp_f" ]; then grep -Ev "^(${rp_k#|})( |\$)" "$rp_f"; [ $? -le 1 ]; fi) || exit 1
     printf '%s\n' "$rp_c" > "$rp_t" && mv -f "$rp_t" "$rp_f"
   ) >/dev/null 2>&1 || rm -f "$rp_t" 2>/dev/null; return 0; }
-# rec_get <file> <key>: that key's value in a record rec_put wrote (empty when there's none, or no record)
-rec_get() { [ -L "$1" ] || sed -n "s/^$2 //p" "$1" 2>/dev/null | head -n 1; }
+# rec_get <file> <key>: that key's value in a record rec_put wrote (empty when there's none, or no record). Only a
+# regular file is read: a link, or a FIFO or device someone put at the path, which could block or lead elsewhere, isn't
+rec_get() { [ -f "$1" ] && [ ! -L "$1" ] || return 0; sed -n "s/^$2 //p" "$1" 2>/dev/null | head -n 1; }
 # rec_time <file> <key>: that key's first word, when it's a time (seconds since the epoch); status 1 otherwise
 rec_time() { rt_v=$(rec_get "$1" "$2"); rt_v=${rt_v%% *}; matches '^[0-9]{1,12}$' "$rt_v" && echo "$rt_v"; }
 # ago <time>: how long ago that was, roughly ("40 s", "6 min", "3 h", "2 d")
@@ -1613,12 +1617,15 @@ doctor)
         if [ "$f" = 0 ] && st=$(rec_time "$hf" started) && [ $(( $(date +%s) - st )) -gt $((3 * iv)) ]; then
           echo "warn it started $(ago "$st") ago, more than 3 polls ago: the watcher may be stuck; stop it and run watch again"; fi
       fi
-      if [ "$f" -gt 0 ] && lt=$(rec_time "$hf" last_error); then le=$(rec_get "$hf" last_error)
-        echo "warn its last $f polls failed (${le#* }, $(ago "$lt") ago); after 10 in a row it stops"
+      if [ "$f" -gt 0 ] && lt=$(rec_time "$hf" last_error); then le=$(rec_get "$hf" last_error | clean "$CAP")
+        # (printf, not echo: some shells' echo turns the escaped text's \xNN back into the byte)
+        printf 'warn its last %s polls failed (%s, %s ago); after 10 in a row it stops\n' "$f" "${le#* }" "$(ago "$lt")"
       fi
       [ -z "$lm" ] || { mn=$(rec_get "$hf" last_mail | cut -d' ' -f2); matches '^[0-9]{1,6}$' "$mn" || mn="?"
         echo "info a watcher last reported mail for $ME $(ago "$lm") ago ($mn message$([ "$mn" = 1 ] || echo s))"; }
-    elif [ -n "$hp" ] && [ -n "$wp" ]; then echo "info the watcher's health record names pid $hp, which isn't this store's running watcher, so it's stale"
+    elif [ -n "$hp" ] && [ -n "$wp" ]; then
+      if matches '^[0-9]{1,10}$' "$hp"; then echo "info the watcher's health record names pid $hp, which isn't this store's running watcher, so it's stale"
+      else echo "info the watcher's health record doesn't name a pid, so it's stale"; fi
     fi
     # mail a watcher reported that still waits 10 minutes later, with nothing read, consumed or sent here since (any of
     # them shows the agent was awake), may mean the agent didn't wake. It's judged on the mail that was reported, so mail
@@ -1630,7 +1637,10 @@ doctor)
       for k in last_read last_consume last_send; do if t=$(rec_time "$af" $k) && [ "$t" -gt "$la" ]; then la=$t; fi; done
       if [ "$la" -lt "$lm" ]; then
         mf=" $(rec_get "$hf" mail_files) "
-        n=$( load_adapter >/dev/null 2>&1 && inbox_files "$ME" 2>/dev/null | while IFS= read -r p; do
+        # (as for the sync above, another command working in the copy is waited for only a few seconds: then nothing
+        # is counted, and nothing said)
+        n=$( AGENT_MAILBOX_LOCK_WAIT=5; export AGENT_MAILBOX_LOCK_WAIT
+          load_adapter >/dev/null 2>&1 && inbox_files "$ME" 2>/dev/null | while IFS= read -r p; do
           case "$mf" in (*" ${p##*/} "*) echo x ;; esac; done | grep -c . )
         if matches '^[0-9]+$' "$n" && [ "$n" -gt 0 ]; then
           if [ ! -d "$af" ] && [ -w "$STATE/run" ] && { [ ! -e "$af" ] || [ -w "$af" ]; }; then

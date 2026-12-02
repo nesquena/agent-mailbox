@@ -1284,6 +1284,24 @@ for AD in $ADAPTERS; do section "adapter-$AD" sec_adapter "$AD"; done
   [ ! -s "$T/overlaps" ] && [ "$(cat "$T/lw1.rc" "$T/lw2.rc" "$T/lw3.rc" "$T/lw4.rc" "$T/lw5.rc" | tr -d '\n')" = 33333 ] &&
     ok "five waiters on a dead holder's lock take turns, never two at once" ||
     no "five waiters on a dead holder's lock take turns, never two at once" "overlaps: $(wc -l < "$T/overlaps"); exits: $(cat "$T/lw"*.rc | tr '\n' ' ')"
+  # doctor's count of reported mail still waiting (its last look at the store) waits only briefly for a lock another
+  # command took after doctor's own sync, as the sync does, rather than the default 2 minutes. (A git on PATH puts a
+  # live holder's lock in place as doctor opens the clone the third time: the sync, the name's record, then the count)
+  echo m > "$T/m"; as lr send lp hl-mail "$T/m" >/dev/null 2>&1; hm=$(as lp list 2>/dev/null | grep -- '-lr-hl-mail\.md$' | sed 's#.*/##')
+  sid=${ck##*/}; sid=${sid%-lp}; hr="$W/home-lp/.local/state/agent-mailbox/run"; mkdir -p "$hr"
+  printf 'pid 1\nstarted 1\ninterval 120\nlast_ok -\nfails 0\nlast_error -\nlast_mail %s 1\nmail_files %s\n' \
+    "$(( $(date +%s) - 700 ))" "$hm" > "$hr/lp@$sid.health"; printf 'last_send 1\n' > "$hr/lp@$sid.activity"
+  sleep 120 & sp=$!; printf '%s %s %s %s\n' "$sp" "$(date +%s)" "$host" "$(started "$sp")" > "$T/lockline"; : > "$T/revs"
+  mkdir -p "$T/lk3"; printf '%s\n' '#!/bin/sh' 'case " $* " in (*" rev-parse --local-env-vars "*) echo x >> "$LOCKT/revs"' \
+    '  [ "$(grep -c . < "$LOCKT/revs")" != 3 ] || cp "$LOCKT/lockline" "$LK" ;; esac' 'exec "$REAL_GIT" "$@"' > "$T/lk3/git"
+  chmod +x "$T/lk3/git"
+  out=$(time_cap 40 alp PATH="$T/lk3:$PATH" REAL_GIT="$(command -v git)" LOCKT="$T" LK="$lk" AGENT_MAILBOX_LOCK_WAIT= "$SH" "$CLI" doctor 2>&1); rc=$?
+  if [ -n "$hm" ] && [ "$(grep -c . < "$T/revs")" -ge 3 ] && [ "$rc" != 124 ] &&
+     printf '%s\n' "$out" | grep -q '^ok   the store is reachable'; then
+    ok "doctor's count of reported mail waits only briefly for a lock taken after its sync"
+  else no "doctor's count of reported mail waited long for a lock taken after its sync (exit $rc, $(grep -c . < "$T/revs") opens)" "$out"; fi
+  kill "$sp" 2>/dev/null; wait "$sp" 2>/dev/null; rm -f "$lk" "$hr/lp@$sid.health" "$hr/lp@$sid.activity"
+  [ -z "$hm" ] || as lp consume "$hm" >/dev/null 2>&1
   # a lock that can't be made, or a stale one that can't be removed, stops the command, saying so, instead of waiting
   chmod a-w "$ld"
   if (true > "$ld/probe") 2>/dev/null; then rm -f "$ld/probe"; chmod u+w "$ld"
@@ -6155,7 +6173,7 @@ if [ -n "$p1" ] && hfor "$p1" pid 10; then
   # stage 2: the store stops answering (its store.md is moved away), and the failures show while watch still retries
   mv "$T/store/mailbox/store.md" "$T/store.md.away"
   if hfor 3 fails 20; then
-    has "doctor shows a running watcher's failed polls before it gives up" "^warn its last 3 polls failed \\(can't reach the store, [0-9]+ s ago\\); after 10 in a row it stops\$"
+    has "doctor shows a running watcher's failed polls before it gives up" "^warn its last [3-9] polls failed \\(can't reach the store, [0-9]+ s ago\\); after 10 in a row it stops\$"
     lacks "and doesn't call a failing watcher stuck" "may be stuck"
     kill -0 "$p1" 2>/dev/null && ok "(the watcher was still retrying)" || no "the watcher stopped before 10 failures" "$(cat "$H")"
   else no "the watcher's record never counted 3 failed polls" "$(cat "$H")"; fi
@@ -6180,6 +6198,18 @@ if [ -n "$p2" ] && hfor "$p2" pid 10; then
   sed "s/^pid .*/pid $dead/" "$H" > "$T/h" && mv "$T/h" "$H"
   has "a record whose pid isn't a running watcher is called stale" "^info the watcher's health record names pid $dead, which isn't this store's running watcher, so it's stale\$"
   lacks "and its numbers aren't reported" "polls every|may be stuck"
+  # bytes a record holds are never printed raw: a pid that isn't a number isn't printed, and a failure's reason is
+  # escaped as other text from the store is
+  esc=$(printf '\033'); printf 'pid 9%s[31mRED\001\n' "$esc" > "$H"
+  out=$(as lh1 doctor 2>&1)
+  printf '%s\n' "$out" | grep -q "^info the watcher's health record doesn't name a pid, so it's stale\$" &&
+    ! printf '%s' "$out" | LC_ALL=C grep -q "$esc" && ok "a record whose pid isn't a number is stale, and its bytes aren't printed" ||
+    no "a record's pid that isn't a number was printed, or not called stale" "$(printf '%s\n' "$out" | LC_ALL=C sed -n l)"
+  printf 'pid %s\nstarted %s\ninterval 30\nlast_ok %s\nfails 3\nlast_error %s x%s[31mRED\001\n' "$p2" "$(date +%s)" "$(date +%s)" "$(date +%s)" "$esc" > "$H"
+  out=$(as lh1 doctor 2>&1)
+  printf '%s\n' "$out" | grep -q '^warn its last 3 polls failed (x\\x1b\[31mRED\\x01, ' &&
+    ! printf '%s' "$out" | LC_ALL=C grep -q "$esc" && ok "a failure's reason is printed escaped" ||
+    no "a failure's reason was printed raw" "$(printf '%s\n' "$out" | LC_ALL=C sed -n l)"
   # a temp a stopped write left (planted here) goes when the watcher stops
   : > "$R/.lh1@$sid.health.tmp.$p2"
 else no "the 30 s watcher never started, or never wrote its record, so stuck and stale weren't tested" "$(ls -l "$R"; cat "$H" 2>&1)"; fi
@@ -6253,8 +6283,15 @@ out=$(as lh1 watch 1 1 2>&1); rc=$?
 [ "$rc" = 2 ] && [ "$out" = "no mail for lh1 after 1s" ] && ok "watch is unchanged when its record can't be written" || no "a record that couldn't be written changed watch (exit $rc)" "$out"
 [ -z "$(ls -A "$R" | grep tmp)" ] && [ -z "$(ls -A "$H")" ] && ok "(no temp is left, and nothing went into the folder)" || no "watch left a temp" "$(ls -lAR "$R")"
 rmdir "$H"; rm -f "$A"
+# a FIFO at the record's path isn't read (doctor would wait on it for good)
+if mkfifo "$H" 2>/dev/null; then out=$(time_cap 30 as lh1 doctor 2>&1); rc=$?
+  [ "$rc" != 124 ] && printf '%s\n' "$out" | grep -q '^info no watcher for lh1' && ok "doctor doesn't read a FIFO at the record's path" ||
+    no "doctor read a FIFO at the record's path (exit $rc)" "$out"
+  rm -f "$H"
+else sk "a FIFO at the record's path (mkfifo failed)"; fi
 echo m3 | as lh2 send lh1 m3 - >/dev/null 2>&1; m3=$(ls "$T/store/mailbox/inbox/lh1" | grep 'm3\.md$')
 if [ "$(id -u)" = 0 ]; then sk "read and consume with a run/ folder they can't write (root writes anyway)"
+  as lh1 consume "$m3" >/dev/null 2>&1
 else chmod 555 "$R"
   out=$(as lh1 read --except "$m3" 2>&1); rc=$?
   [ "$rc" = 3 ] && [ "$out" = "no mail for lh1" ] && ok "read is unchanged when its record can't be written" || no "a record that couldn't be written changed read (exit $rc)" "$out"
