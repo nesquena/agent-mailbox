@@ -3,13 +3,23 @@
 ## Unreleased
 
 - **Git rewind recovery now survives a kill mid-sync, lists dropped commit subjects, and gives consistent advice when
-  a store branch is deleted mid-send.** `ad_pull` fetches into `refs/agent-mailbox/fetched` and advances
-  `refs/remotes/origin/<branch>` only once the reset or rebase completes, so a command killed between fetch and rebase
-  no longer loses the rewind record and republishes dropped commits. The rewind warning now lists the dropped commits'
-  subjects (cleaned and capped) and notes when any of them were made by this clone so you can send them again. When
-  the store's mailbox branch is deleted between sync and push, the exit-4 warning separates restoring the branch
-  (keep the clone and re-run) from a re-created branch (delete the clone and send again), instead of pairing
-  `"delete <clone>"` with `"don't resend"`.
+  a store branch is deleted mid-send.** A command killed partway through updating a local clone no longer loses track
+  of what the store held and republishes dropped commits when the store branch is rewound. The rewind warning now
+  lists the dropped commits' subjects and notes when any of them were made under this agent's name so you can re-run
+  what they held. When the store's mailbox branch is deleted between sync and push, the exit-4 warning separates
+  restoring the branch (keep the clone and re-run) from a re-created branch (delete the clone and send again), instead
+  of pairing `"delete <clone>"` with `"don't resend"`.
+
+- **With the git adapter, a stop signal (`INT`, `TERM` or `HUP`) arriving after a command has committed locally no
+  longer exits 130 silently: if the push finished before the stop, the command updates its tracking ref and reports
+  success; otherwise it stops at once with exit 4 (saying the change is saved locally and may or may not have reached
+  the store, and not to resend), so a cancelled send isn't duplicated on retry or published silently on the next
+  command; a stop while publishing an earlier command's leftover likewise exits 4 saying this command wrote nothing, or
+  exits 130 once that leftover push finished before writing this command's own change.**
+
+- **The git adapter now ignores global git signing settings (`commit.gpgsign`, `push.gpgSign`, `tag.gpgSign`), so
+  `init`, `register`, `update`, `send`, `reply`, `consume`, and rebases no longer fail, prompt for a personal signing
+  key, or sign mailbox commits with your personal key when commit or push signing is enabled in `~/.gitconfig`.**
 
 ## 0.1.5 (2026-11-29)
 

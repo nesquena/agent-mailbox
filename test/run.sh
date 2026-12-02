@@ -345,11 +345,15 @@ i=0; while [ -z "$(sed -n 's/^dir //p' "$W/sig.out")" ] && [ $i -lt 50 ]; do sle
 # (a signal that was ignored when this suite began stays ignored in every shell it starts, which can't trap it: a
 # harness or sandbox that starts the suite with HUP ignored can't test this, and it's skipped there, saying so)
 if "$SH" -c 'trap "exit 0" HUP; kill -HUP $$; sleep 1; exit 1' 2>/dev/null; then
+  sd0=$(sed -n 's/^dir //p' "$W/sig.out")
   kill -HUP "$sp"; i=0; while kill -0 "$sp" 2>/dev/null && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done
-  ! kill -0 "$sp" 2>/dev/null || kill -KILL "$sp" 2>/dev/null; wait "$sp"; rc=$?
+  sk_poll="exited within poll"; ! kill -0 "$sp" 2>/dev/null || { sk_poll="still alive after poll (sent KILL)"; kill -KILL "$sp" 2>/dev/null; }
+  wait "$sp"; rc=$?
   sd=$(sed -n 's/^dir //p' "$W/sig.out")
   [ "$rc" = 130 ] && [ -n "$sd" ] && [ ! -d "$sd" ] && [ -z "$(procs_naming "$sd")" ] &&
-    ok "a run stopped by a signal stops what it started and removes its folder" || no "a run stopped by a signal left something behind (exit $rc)" "$(cat "$W/sig.out")"
+    ok "a run stopped by a signal stops what it started and removes its folder" ||
+    no "a run stopped by a signal left something behind (exit $rc)" \
+      "dir before HUP: ${sd0:-no}; poll: $sk_poll; sig.out:${NL}$(cat "$W/sig.out")"
 else
   sd=$(sed -n 's/^dir //p' "$W/sig.out"); kill_tree "$sp"; wait "$sp" 2>/dev/null
   for p in $(procs_naming "${sd:-/nonexistent}" | awk '{ print $1 }'); do kill_tree "$p"; done; rm -rf "${sd:-/nonexistent}"
@@ -1434,11 +1438,17 @@ for AD in $ADAPTERS; do section "adapter-$AD" sec_adapter "$AD"; done
   else
     as ir1 init --title loser >/dev/null 2>&1; chmod -R u+w "$T/store.git/objects" "$T/store.git/refs"
     as ir2 init --title winner >/dev/null; tip=$(git --git-dir="$T/store.git" rev-parse main)
-    expect "the loser's next command drops its unpublished init, saying so, and works" 0 \
-      "dropped an init this clone made earlier but never published.*started the mailbox at 'mailbox/'" as ir1 agents
+    out_di=$(as ir1 agents 2>&1); rc_di=$?
+    [ "$rc_di" = 0 ] && printf '%s\n' "$out_di" | grep -q "dropped an init this clone made earlier but never published.*started the mailbox at 'mailbox/'" &&
+      ! printf '%s\n' "$out_di" | grep -q "publishing" &&
+      ok "the loser's next command drops its unpublished init, saying so, and works without publishing" ||
+      no "dropped init command failed or printed publishing (exit $rc_di)" "$out_di"
     [ "$(git --git-dir="$T/store.git" rev-parse main)" = "$tip" ] && ok "and leaves the store as it was" ||
       no "a dropped init changed the store" "$(git --git-dir="$T/store.git" log --format=%s main)"
-    expect "after which commands work" 0 "^register: ir1 " as ir1 register --kind t --about t --no-key
+    out_ir=$(as ir1 register --kind t --about t --no-key 2>&1); rc_ir=$?
+    [ "$rc_ir" = 0 ] && printf '%s\n' "$out_ir" | grep -q "^register: ir1 " && ! printf '%s\n' "$out_ir" | grep -q "publishing" &&
+      ok "after which commands work without trying to republish" ||
+      no "command after dropped init failed or tried to publish (exit $rc_ir)" "$out_ir"
     expect "on the winner's mailbox" 0 "^title: winner$" git --git-dir="$T/store.git" show main:mailbox/store.md
   fi
   # the same on a branch that already had a commit (a repository made with a README): the lost init would conflict
@@ -1970,8 +1980,8 @@ exec "$real" "$@"
     [ -z "$(git --git-dir="$S" ls-tree -r --name-only main | grep drop-kill)" ] &&
     ok "and the next command after a mid-sync kill still drops the rewound commit instead of republishing" ||
     no "next command after mid-sync kill republished or missed rewind (exit $rc)" "$out | tip=$(git --git-dir="$S" rev-parse refs/heads/main)"
-  # (l) rewind warning lists dropped commit subjects (cleaned and capped), and says "send again" only for commits
-  # made by this clone
+  # (l) rewind warning lists dropped commit subjects (cleaned and capped), and says "made under this name" with
+  # ad_unstick's re-run wording only for commits under this name (singular & plural)
   r_pre_l=$(git --git-dir="$S" rev-parse refs/heads/main)
   echo own1 | as rw1 send rw2 own-drop - >/dev/null 2>&1
   as rw2 list >/dev/null 2>&1
@@ -1979,15 +1989,25 @@ exec "$real" "$@"
   out1=$(as rw1 agents 2>&1); rc1=$?
   [ "$rc1" = 0 ] &&
     printf '%s\n' "$out1" | grep -q "mail(to-rw2): own-drop" &&
-    printf '%s\n' "$out1" | grep -q "1 of them were made by this clone: send again" &&
-    ok "rewind warning names dropped commit subject and says send again when this clone made it" ||
-    no "own dropped commit warning missing subject or send again (exit $rc1)" "$out1"
+    printf '%s\n' "$out1" | grep -q "1 of them was made under this name: send that mail again, consume it again, or re-run update or register if still needed" &&
+    ok "rewind warning names dropped commit subject and says 1 of them was made under this name" ||
+    no "own dropped commit warning missing subject or updated wording (exit $rc1)" "$out1"
   out2=$(as rw2 agents 2>&1); rc2=$?
   [ "$rc2" = 0 ] &&
     printf '%s\n' "$out2" | grep -q "mail(to-rw2): own-drop" &&
-    ! printf '%s\n' "$out2" | grep -q "send again" &&
-    ok "rewind warning lists another agent's dropped subject without saying send again" ||
+    ! printf '%s\n' "$out2" | grep -q "made under this name" &&
+    ok "rewind warning lists another agent's dropped subject without saying made under this name" ||
     no "other agent's dropped commit warning wrong (exit $rc2)" "$out2"
+  # plural: 2 commits made under this name say "2 of them were made under this name"
+  r_pre_lp=$(git --git-dir="$S" rev-parse refs/heads/main)
+  echo own2a | as rw1 send rw2 own-drop2a - >/dev/null 2>&1
+  echo own2b | as rw1 send rw2 own-drop2b - >/dev/null 2>&1
+  git -C "$T/admin" fetch -q && git -C "$T/admin" reset -q --hard "$r_pre_lp" && git -C "$T/admin" push -q --force origin main
+  outp=$(as rw1 agents 2>&1); rcp=$?
+  [ "$rcp" = 0 ] &&
+    printf '%s\n' "$outp" | grep -q "2 of them were made under this name: send that mail again, consume it again, or re-run update or register if still needed" &&
+    ok "rewind warning uses plural when 2 dropped commits were made under this name" ||
+    no "plural own dropped commits warning wrong (exit $rcp)" "$outp"
   # control characters and long subjects from the store are cleaned and capped in the rewind warning
   r_pre_lc=$(git --git-dir="$S" rev-parse refs/heads/main)
   git -C "$T/admin" fetch -q && git -C "$T/admin" reset -q --hard "$r_pre_lc"
@@ -2006,6 +2026,124 @@ exec "$real" "$@"
     ! printf '%s\n' "$rwline" | LC_ALL=C grep -q "$(printf '\033')" &&
     ok "rewind warning escapes control bytes and caps long dropped commit subjects" ||
     no "rewind warning did not clean/cap dropped subject (exit $rcc)" "$outc"
+  # (m) fresh refs/remotes/origin/main.lock makes ad_pull fail loudly (exit 1 with git's error), NOT false "publishing" + exit 4
+  echo lk1 | as rw2 send rw1 lk-msg - >/dev/null 2>&1
+  mkdir -p "$Crw1/.git/refs/remotes/origin"
+  : > "$Crw1/.git/refs/remotes/origin/main.lock"
+  outlk=$(echo lk2 | as rw1 send rw2 lk-fail - 2>&1); rclk=$?
+  rm -f "$Crw1/.git/refs/remotes/origin/main.lock"
+  [ "$rclk" = 1 ] && ! printf '%s\n' "$outlk" | grep -q "publishing" &&
+    printf '%s\n' "$outlk" | grep -q "can't update from the store:" &&
+    ok "fresh origin/main.lock makes ad_pull fail exit 1 loudly without false publishing" ||
+    no "fresh origin/main.lock didn't fail exit 1 loudly (exit $rclk)" "$outlk"
+  as rw1 list >/dev/null 2>&1
+  # (n) SIGKILL right at ad_pull's tracking update-ref after a rewind rebase completes: next command advances origin/main
+  # cleanly without replaying store commits or warning a second time
+  r_pre_n=$(git --git-dir="$S" rev-parse refs/heads/main)
+  echo rwn1 | as rw1 send rw2 rwn-drop - >/dev/null 2>&1
+  as rw2 list >/dev/null 2>&1
+  git -C "$T/admin" fetch -q && git -C "$T/admin" reset -q --hard "$r_pre_n" && git -C "$T/admin" push -q --force origin main
+  mkdir -p "$T/killur1"
+  printf '#!/bin/sh
+real="%s"; kp="%s/pid"; stamp="%s/done"
+case " $* " in
+  (*" update-ref refs/remotes/origin/main "*)
+    if [ ! -e "$stamp" ]; then
+      : > "$stamp"
+      p=$(cat "$kp" 2>/dev/null)
+      gp=$(ps -o ppid= -p "$PPID" 2>/dev/null | tr -d " ")
+      [ -z "$gp" ] || kill -KILL "$gp" 2>/dev/null
+      [ -z "$p" ] || kill -KILL "$p" 2>/dev/null
+      kill -KILL "$PPID" 2>/dev/null
+      exit 137
+    fi ;;
+esac
+exec "$real" "$@"
+' "$(command -v git)" "$T/killur1" "$T/killur1" > "$T/killur1/git"
+  chmod +x "$T/killur1/git"
+  env PATH="$T/killur1:$PATH" HOME="$W/home-rw2" "$SH" -c 'echo $$ > "$1"; exec "$2" "$3" list' _ "$T/killur1/pid" "$SH" "$CLI" >/dev/null 2>&1
+  outn=$(as rw2 agents 2>&1); rcn=$?
+  [ -e "$T/killur1/done" ] && [ "$rcn" = 0 ] &&
+    ! printf '%s\n' "$outn" | grep -q "publishing" &&
+    ! printf '%s\n' "$outn" | grep -q "was rewound" &&
+    [ "$(git --git-dir="$S" rev-parse refs/heads/main)" = "$r_pre_n" ] &&
+    [ "$(git -C "$Crw2" show-ref --verify -s refs/remotes/origin/main)" = "$r_pre_n" ] &&
+    ok "SIGKILL at update-ref after rewind rebase completes advances origin cleanly with no extra publish or warning" ||
+    no "SIGKILL at update-ref after rewind rebase broke next command (exit $rcn)" "done=$(ls "$T/killur1/done" 2>&1) out=[$outn]"
+  # (o) durable fetched checkpoint (addendum): SIGKILL after fast-forward from A to B (before origin/main advances from
+  # A to B), then store rewinds to A: next command uses leftover refs/agent-mailbox/fetched to detect the rewind and
+  # drop B with a warning instead of republishing B (RED on 8debaee)
+  r_pre_o=$(git --git-dir="$S" rev-parse refs/heads/main)
+  as rw2 list >/dev/null 2>&1
+  echo ffdrop | as rw1 send rw2 ff-ckpt-drop - >/dev/null 2>&1
+  r_b_o=$(git --git-dir="$S" rev-parse refs/heads/main)
+  mkdir -p "$T/killff"
+  printf '#!/bin/sh
+real="%s"; kp="%s/pid"; stamp="%s/done"
+case " $* " in
+  (*" update-ref refs/remotes/origin/main "*)
+    if [ ! -e "$stamp" ]; then
+      : > "$stamp"
+      p=$(cat "$kp" 2>/dev/null)
+      gp=$(ps -o ppid= -p "$PPID" 2>/dev/null | tr -d " ")
+      [ -z "$gp" ] || kill -KILL "$gp" 2>/dev/null
+      [ -z "$p" ] || kill -KILL "$p" 2>/dev/null
+      kill -KILL "$PPID" 2>/dev/null
+      exit 137
+    fi ;;
+esac
+exec "$real" "$@"
+' "$(command -v git)" "$T/killff" "$T/killff" > "$T/killff/git"
+  chmod +x "$T/killff/git"
+  env PATH="$T/killff:$PATH" HOME="$W/home-rw2" "$SH" -c 'echo $$ > "$1"; exec "$2" "$3" list' _ "$T/killff/pid" "$SH" "$CLI" >/dev/null 2>&1
+  [ -e "$T/killff/done" ] &&
+    [ "$(git -C "$Crw2" rev-parse HEAD)" = "$r_b_o" ] &&
+    [ "$(git -C "$Crw2" show-ref --verify -s refs/remotes/origin/main)" = "$r_pre_o" ] &&
+    [ "$(git -C "$Crw2" show-ref --verify -s refs/agent-mailbox/fetched)" = "$r_b_o" ] &&
+    ok "(SIGKILL after fast-forward left HEAD=B, origin/main=A, fetched=B)" ||
+    no "fast-forward SIGKILL setup failed" "head=$(git -C "$Crw2" rev-parse HEAD) orig=$(git -C "$Crw2" show-ref --verify -s refs/remotes/origin/main) f=$(git -C "$Crw2" show-ref --verify -s refs/agent-mailbox/fetched)"
+  git -C "$T/admin" fetch -q && git -C "$T/admin" reset -q --hard "$r_pre_o" && git -C "$T/admin" push -q --force origin main
+  outo=$(as rw2 agents 2>&1); rco=$?
+  [ "$rco" = 0 ] &&
+    printf '%s\n' "$outo" | grep -q "the store's branch was rewound" &&
+    ! printf '%s\n' "$outo" | grep -q "publishing" &&
+    [ "$(git --git-dir="$S" rev-parse refs/heads/main)" = "$r_pre_o" ] &&
+    [ "$(git -C "$Crw2" rev-parse HEAD)" = "$r_pre_o" ] &&
+    ok "leftover fetched checkpoint drops B on rewind after fast-forward SIGKILL instead of republishing it" ||
+    no "fast-forward SIGKILL + rewind republished B or missed rewind (exit $rco)" "out=[$outo] tip=$(git --git-dir="$S" rev-parse refs/heads/main) want=$r_pre_o"
+  # (p) unborn-HEAD reset update-ref: a clone opened before any branch exists resets onto the branch once another agent
+  # initializes it, and its next command does NOT print "publishing"
+  S_UB="$T/unborn-sync.git"; git init -q --bare "$S_UB"; git --git-dir="$S_UB" symbolic-ref HEAD refs/heads/main
+  for a in ubs1 ubs2; do as $a setup --store "$S_UB" --name $a >/dev/null; done
+  as ubs1 agents >/dev/null 2>&1 || :
+  as ubs2 init >/dev/null 2>&1
+  outub1=$(as ubs1 agents 2>&1); rcub1=$?
+  outub2=$(as ubs1 agents 2>&1); rcub2=$?
+  [ "$rcub1" = 0 ] && [ "$rcub2" = 0 ] && ! printf '%s\n%s\n' "$outub1" "$outub2" | grep -q "publishing" &&
+    ok "unborn-HEAD clone synced onto new branch doesn't try to republish" ||
+    no "unborn-HEAD clone printed publishing (rc=$rcub1/$rcub2)" "$outub1 | $outub2"
+  # (q) branch-deleted with unpublished commit: ad_sync die path and AD_LEFTOVER ad_push path both say "then run this one again"
+  r_pre_q=$(git --git-dir="$S" rev-parse refs/heads/main)
+  as rw1 agents >/dev/null 2>&1
+  printf '#!/bin/sh\nexit 1\n' > "$S/hooks/pre-receive"; chmod +x "$S/hooks/pre-receive"
+  echo q1 | env PATH="$T/fast:$PATH" HOME="$W/home-rw1" "$SH" "$CLI" send rw2 q-left - >/dev/null 2>&1 || :
+  rm -f "$S/hooks/pre-receive"
+  git --git-dir="$S" update-ref -d refs/heads/main
+  outq1=$(as rw1 list 2>&1); rcq1=$?
+  [ "$rcq1" = 1 ] && printf '%s\n' "$outq1" | grep -q "the store no longer has the branch main" &&
+    printf '%s\n' "$outq1" | grep -q "then run this one again" &&
+    ok "ad_sync branch-deleted error with unpublished commits says then run this one again" ||
+    no "ad_sync branch-deleted error missing 'then run this one again' (exit $rcq1)" "$outq1"
+  git --git-dir="$S" update-ref refs/heads/main "$r_pre_q"
+  # AD_LEFTOVER path: branch exists during ad_sync's pull, then deleted during leftover push
+  rm -f "$T/delpush/done"
+  outq2=$(echo q2 | env PATH="$T/delpush:$PATH" HOME="$W/home-rw1" "$SH" "$CLI" send rw2 q-second - 2>&1); rcq2=$?
+  [ "$rcq2" = 4 ] && printf '%s\n' "$outq2" | grep -q "this command wrote nothing:" &&
+    printf '%s\n' "$outq2" | grep -q "then run this one again" &&
+    ok "AD_LEFTOVER branch-deleted error says this command wrote nothing and then run this one again" ||
+    no "AD_LEFTOVER branch-deleted error missing expected text (exit $rcq2)" "$outq2"
+  git --git-dir="$S" update-ref refs/heads/main "$r_pre_q"
+  as rw1 agents >/dev/null 2>&1
   }
   section git-foreign-history sec_git_foreign_history git
 
@@ -2074,6 +2212,336 @@ exec "$real" "$@"
     ok "and the first message is in the store" || no "the leftover first message wasn't published" "$(git --git-dir="$T/store.git" ls-tree -r --name-only main)"
   }
   section git-unpublished sec_git_unpublished git
+
+  sec_git_signal_push() {
+  echo "== git: a stop signal after git commit reports exit 4 or success, never silent 130"
+  T="$W/sigpush"; mkdir -p "$T"; fast_sleep
+  git init -q --bare "$T/store.git"; git --git-dir="$T/store.git" symbolic-ref HEAD refs/heads/main
+  for a in sp1 sp2; do as $a setup --store "$T/store.git" --name $a >/dev/null; done
+  as sp1 init >/dev/null
+  for a in sp1 sp2; do as $a register --kind t --about t --no-key >/dev/null 2>&1; done
+  printf 'body\n' > "$T/m"
+  # run_pid <agent> <pidfile> <args...>: run CLI with its own PID written to <pidfile> before exec
+  run_pid() { _a=$1 _pf=$2; shift 2
+    HOME="$W/home-$_a" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+      AGENT_MAILBOX_NAME= KILL_PID_FILE="$_pf" PATH="$T/fast:$PATH" \
+      "$SH" -c 'echo $$ > "$KILL_PID_FILE"; exec "$@"' sh "$SH" "$CLI" "$@"; }
+  # 1. pre-receive hook TERMs the command and rejects push -> must exit 4 with "written locally, not published"
+  cat > "$T/store.git/hooks/pre-receive" <<'EOF'
+#!/bin/sh
+if [ -f "$KILL_PID_FILE" ]; then
+  pid=$(cat "$KILL_PID_FILE")
+  rm -f "$KILL_PID_FILE"
+  kill -TERM "$pid" 2>/dev/null || :
+fi
+exit 1
+EOF
+  chmod +x "$T/store.git/hooks/pre-receive"
+  out=$(run_pid sp1 "$T/p1" send sp2 sigpre "$T/m" 2>&1); rc=$?
+  [ "$rc" = 4 ] && printf '%s\n' "$out" | grep -q "written locally, and the push may or may not have reached the store (stopped by a signal)" &&
+    printf '%s\n' "$out" | grep -q "don't resend" &&
+    ok "send TERMed during pre-receive exits 4 with unpublished notice" ||
+    no "send TERMed during pre-receive did not exit 4 with notice (exit $rc)" "$out"
+  rm -f "$T/store.git/hooks/pre-receive"
+  expect "and nothing is in sp2's inbox before follow-up" 3 "no mail for sp2" as sp2 list
+  [ -z "$(find "$W/home-sp1/.local/state/agent-mailbox/locks" -name lock 2>/dev/null)" ] &&
+    ok "and the clone lock was released" || no "clone lock left behind after signal during push"
+  expect "a follow-up command publishes the saved send once" 0 "publishing 1 commit" as sp1 agents
+  expect "and sp2 receives exactly that message" 0 "-sp1-sigpre\.md$" as sp2 list
+  # 2. post-receive hook TERMs the command after push already landed -> must exit 0 and report "sent ..."
+  cat > "$T/store.git/hooks/post-receive" <<'EOF'
+#!/bin/sh
+if [ -f "$KILL_PID_FILE" ]; then
+  pid=$(cat "$KILL_PID_FILE")
+  rm -f "$KILL_PID_FILE"
+  kill -TERM "$pid" 2>/dev/null || :
+fi
+exit 0
+EOF
+  chmod +x "$T/store.git/hooks/post-receive"
+  out=$(run_pid sp1 "$T/p2" send sp2 sigpost "$T/m" 2>&1); rc=$?
+  rm -f "$T/store.git/hooks/post-receive"
+  [ "$rc" = 0 ] && printf '%s\n' "$out" | grep -q "^sent mailbox/inbox/sp2/.*-sp1-sigpost\.md$" &&
+    ok "send TERMed in post-receive (push landed) exits 0 and prints sent" ||
+    no "send TERMed in post-receive did not report sent cleanly (exit $rc)" "$out"
+  expect "sp2 received sigpost" 0 "-sp1-sigpost\.md$" as sp2 list
+  out=$(as sp1 agents 2>&1); rc=$?
+  [ "$rc" = 0 ] && ! printf '%s\n' "$out" | grep -q "publishing .* commit" &&
+    ok "and follow-up sees tracking ref up to date (no leftover publish)" ||
+    no "follow-up saw unexpected leftover commit (exit $rc)" "$out"
+  # 3. consume TERMed in pre-receive (exit 4) and in post-receive (exit 0)
+  m_pre=$(as sp2 list | grep -- '-sp1-sigpre\.md$' | head -n 1)
+  m_post=$(as sp2 list | grep -- '-sp1-sigpost\.md$' | head -n 1)
+  cat > "$T/store.git/hooks/pre-receive" <<'EOF'
+#!/bin/sh
+if [ -f "$KILL_PID_FILE" ]; then
+  pid=$(cat "$KILL_PID_FILE")
+  rm -f "$KILL_PID_FILE"
+  kill -TERM "$pid" 2>/dev/null || :
+fi
+exit 1
+EOF
+  chmod +x "$T/store.git/hooks/pre-receive"
+  out=$(run_pid sp2 "$T/p3" consume "$m_pre" 2>&1); rc=$?
+  [ "$rc" = 4 ] && printf '%s\n' "$out" | grep -q "written locally, and the push may or may not have reached the store (stopped by a signal)" &&
+    ok "consume TERMed during pre-receive exits 4 with unpublished notice" ||
+    no "consume TERMed during pre-receive did not exit 4 (exit $rc)" "$out"
+  # 4. leftover push in ad_sync TERMed during pre-receive preserves "this command wrote nothing"
+  out=$(run_pid sp2 "$T/p4" consume "$m_post" 2>&1); rc=$?
+  rm -f "$T/store.git/hooks/pre-receive"
+  [ "$rc" = 4 ] && printf '%s\n' "$out" | grep -q "this command wrote nothing: an earlier command's change is saved locally and may or may not have reached the store (stopped by a signal)" &&
+    ok "leftover push TERMed during ad_sync exits 4 saying this command wrote nothing" ||
+    no "leftover push TERMed during ad_sync wrong exit/msg (exit $rc)" "$out"
+  as sp2 agents >/dev/null 2>&1
+  cat > "$T/store.git/hooks/post-receive" <<'EOF'
+#!/bin/sh
+if [ -f "$KILL_PID_FILE" ]; then
+  pid=$(cat "$KILL_PID_FILE")
+  rm -f "$KILL_PID_FILE"
+  kill -TERM "$pid" 2>/dev/null || :
+fi
+exit 0
+EOF
+  chmod +x "$T/store.git/hooks/post-receive"
+  out=$(run_pid sp2 "$T/p5" consume "$m_post" 2>&1); rc=$?
+  rm -f "$T/store.git/hooks/post-receive"
+  [ "$rc" = 0 ] && printf '%s\n' "$out" | grep -qx "consumed" &&
+    ok "consume TERMed in post-receive exits 0 and prints consumed" ||
+    no "consume TERMed in post-receive did not exit 0 (exit $rc)" "$out"
+  # 5. waiting on ad_lock and TERMed still exits 130 silently (wait on a deterministic sleep-wrapper marker, not pgrep,
+  #    so CPU load can't make TERM land on a startup subshell before ad_lock sets its trap)
+  ld=$(find "$W/home-sp1/.local/state/agent-mailbox/locks" -maxdepth 1 -mindepth 1 -type d | head -n 1)
+  printf '999999 %s other-host-sigtest\n' "$(date +%s)" > "$ld/lock"
+  mkdir -p "$T/slpbin"; REAL_SLEEP=$(command -v sleep)
+  printf '#!/bin/sh\n: > "%s"\nexec "%s" "$@"\n' "$T/in-lock-wait" "$REAL_SLEEP" > "$T/slpbin/sleep"
+  chmod +x "$T/slpbin/sleep"
+  rm -f "$T/p6" "$T/in-lock-wait"
+  HOME="$W/home-sp1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+    AGENT_MAILBOX_NAME= KILL_PID_FILE="$T/p6" PATH="$T/slpbin:$PATH" \
+    "$SH" -c 'echo $$ > "$KILL_PID_FILE"; exec "$@"' sh "$SH" "$CLI" list > "$T/lout" 2>&1 & wp=$!
+  i=0; while [ ! -f "$T/in-lock-wait" ] && kill -0 "$wp" 2>/dev/null && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done
+  lpid=$(cat "$T/p6" 2>/dev/null)
+  kill -TERM "$lpid" 2>/dev/null; wait "$wp"; rc=$?
+  rm -f "$ld/lock"
+  [ "$rc" = 130 ] && [ ! -s "$T/lout" ] &&
+    ok "a command TERMed while waiting on ad_lock still exits 130 silently" ||
+    no "lock-wait TERM contract changed (exit $rc)" "$(cat "$T/lout")"
+  # 6. pid-only signal right as git commit finishes (guards ad_commit signal trap / M1) -> exits 4, never silent 130
+  REAL_GIT=$(command -v git)
+  mkdir -p "$T/gcommit"
+  cat > "$T/gcommit/git" <<EOF
+#!/bin/sh
+'$REAL_GIT' "\$@"
+rc=\$?
+case " \$* " in
+  (*" commit "*)
+    if [ -f "\$KILL_PID_FILE" ]; then
+      pid=\$(cat "\$KILL_PID_FILE")
+      rm -f "\$KILL_PID_FILE"
+      kill -TERM "\$pid" 2>/dev/null || :
+    fi ;;
+esac
+exit \$rc
+EOF
+  chmod +x "$T/gcommit/git"
+  out=$(HOME="$W/home-sp1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+    AGENT_MAILBOX_NAME= KILL_PID_FILE="$T/p7" PATH="$T/gcommit:$T/fast:$PATH" \
+    "$SH" -c 'echo $$ > "$KILL_PID_FILE"; exec "$@"' sh "$SH" "$CLI" send sp2 sigcmt "$T/m" 2>&1); rc=$?
+  [ "$rc" = 4 ] && printf '%s\n' "$out" | grep -q "written locally, and the push may or may not have reached the store (stopped by a signal)" &&
+    ok "pid-only TERM right as git commit finishes exits 4 with unpublished notice" ||
+    no "pid-only TERM during git commit did not exit 4 (exit $rc)" "$out"
+  as sp1 agents >/dev/null 2>&1
+  # 7. group signal killing git commit after HEAD already moved (e.g. during gc --auto) -> exits 4, never silent 130
+  HAVE_PG=""
+  if command -v perl >/dev/null 2>&1 && perl -MPOSIX=setsid -e '1' 2>/dev/null; then HAVE_PG=perl
+  elif command -v setsid >/dev/null 2>&1; then HAVE_PG=setsid; fi
+  run_pg() { _a=$1 _pf=$2 _pp=$3; shift 3
+    if [ "$HAVE_PG" = perl ]; then
+      HOME="$W/home-$_a" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+        AGENT_MAILBOX_NAME= KILL_PID_FILE="$_pf" PATH="$_pp:$T/fast:$PATH" \
+        perl -MPOSIX=setsid -e 'POSIX::setsid() > 0 or die; exec @ARGV' "$SH" -c 'echo $$ > "$KILL_PID_FILE"; exec "$@"' sh "$SH" "$CLI" "$@"
+    else
+      HOME="$W/home-$_a" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+        AGENT_MAILBOX_NAME= KILL_PID_FILE="$_pf" PATH="$_pp:$T/fast:$PATH" \
+        setsid "$SH" -c 'echo $$ > "$KILL_PID_FILE"; exec "$@"' sh "$SH" "$CLI" "$@"
+    fi; }
+  if [ -n "$HAVE_PG" ]; then
+    mkdir -p "$T/ggroup"
+    cat > "$T/ggroup/git" <<EOF
+#!/bin/sh
+'$REAL_GIT' "\$@"
+rc=\$?
+case " \$* " in
+  (*" commit "*)
+    if [ -f "\$KILL_PID_FILE" ]; then
+      pg=\$(cat "\$KILL_PID_FILE")
+      rm -f "\$KILL_PID_FILE"
+      kill -INT -"\$pg" 2>/dev/null || :
+      exit 130
+    fi ;;
+esac
+exit \$rc
+EOF
+    chmod +x "$T/ggroup/git"
+    out=$(run_pg sp1 "$T/p8" "$T/ggroup" send sp2 siggrp "$T/m" 2>&1); rc=$?
+    [ "$rc" = 4 ] && printf '%s\n' "$out" | grep -q "written locally, and the push may or may not have reached the store (stopped by a signal)" &&
+      ok "group INT killing git commit after HEAD moved exits 4 with unpublished notice" ||
+      no "group INT after git commit moved HEAD did not exit 4 (exit $rc)" "$out"
+    as sp1 agents >/dev/null 2>&1
+    # 7b. group INT killing git commit BEFORE HEAD moves (guards ac_pre == ac_post check) -> exits 130, no unpublished commit
+    mkdir -p "$T/gprecmt"
+    cat > "$T/gprecmt/git" <<EOF
+#!/bin/sh
+case " \$* " in
+  (*" commit "*)
+    if [ -f "\$KILL_PID_FILE" ]; then
+      pg=\$(cat "\$KILL_PID_FILE")
+      rm -f "\$KILL_PID_FILE"
+      kill -INT -"\$pg" 2>/dev/null || :
+      exit 130
+    fi ;;
+esac
+exec '$REAL_GIT' "\$@"
+EOF
+    chmod +x "$T/gprecmt/git"
+    out=$(run_pg sp1 "$T/p8b" "$T/gprecmt" send sp2 sigprecmt "$T/m" 2>&1); rc=$?
+    aft=$(as sp1 agents 2>&1)
+    [ "$rc" = 130 ] && ! printf '%s\n' "$aft" | grep -q "publishing" &&
+      ! as sp2 list 2>/dev/null | grep -q -- '-sp1-sigprecmt\.md$' &&
+      ok "group INT killing git commit before HEAD moves exits 130 with no unpublished commit" ||
+      no "group INT before git commit moved HEAD misbehaved (exit $rc)" "out=[$out] aft=[$aft]"
+    # 8. group TERM during update-ref after push landed (guards trap '' INT TERM HUP / M4): child inherits SIG_IGN so update-ref completes
+    mkdir -p "$T/gupref"
+    cat > "$T/gupref/git" <<EOF
+#!/bin/sh
+case " \$* " in
+  (*" push "*)
+    [ ! -f "\$KILL_PID_FILE" ] || : > "\$KILL_PID_FILE.pushed" ;;
+  (*" update-ref refs/remotes/origin/"*)
+    if [ -f "\$KILL_PID_FILE" ] && [ -f "\$KILL_PID_FILE.pushed" ]; then
+      pg=\$(cat "\$KILL_PID_FILE")
+      rm -f "\$KILL_PID_FILE" "\$KILL_PID_FILE.pushed"
+      kill -TERM -"\$pg" 2>/dev/null || :
+    fi ;;
+esac
+exec '$REAL_GIT' "\$@"
+EOF
+    chmod +x "$T/gupref/git"
+    out=$(run_pg sp1 "$T/p9" "$T/gupref" send sp2 sigref "$T/m" 2>&1); rc=$?
+    cl1=$(find "$W/home-sp1/.local/state/agent-mailbox/checkouts" -maxdepth 1 -mindepth 1 -type d | head -n 1)
+    h_loc=$(git -C "$cl1" rev-parse HEAD 2>/dev/null)
+    h_trk=$(git -C "$cl1" rev-parse refs/remotes/origin/main 2>/dev/null)
+    [ "$rc" = 0 ] && printf '%s\n' "$out" | grep -q "^sent mailbox/inbox/sp2/.*-sp1-sigref\.md$" &&
+      [ -n "$h_loc" ] && [ "$h_loc" = "$h_trk" ] &&
+      ok "group TERM during update-ref after landed push still updates tracking ref and prints sent" ||
+      no "group TERM during update-ref broke tracking ref or sent line (rc=$rc head=$h_loc trk=$h_trk)" "out=[$out]"
+  else
+    sk "group-signal commit and update-ref checks (neither perl POSIX::setsid nor setsid available)"
+  fi
+  # 9. command that publishes a leftover is still stoppable by TERM afterwards (guards AD_LEFTOVER trap-restore / M2)
+  printf '#!/bin/sh\nexit 1\n' > "$T/store.git/hooks/pre-receive"; chmod +x "$T/store.git/hooks/pre-receive"
+  fast sp1 send sp2 sigleft1 "$T/m" >/dev/null 2>&1 || :
+  rm -f "$T/store.git/hooks/pre-receive"
+  mkdir -p "$T/fkill"
+  REAL_FIND=$(command -v find)
+  cat > "$T/fkill/find" <<EOF
+#!/bin/sh
+case " \$* " in
+  (*"/inbox/sp1"*)
+    if [ -f "\$KILL_PID_FILE" ]; then
+      pid=\$(cat "\$KILL_PID_FILE")
+      rm -f "\$KILL_PID_FILE"
+      kill -TERM "\$pid" 2>/dev/null || :
+    fi ;;
+esac
+exec '$REAL_FIND' "\$@"
+EOF
+  chmod +x "$T/fkill/find"
+  out=$(HOME="$W/home-sp1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+    AGENT_MAILBOX_NAME= KILL_PID_FILE="$T/p10" PATH="$T/fkill:$T/fast:$PATH" \
+    "$SH" -c 'echo $$ > "$KILL_PID_FILE"; exec "$@"' sh "$SH" "$CLI" list 2>&1); rc=$?
+  [ "$rc" = 130 ] &&
+    ok "a command that published a leftover is still stoppable by TERM afterwards (exit 130)" ||
+    no "TERM after leftover publish did not exit 130 (exit $rc)" "$out"
+  # 10. signal arriving during a leftover push stops before the command writes anything of its own (guards M3)
+  printf '#!/bin/sh\nexit 1\n' > "$T/store.git/hooks/pre-receive"; chmod +x "$T/store.git/hooks/pre-receive"
+  fast sp1 send sp2 sigleft2 "$T/m" >/dev/null 2>&1 || :
+  rm -f "$T/store.git/hooks/pre-receive"
+  cat > "$T/store.git/hooks/post-receive" <<'EOF'
+#!/bin/sh
+if [ -f "$KILL_PID_FILE" ]; then
+  pid=$(cat "$KILL_PID_FILE")
+  rm -f "$KILL_PID_FILE"
+  kill -TERM "$pid" 2>/dev/null || :
+fi
+exit 0
+EOF
+  chmod +x "$T/store.git/hooks/post-receive"
+  out=$(run_pid sp1 "$T/p11" send sp2 sigafterleft "$T/m" 2>&1); rc=$?
+  rm -f "$T/store.git/hooks/post-receive"
+  sp2l=$(as sp2 list 2>&1)
+  [ "$rc" = 130 ] && printf '%s\n' "$sp2l" | grep -q -- '-sp1-sigleft2\.md$' &&
+    ! printf '%s\n' "$sp2l" | grep -q -- '-sp1-sigafterleft\.md$' &&
+    ok "TERM during leftover push stops with 130 after publishing leftover, without sending the new command" ||
+    no "TERM during leftover push did not stop before writing new command (exit $rc)" "out=[$out] sp2=[$sp2l]"
+  # 10b. group TERM during update-ref of a finished leftover push updates tracking ref AND stops with 130 before writing new command
+  if [ -n "$HAVE_PG" ]; then
+    printf '#!/bin/sh\nexit 1\n' > "$T/store.git/hooks/pre-receive"; chmod +x "$T/store.git/hooks/pre-receive"
+    fast sp1 send sp2 sigleft3 "$T/m" >/dev/null 2>&1 || :
+    rm -f "$T/store.git/hooks/pre-receive"
+    out=$(run_pg sp1 "$T/p12" "$T/gupref" send sp2 sigleftref "$T/m" 2>&1); rc=$?
+    cl1=$(find "$W/home-sp1/.local/state/agent-mailbox/checkouts" -maxdepth 1 -mindepth 1 -type d | head -n 1)
+    h_loc=$(git -C "$cl1" rev-parse HEAD 2>/dev/null)
+    h_trk=$(git -C "$cl1" rev-parse refs/remotes/origin/main 2>/dev/null)
+    sp2l=$(as sp2 list 2>&1)
+    [ "$rc" = 130 ] && [ -n "$h_loc" ] && [ "$h_loc" = "$h_trk" ] &&
+      printf '%s\n' "$sp2l" | grep -q -- '-sp1-sigleft3\.md$' &&
+      ! printf '%s\n' "$sp2l" | grep -q -- '-sp1-sigleftref\.md$' &&
+      ok "group TERM during leftover update-ref updates tracking ref and exits 130 without writing new command" ||
+      no "group TERM during leftover update-ref misbehaved (rc=$rc head=$h_loc trk=$h_trk)" "out=[$out] sp2=[$sp2l]"
+  else
+    sk "group TERM during leftover update-ref (neither perl POSIX::setsid nor setsid available)"
+  fi
+  }
+  section git-signal-push sec_git_signal_push git
+
+  sec_git_user_signing() {
+  echo "== git: the user's global git signing settings don't break or sign mailbox commits and pushes"
+  T="$W/gpgsign"; mkdir -p "$T"; fast_sleep
+  # (each check uses its own store or clean setup so a failure in an earlier check doesn't mask a later one)
+  printf '[commit]\n\tgpgsign = true\n[tag]\n\tgpgSign = true\n[gpg]\n\tprogram = /usr/bin/false\n' > "$T/commit.cfg"
+  printf '[push]\n\tgpgSign = true\n[gpg]\n\tprogram = /usr/bin/false\n' > "$T/push.cfg"
+  asg() { _a=$1 _gc=$2; shift 2; GIT_CONFIG_GLOBAL="$_gc" PATH="$T/fast:$PATH" HOME="$W/home-$_a" \
+    XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+    "$SH" "$CLI" "$@"; }
+  # 1. init under commit.gpgsign=true
+  git init -q --bare "$T/s1.git"; git --git-dir="$T/s1.git" symbolic-ref HEAD refs/heads/main
+  as gs0 setup --store "$T/s1.git" --name gs0 >/dev/null
+  expect "init ignores commit.gpgsign=true" 0 "initialized a mailbox" asg gs0 "$T/commit.cfg" init
+  # 2-6. register, send, consume, rebase, and push.gpgSign=true on a clean store
+  git init -q --bare "$T/s2.git"; git --git-dir="$T/s2.git" symbolic-ref HEAD refs/heads/main
+  for a in gs1 gs2 gs3; do as $a setup --store "$T/s2.git" --name $a >/dev/null; done
+  as gs2 init >/dev/null
+  as gs2 register --kind t --about t --no-key >/dev/null 2>&1
+  as gs3 register --kind t --about t --no-key >/dev/null 2>&1
+  expect "register ignores commit.gpgsign=true" 0 "register: gs1" asg gs1 "$T/commit.cfg" register --kind t --about t --no-key
+  printf 'body\n' > "$T/m"
+  expect "send ignores commit.gpgsign=true" 0 "sent mailbox/inbox/gs3/" asg gs2 "$T/commit.cfg" send gs3 gs-send "$T/m"
+  as gs2 send gs3 gs-for-consume "$T/m" >/dev/null 2>&1
+  cm=$(as gs3 list | grep -- '-gs2-gs-for-consume\.md$' | head -n 1)
+  expect "consume ignores commit.gpgsign=true" 0 "^consumed$" asg gs3 "$T/commit.cfg" consume "$cm"
+  # rebase path: leave an unpublished commit in gs2's clone, advance remote via gs3, then sync gs2 under commit.gpgsign=true
+  printf '#!/bin/sh\nexit 1\n' > "$T/s2.git/hooks/pre-receive"; chmod +x "$T/s2.git/hooks/pre-receive"
+  expect "(setup: unpublished send for rebase check)" 4 "written locally, not published" fast gs2 send gs3 gs-rb "$T/m"
+  rm -f "$T/s2.git/hooks/pre-receive"
+  as gs3 send gs2 gs-adv "$T/m" >/dev/null 2>&1
+  expect "rebase during ad_sync ignores commit.gpgsign=true" 0 "gs2" asg gs2 "$T/commit.cfg" agents
+  expect "and the rebased message reached gs3" 0 "-gs2-gs-rb\.md$" as gs3 list
+  # push.gpgSign=true (from gs3, whose clone is clean even if gs2's rebase failed above)
+  expect "send ignores push.gpgSign=true" 0 "sent mailbox/inbox/gs2/" asg gs3 "$T/push.cfg" send gs2 gs-push "$T/m"
+  expect "and the message reached gs2" 0 "-gs3-gs-push\.md$" as gs2 list
+  }
+  section git-user-signing sec_git_user_signing git
 
   sec_git_leftover_conflict() {
   echo "== git: a leftover commit that conflicts with the store doesn't wedge the clone"
@@ -3053,6 +3521,29 @@ exec "%s" "$@"
   else
     no "BRANCH=head packed tracking ref + loose HEAD symref mismatch" "refs=$(git -C "$HBD" show-ref) dir=$(ls -la "$HBD/.git/refs/remotes/origin" 2>&1)"
   fi
+  # explicit self-loop symref (works on case-sensitive filesystems such as Linux too): plain symbolic-ref -q exits 128,
+  # while ad_clean_refs uses --no-recurse to detect and remove it
+  if git_ge 2 39; then
+    HSL="$T/hb-selfloop"; git init -q "$HSL"
+    mkdir -p "$HSL/.git/refs/remotes/origin"
+    printf 'ref: refs/remotes/origin/HEAD\n' > "$HSL/.git/refs/remotes/origin/HEAD"
+    git -C "$HSL" symbolic-ref -q refs/remotes/origin/HEAD >/dev/null 2>&1; hsl_rc=$?
+    # (the planted loop is the case only when this git reads it as one: plain symbolic-ref -q stops on it with 128)
+    if [ "$hsl_rc" != 128 ]; then
+      sk "self-loop refs/remotes/origin/HEAD removal (this git doesn't read the planted loop as one: exit $hsl_rc)"
+    else
+      (AD_DIR=$HSL BRANCH=main ME=hb1; die() { exit 1; }; warn() { :; }; . "$ROOTDIR/adapters/git.sh"; ad_clean_refs) 2>/dev/null
+      if ! git -C "$HSL" symbolic-ref --no-recurse -q refs/remotes/origin/HEAD >/dev/null 2>&1 &&
+         ! git -C "$HSL" symbolic-ref -q refs/remotes/origin/HEAD >/dev/null 2>&1 &&
+         [ ! -e "$HSL/.git/refs/remotes/origin/HEAD" ]; then
+        ok "ad_clean_refs removes a self-loop refs/remotes/origin/HEAD symref"
+      else
+        no "self-loop refs/remotes/origin/HEAD symref survived ad_clean_refs" "$(ls -la "$HSL/.git/refs/remotes/origin" 2>&1)"
+      fi
+    fi
+  else
+    sk "self-loop refs/remotes/origin/HEAD removal (requires git 2.39+ for symbolic-ref --no-recurse)"
+  fi
   # (f) ad_pull passes -- after revisions so a store file named refs/remotes/origin/<branch> does not break rev-list/reset
   PCOLL="$T/path-coll.git"; git init -q --bare "$PCOLL"; git --git-dir="$PCOLL" symbolic-ref HEAD refs/heads/main
   mkdir -p "$T/pcoll-seed/refs/remotes/origin"
@@ -3069,6 +3560,27 @@ exec "%s" "$@"
   expect "pcb initializes store with refs/remotes/origin/main path" 0 "initialized" as pcb init
   expect "pca drops its lost init cleanly even when working tree has file refs/remotes/origin/main" 1 "dropped an init this clone made earlier" as pca list
   expect "pca can register on that store after dropping its lost init" 0 "register: pca" as pca register --kind t --about t --no-key
+  # live init-race (AD_INIT=1) on a store seeded with working-tree file refs/remotes/origin/main covers ad_pull's
+  # init-race `reset -q --hard "refs/remotes/origin/$BRANCH" --`
+  PCRACE="$T/pcoll-race.git"; git init -q --bare "$PCRACE"; git --git-dir="$PCRACE" symbolic-ref HEAD refs/heads/main
+  git -C "$T/pcoll-seed" push -q "$PCRACE" HEAD:refs/heads/main
+  for a in pcra pcrb; do as $a setup --store "$PCRACE" --name $a >/dev/null; done
+  as pcra list >/dev/null 2>&1
+  mkdir -p "$T/pcrbin"
+  printf '%s\n' '#!/bin/sh' 'case " $* " in (*" push "*) [ -e "$RACE_DONE" ] || { : > "$RACE_DONE"; sh -c "$RACE_CMD" >/dev/null 2>&1; } ;; esac' \
+    'exec "$REAL_GIT" "$@"' > "$T/pcrbin/git"; chmod +x "$T/pcrbin/git"
+  expect "init losing a live race resets cleanly even when working tree has file refs/remotes/origin/main" 1 \
+    "another agent initialized the mailbox at 'mailbox/' first.*title: pcr-winner" \
+    env PATH="$T/pcrbin:$PATH" REAL_GIT="$(command -v git)" RACE_DONE="$T/pcrraced" \
+      RACE_CMD="HOME='$W/home-pcrb' '$SH' '$CLI' init --title pcr-winner" HOME="$W/home-pcra" "$SH" "$CLI" init --title pcr-loser
+  for Cpcra in "$W/home-pcra/.local/state/agent-mailbox/checkouts/"*; do :; done
+  [ "$(git -C "$Cpcra" show-ref --verify -s refs/remotes/origin/main)" = "$(git --git-dir="$PCRACE" rev-parse refs/heads/main)" ] &&
+    ok "and the live init-race loser's tracking ref already matches the winner's commit" ||
+    no "live init-race loser left refs/remotes/origin/main stale" "got=$(git -C "$Cpcra" show-ref --verify -s refs/remotes/origin/main) want=$(git --git-dir="$PCRACE" rev-parse refs/heads/main)"
+  out_pcr=$(as pcra agents 2>&1); rc_pcr=$?
+  [ "$rc_pcr" = 0 ] && printf '%s\n' "$out_pcr" | grep -q 'NAME' && ! printf '%s\n' "$out_pcr" | grep -q 'publishing' &&
+    ok "and the live init-race loser's next command works beside refs/remotes/origin/main without publishing" ||
+    no "live init-race loser's next command failed or tried to publish (exit $rc_pcr)" "$out_pcr"
   # (f2) ad_show passes -- after <commit>:<path> so a working-tree file named <commit>:<path> does not break holds
   SCOLL="$T/show-coll.git"; git init -q --bare "$SCOLL"; git --git-dir="$SCOLL" symbolic-ref HEAD refs/heads/main
   for a in sca scb; do as $a setup --store "$SCOLL" --name $a >/dev/null; done
@@ -4073,7 +4585,7 @@ if up "$R1/pid"; then
     i=0; while kill -0 "$bg" 2>/dev/null && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done
     kill_tree "$bg"; wait "$bg" 2>/dev/null; rc=$?
     [ "$rc" = 2 ] && grep -q 'reached its daily limit' "$T/bg7.out" && [ ! -e "$R1/claiming" ] && [ ! -e "$R1/pid" ] &&
-      ok "a second TERM after removing deadline.$$ inside the TERM trap still exits 2 with the daily-limit note" ||
+      ok 'a second TERM after removing deadline.$$ inside the TERM trap still exits 2 with the daily-limit note' ||
       no "a second TERM on the deadline trap path broke the daily-limit wake (exit $rc)" "$(cat "$T/bg7.out"; ls "$R1")"
     rm -f "$R1"/deadline*
   fi
@@ -4126,11 +4638,52 @@ if up "$R1/pid"; then
     no "the hook copy for a TERM on the watch daily-limit branch has its stop in place" "$(grep -n 'kill -TERM' "$PH")"
   else
     rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid "$R1/pid" "$R1/claiming" "$R1"/deadline*
-    out=$(rewake r1 RHOOK="$PH" AGENT_MAILBOX_REWAKE_INTERVAL=1 AGENT_MAILBOX_REWAKE_MAX=1); rc=$?
-    [ "$rc" = 2 ] && printf '%s\n' "$out" | grep -q 'reached its daily limit' &&
+    # (a few seconds of limit, so the hook's own setup can't use it all up and end on the loop-top branch instead)
+    out=$(rewake r1 RHOOK="$PH" AGENT_MAILBOX_REWAKE_INTERVAL=1 AGENT_MAILBOX_REWAKE_MAX=4); rc=$?
+    [ "$rc" = 2 ] && printf '%s\n' "$out" | grep -q 'reached its daily limit with no new mail' &&
       [ ! -e "$R1/claiming" ] && [ ! -e "$R1/pid" ] &&
       ok "a TERM after note last on the watch daily-limit branch still exits 2 with the daily-limit note" ||
       no "a TERM on the watch daily-limit branch broke the wake (exit $rc)" "$out | $(ls "$R1")"
+  fi
+  # a TERM landing after note last on the loop-top daily-limit branch still exits 2 with the daily-limit note
+  awk '
+    /^while :; do$/ { print "start=$((start - max))" }
+    /\[ "\$left" -ge 1 \] \|\| \{/ { print; print "    kill -TERM $$"; next }
+    { print }
+  ' "$P/hooks/claude-rewake.sh" > "$PH"
+  if [ "$(grep -c 'kill -TERM \$\$' "$PH")" != 1 ] || [ "$(grep -c 'start=\$((start - max))' "$PH")" != 1 ]; then
+    no "the hook copy for a TERM on the loop-top daily-limit branch has its injections in place" "$(grep -n 'kill -TERM\|start=\$((start - max))' "$PH")"
+  else
+    rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid "$R1/pid" "$R1/claiming" "$R1"/deadline*
+    out=$(rewake r1 RHOOK="$PH" AGENT_MAILBOX_REWAKE_MAX=60); rc=$?
+    [ "$rc" = 2 ] && printf '%s\n' "$out" | grep -q 'reached its daily limit; it starts again' &&
+      [ ! -e "$R1/claiming" ] && [ ! -e "$R1/pid" ] &&
+      ok "a TERM after note last on the loop-top daily-limit branch still exits 2 with the daily-limit note" ||
+      no "a TERM on the loop-top daily-limit branch broke the wake (exit $rc)" "$out | $(ls "$R1")"
+  fi
+  # a TERM landing after note last on the still-failing daily-limit branch still exits 2 with the daily-limit note
+  awk '
+    /\[ \$\(\( \$\(date \+%s\) - start \)\) -lt "\$max" \] \|\| \{/ {
+      print "  start=$((start - max))"
+      print
+      print "    kill -TERM $$"
+      next
+    }
+    { print }
+  ' "$P/hooks/claude-rewake.sh" > "$PH"
+  if [ "$(grep -c 'kill -TERM \$\$' "$PH")" != 1 ] || [ "$(grep -c 'start=\$((start - max))' "$PH")" != 1 ]; then
+    no "the hook copy for a TERM on the still-failing daily-limit branch has its injections in place" "$(grep -n 'kill -TERM\|start=\$((start - max))' "$PH")"
+  else
+    rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid "$R1/pid" "$R1/claiming" "$R1/error" "$R1"/deadline*
+    RC_SIG=$(cat "$RS/session-configs/r1"); mv "$RC_SIG" "$RC_SIG.off"
+    rewake r1 AGENT_MAILBOX_REWAKE_MAX=60 >/dev/null 2>&1
+    out=$(rewake r1 RHOOK="$PH" AGENT_MAILBOX_REWAKE_MAX=60); rc=$?
+    mv "$RC_SIG.off" "$RC_SIG"
+    [ "$rc" = 2 ] && printf '%s\n' "$out" | grep -q 'reached its daily limit, still failing' &&
+      [ ! -e "$R1/claiming" ] && [ ! -e "$R1/pid" ] &&
+      ok "a TERM after note last on the still-failing daily-limit branch still exits 2 with the daily-limit note" ||
+      no "a TERM on the still-failing daily-limit branch broke the wake (exit $rc)" "$out | $(ls "$R1")"
+    rm -f "$R1/error"
   fi
   # a hook that loses the lock to mine() after claiming clears ours before exiting, so EXIT cleanup doesn't claim or
   # unclaim a second time
@@ -6086,10 +6639,15 @@ race() { rm -f "$T/p.at" "$T/p.go" "$T/p.late" "$T/race.note"
   # (B starts only once A has paused, up to 60 s: on a loaded machine A's start, sync and signing can take more than
   # the 10 s this once allowed, and B then ran first, a different race from the one the check describes)
   i=0; while [ ! -e "$T/p.at" ] && kill -0 "$ap" 2>/dev/null && [ $i -lt 1200 ]; do sleep 0.05; i=$((i+1)); done
-  [ -e "$T/p.at" ] || echo "A ended, or didn't reach its pause within 60 s" >> "$T/race.note"
-  echo from-b | env ${4:+"$4"} PATH="$T/cs:$PATH" AGENT_MAILBOX_STATE="$T/state-b-$2" HOME="$W/home-$1" XDG_CONFIG_HOME= \
-    XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$SH" "$CLI" send cl2 "$2" - > "$T/b.out" 2>&1
-  echo "exit $?" >> "$T/b.out"; : > "$T/p.go"; wait
+  if [ -e "$T/p.at" ]; then
+    echo from-b | env ${4:+"$4"} PATH="$T/cs:$PATH" AGENT_MAILBOX_STATE="$T/state-b-$2" HOME="$W/home-$1" XDG_CONFIG_HOME= \
+      XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$SH" "$CLI" send cl2 "$2" - > "$T/b.out" 2>&1
+    echo "exit $?" >> "$T/b.out"
+  else
+    echo "A ended, or didn't reach its pause within 60 s (B not started)" >> "$T/race.note"
+    printf 'B not started (handshake missed 60 s)\nexit 1\n' > "$T/b.out"
+  fi
+  : > "$T/p.go"; wait
   [ ! -e "$T/p.late" ] || echo "B took over 60 s, so A went on without it" >> "$T/race.note"
   [ ! -s "$T/race.note" ] || no "the $2 race ran as meant" "$(cat "$T/race.note"; echo ---; cat "$T/a.out"; echo ---; cat "$T/b.out")"; }
 # lost <out file>: that sender stopped with "exists" and a non-zero exit
