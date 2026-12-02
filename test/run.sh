@@ -345,11 +345,15 @@ i=0; while [ -z "$(sed -n 's/^dir //p' "$W/sig.out")" ] && [ $i -lt 50 ]; do sle
 # (a signal that was ignored when this suite began stays ignored in every shell it starts, which can't trap it: a
 # harness or sandbox that starts the suite with HUP ignored can't test this, and it's skipped there, saying so)
 if "$SH" -c 'trap "exit 0" HUP; kill -HUP $$; sleep 1; exit 1' 2>/dev/null; then
+  sd0=$(sed -n 's/^dir //p' "$W/sig.out")
   kill -HUP "$sp"; i=0; while kill -0 "$sp" 2>/dev/null && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done
-  ! kill -0 "$sp" 2>/dev/null || kill -KILL "$sp" 2>/dev/null; wait "$sp"; rc=$?
+  sk_poll="exited within poll"; ! kill -0 "$sp" 2>/dev/null || { sk_poll="still alive after poll (sent KILL)"; kill -KILL "$sp" 2>/dev/null; }
+  wait "$sp"; rc=$?
   sd=$(sed -n 's/^dir //p' "$W/sig.out")
   [ "$rc" = 130 ] && [ -n "$sd" ] && [ ! -d "$sd" ] && [ -z "$(procs_naming "$sd")" ] &&
-    ok "a run stopped by a signal stops what it started and removes its folder" || no "a run stopped by a signal left something behind (exit $rc)" "$(cat "$W/sig.out")"
+    ok "a run stopped by a signal stops what it started and removes its folder" ||
+    no "a run stopped by a signal left something behind (exit $rc)" \
+      "dir before HUP: ${sd0:-no}; poll: $sk_poll; sig.out:${NL}$(cat "$W/sig.out")"
 else
   sd=$(sed -n 's/^dir //p' "$W/sig.out"); kill_tree "$sp"; wait "$sp" 2>/dev/null
   for p in $(procs_naming "${sd:-/nonexistent}" | awk '{ print $1 }'); do kill_tree "$p"; done; rm -rf "${sd:-/nonexistent}"
@@ -6101,10 +6105,15 @@ race() { rm -f "$T/p.at" "$T/p.go" "$T/p.late" "$T/race.note"
   # (B starts only once A has paused, up to 60 s: on a loaded machine A's start, sync and signing can take more than
   # the 10 s this once allowed, and B then ran first, a different race from the one the check describes)
   i=0; while [ ! -e "$T/p.at" ] && kill -0 "$ap" 2>/dev/null && [ $i -lt 1200 ]; do sleep 0.05; i=$((i+1)); done
-  [ -e "$T/p.at" ] || echo "A ended, or didn't reach its pause within 60 s" >> "$T/race.note"
-  echo from-b | env ${4:+"$4"} PATH="$T/cs:$PATH" AGENT_MAILBOX_STATE="$T/state-b-$2" HOME="$W/home-$1" XDG_CONFIG_HOME= \
-    XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$SH" "$CLI" send cl2 "$2" - > "$T/b.out" 2>&1
-  echo "exit $?" >> "$T/b.out"; : > "$T/p.go"; wait
+  if [ -e "$T/p.at" ]; then
+    echo from-b | env ${4:+"$4"} PATH="$T/cs:$PATH" AGENT_MAILBOX_STATE="$T/state-b-$2" HOME="$W/home-$1" XDG_CONFIG_HOME= \
+      XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$SH" "$CLI" send cl2 "$2" - > "$T/b.out" 2>&1
+    echo "exit $?" >> "$T/b.out"
+  else
+    echo "A ended, or didn't reach its pause within 60 s (B not started)" >> "$T/race.note"
+    printf 'B not started (handshake missed 60 s)\nexit 1\n' > "$T/b.out"
+  fi
+  : > "$T/p.go"; wait
   [ ! -e "$T/p.late" ] || echo "B took over 60 s, so A went on without it" >> "$T/race.note"
   [ ! -s "$T/race.note" ] || no "the $2 race ran as meant" "$(cat "$T/race.note"; echo ---; cat "$T/a.out"; echo ---; cat "$T/b.out")"; }
 # lost <out file>: that sender stopped with "exists" and a non-zero exit
