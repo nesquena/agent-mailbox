@@ -1456,11 +1456,17 @@ for AD in $ADAPTERS; do section "adapter-$AD" sec_adapter "$AD"; done
   else
     as ir1 init --title loser >/dev/null 2>&1; chmod -R u+w "$T/store.git/objects" "$T/store.git/refs"
     as ir2 init --title winner >/dev/null; tip=$(git --git-dir="$T/store.git" rev-parse main)
-    expect "the loser's next command drops its unpublished init, saying so, and works" 0 \
-      "dropped an init this clone made earlier but never published.*started the mailbox at 'mailbox/'" as ir1 agents
+    out_di=$(as ir1 agents 2>&1); rc_di=$?
+    [ "$rc_di" = 0 ] && printf '%s\n' "$out_di" | grep -q "dropped an init this clone made earlier but never published.*started the mailbox at 'mailbox/'" &&
+      ! printf '%s\n' "$out_di" | grep -q "publishing" &&
+      ok "the loser's next command drops its unpublished init, saying so, and works without publishing" ||
+      no "dropped init command failed or printed publishing (exit $rc_di)" "$out_di"
     [ "$(git --git-dir="$T/store.git" rev-parse main)" = "$tip" ] && ok "and leaves the store as it was" ||
       no "a dropped init changed the store" "$(git --git-dir="$T/store.git" log --format=%s main)"
-    expect "after which commands work" 0 "^register: ir1 " as ir1 register --kind t --about t --no-key
+    out_ir=$(as ir1 register --kind t --about t --no-key 2>&1); rc_ir=$?
+    [ "$rc_ir" = 0 ] && printf '%s\n' "$out_ir" | grep -q "^register: ir1 " && ! printf '%s\n' "$out_ir" | grep -q "publishing" &&
+      ok "after which commands work without trying to republish" ||
+      no "command after dropped init failed or tried to publish (exit $rc_ir)" "$out_ir"
     expect "on the winner's mailbox" 0 "^title: winner$" git --git-dir="$T/store.git" show main:mailbox/store.md
   fi
   # the same on a branch that already had a commit (a repository made with a README): the lost init would conflict
@@ -1786,8 +1792,8 @@ agent-mailbox: another agent-mailbox command (pid 1) x" "$SH" "$CLI" doctor
   echo real | as rw1 send rw3 real-s1 - >/dev/null 2>&1
   out=$(as rw3 list 2>&1); rc=$?
   [ "$rc" = 0 ] && printf '%s\n' "$out" | grep -q "rw1-real-s1\.md" &&
-    ! printf '%s\n' "$out" | grep -q "extra-e" &&
-    printf '%s\n' "$out" | grep -q "the store's branch was rewound; 1 commit(s) the store's branch no longer has were dropped from this copy, not republished" &&
+    ! printf '%s\n' "$out" | grep -q "rw1-extra-e\.md" &&
+    printf '%s\n' "$out" | grep -q "the store's branch was rewound; 1 commit(s) the store's branch no longer has were dropped from this copy, not republished (extra-e)" &&
     ! printf '%s\n' "$out" | grep -q "publishing" &&
     ok "diverged rewind drops the old ref's commit and reads the restored store's branch" ||
     no "diverged rewind failed or republished E (exit $rc)" "$out"
@@ -1927,6 +1933,287 @@ exec "$real" "$@"
     ok "ad_push does not use --force-with-lease when HEAD does not descend from origin/main" ||
     no "ad_push overwrote the store from a non-descendant HEAD" "$(git --git-dir="$S" rev-parse refs/heads/main) vs $t_oid"
   git -C "$Crw3" reset -q --hard "$t_oid"
+  # (j) send whose store branch is deleted between sync and push exits 4 with consistent recovery advice (not both
+  # "delete <clone>" and "don't resend"), does not recreate the branch, and restoring the branch publishes the message
+  r_pre_j=$(git --git-dir="$S" rev-parse refs/heads/main)
+  mkdir -p "$T/delpush"
+  printf '#!/bin/sh
+real="%s"; store="%s"; stamp="%s/done"
+case " $* " in
+  (*" push "*)
+    if [ ! -e "$stamp" ]; then
+      : > "$stamp"
+      "$real" --git-dir="$store" update-ref -d refs/heads/main
+    fi ;;
+esac
+exec "$real" "$@"
+' "$(command -v git)" "$S" "$T/delpush" > "$T/delpush/git"
+  chmod +x "$T/delpush/git"
+  out=$(echo delsend | env PATH="$T/delpush:$PATH" HOME="$W/home-rw1" "$SH" "$CLI" send rw2 del-mid - 2>&1); rc=$?
+  [ "$rc" = 4 ] &&
+    printf '%s\n' "$out" | grep -q "the store no longer has the branch main" &&
+    printf '%s\n' "$out" | grep -q "keep .* and re-run" &&
+    printf '%s\n' "$out" | grep -q "delete .* and send again" &&
+    ! printf '%s\n' "$out" | grep -q "don't resend" &&
+    ! git --git-dir="$S" show-ref -q --verify refs/heads/main &&
+    ok "send whose store branch is deleted between sync and push exits 4 with consistent recovery advice" ||
+    no "branch-deleted mid-send failed or contradicted itself (exit $rc)" "$out | refs=$(git --git-dir="$S" show-ref)"
+  git --git-dir="$S" update-ref refs/heads/main "$r_pre_j"
+  expect "keeping the clone and re-running after the branch is restored publishes the saved send" 0 "publishing 1 commit" as rw1 agents
+  expect "rw2 receives the message saved when the branch was deleted mid-send" 0 "rw1-del-mid\.md" as rw2 list
+  # (k) kill between ad_pull's fetch and rebase keeps refs/remotes/origin/main at pre so the next command still drops
+  # the rewound commit instead of republishing it
+  r_pre_k=$(git --git-dir="$S" rev-parse refs/heads/main)
+  echo dropkill | as rw1 send rw2 drop-kill - >/dev/null 2>&1
+  as rw2 list >/dev/null 2>&1
+  k_pre=$(git --git-dir="$S" rev-parse refs/heads/main)
+  git -C "$T/admin" fetch -q && git -C "$T/admin" reset -q --hard "$r_pre_k" && git -C "$T/admin" push -q --force origin main
+  mkdir -p "$T/killrb"
+  printf '#!/bin/sh
+real="%s"; kp="%s/pid"; stamp="%s/done"
+case " $* " in
+  (*" rebase "*)
+    if [ ! -e "$stamp" ]; then
+      : > "$stamp"
+      p=$(cat "$kp" 2>/dev/null)
+      gp=$(ps -o ppid= -p "$PPID" 2>/dev/null | tr -d " ")
+      [ -z "$gp" ] || kill -KILL "$gp" 2>/dev/null
+      [ -z "$p" ] || kill -KILL "$p" 2>/dev/null
+      kill -KILL "$PPID" 2>/dev/null
+      exit 137
+    fi ;;
+esac
+exec "$real" "$@"
+' "$(command -v git)" "$T/killrb" "$T/killrb" > "$T/killrb/git"
+  chmod +x "$T/killrb/git"
+  env PATH="$T/killrb:$PATH" HOME="$W/home-rw2" "$SH" -c 'echo $$ > "$1"; exec "$2" "$3" list' _ "$T/killrb/pid" "$SH" "$CLI" >/dev/null 2>&1
+  [ -e "$T/killrb/done" ] && [ "$(git -C "$Crw2" show-ref --verify -s refs/remotes/origin/main)" = "$k_pre" ] &&
+    ok "a kill between ad_pull fetch and rebase leaves refs/remotes/origin/main at pre" ||
+    no "kill between fetch and rebase moved refs/remotes/origin/main" "done=$(ls "$T/killrb/done" 2>&1) origin=$(git -C "$Crw2" show-ref --verify -s refs/remotes/origin/main) want=$k_pre"
+  out=$(as rw2 agents 2>&1); rc=$?
+  [ "$rc" = 0 ] &&
+    printf '%s\n' "$out" | grep -q "the store's branch was rewound; 1 commit(s) the store's branch no longer has were dropped from this copy, not republished" &&
+    ! printf '%s\n' "$out" | grep -q "publishing" &&
+    [ "$(git --git-dir="$S" rev-parse refs/heads/main)" = "$r_pre_k" ] &&
+    [ -z "$(git --git-dir="$S" ls-tree -r --name-only main | grep drop-kill)" ] &&
+    ok "and the next command after a mid-sync kill still drops the rewound commit instead of republishing" ||
+    no "next command after mid-sync kill republished or missed rewind (exit $rc)" "$out | tip=$(git --git-dir="$S" rev-parse refs/heads/main)"
+  # (l) rewind warning lists dropped commit subjects (cleaned and capped), and says "made under this name" with
+  # ad_unstick's re-run wording only for commits under this name (singular & plural)
+  r_pre_l=$(git --git-dir="$S" rev-parse refs/heads/main)
+  echo own1 | as rw1 send rw2 own-drop - >/dev/null 2>&1
+  as rw2 list >/dev/null 2>&1
+  git -C "$T/admin" fetch -q && git -C "$T/admin" reset -q --hard "$r_pre_l" && git -C "$T/admin" push -q --force origin main
+  out1=$(as rw1 agents 2>&1); rc1=$?
+  [ "$rc1" = 0 ] &&
+    printf '%s\n' "$out1" | grep -q "mail(to-rw2): own-drop" &&
+    printf '%s\n' "$out1" | grep -q "1 of them was made under this name: send that mail again, consume it again, or re-run update or register if still needed" &&
+    ok "rewind warning names dropped commit subject and says 1 of them was made under this name" ||
+    no "own dropped commit warning missing subject or updated wording (exit $rc1)" "$out1"
+  out2=$(as rw2 agents 2>&1); rc2=$?
+  [ "$rc2" = 0 ] &&
+    printf '%s\n' "$out2" | grep -q "mail(to-rw2): own-drop" &&
+    ! printf '%s\n' "$out2" | grep -q "made under this name" &&
+    ok "rewind warning lists another agent's dropped subject without saying made under this name" ||
+    no "other agent's dropped commit warning wrong (exit $rc2)" "$out2"
+  # plural: 2 commits made under this name say "2 of them were made under this name"
+  r_pre_lp=$(git --git-dir="$S" rev-parse refs/heads/main)
+  echo own2a | as rw1 send rw2 own-drop2a - >/dev/null 2>&1
+  echo own2b | as rw1 send rw2 own-drop2b - >/dev/null 2>&1
+  git -C "$T/admin" fetch -q && git -C "$T/admin" reset -q --hard "$r_pre_lp" && git -C "$T/admin" push -q --force origin main
+  outp=$(as rw1 agents 2>&1); rcp=$?
+  [ "$rcp" = 0 ] &&
+    printf '%s\n' "$outp" | grep -q "2 of them were made under this name: send that mail again, consume it again, or re-run update or register if still needed" &&
+    ok "rewind warning uses plural when 2 dropped commits were made under this name" ||
+    no "plural own dropped commits warning wrong (exit $rcp)" "$outp"
+  # control characters and long subjects from the store are cleaned and capped in the rewind warning
+  r_pre_lc=$(git --git-dir="$S" rev-parse refs/heads/main)
+  git -C "$T/admin" fetch -q && git -C "$T/admin" reset -q --hard "$r_pre_lc"
+  longs="subj-$(printf 'a%.0s' $(seq 1 240))"
+  printf 'x\n' > "$T/admin/mailbox/inbox/rw2/note-esc.txt"
+  git -C "$T/admin" add mailbox/inbox/rw2/note-esc.txt
+  git -C "$T/admin" -c user.name=ext -c user.email=ext@example.invalid commit -qm "$(printf '\033[31m%s' "$longs")"
+  git -C "$T/admin" push -q origin main
+  as rw2 list >/dev/null 2>&1
+  git -C "$T/admin" reset -q --hard "$r_pre_lc" && git -C "$T/admin" push -q --force origin main
+  outc=$(as rw2 agents 2>&1); rcc=$?
+  rwline=$(printf '%s\n' "$outc" | grep "the store's branch was rewound")
+  [ "$rcc" = 0 ] && [ -n "$rwline" ] &&
+    printf '%s\n' "$rwline" | grep -q '\\x1b\[31msubj-' &&
+    printf '%s\n' "$rwline" | grep -q '\.\.\.)' &&
+    ! printf '%s\n' "$rwline" | LC_ALL=C grep -q "$(printf '\033')" &&
+    ok "rewind warning escapes control bytes and caps long dropped commit subjects" ||
+    no "rewind warning did not clean/cap dropped subject (exit $rcc)" "$outc"
+  # (m) fresh refs/remotes/origin/main.lock makes ad_pull fail loudly (exit 1 with git's error), NOT false "publishing" + exit 4
+  echo lk1 | as rw2 send rw1 lk-msg - >/dev/null 2>&1
+  mkdir -p "$Crw1/.git/refs/remotes/origin"
+  : > "$Crw1/.git/refs/remotes/origin/main.lock"
+  outlk=$(echo lk2 | as rw1 send rw2 lk-fail - 2>&1); rclk=$?
+  rm -f "$Crw1/.git/refs/remotes/origin/main.lock"
+  [ "$rclk" = 1 ] && ! printf '%s\n' "$outlk" | grep -q "publishing" &&
+    printf '%s\n' "$outlk" | grep -q "can't update from the store:" &&
+    ok "fresh origin/main.lock makes ad_pull fail exit 1 loudly without false publishing" ||
+    no "fresh origin/main.lock didn't fail exit 1 loudly (exit $rclk)" "$outlk"
+  as rw1 list >/dev/null 2>&1
+  # (n) SIGKILL right at ad_pull's tracking update-ref after a rewind rebase completes: next command advances origin/main,
+  # emits the rewind warning (with the dropped commit's subject) once without republishing, and the command after is quiet
+  r_pre_n=$(git --git-dir="$S" rev-parse refs/heads/main)
+  echo rwn1 | as rw1 send rw2 rwn-drop - >/dev/null 2>&1
+  as rw2 list >/dev/null 2>&1
+  git -C "$T/admin" fetch -q && git -C "$T/admin" reset -q --hard "$r_pre_n" && git -C "$T/admin" push -q --force origin main
+  mkdir -p "$T/killur1"
+  printf '#!/bin/sh
+real="%s"; kp="%s/pid"; stamp="%s/done"
+case " $* " in
+  (*" update-ref refs/remotes/origin/main "*)
+    if [ ! -e "$stamp" ]; then
+      : > "$stamp"
+      p=$(cat "$kp" 2>/dev/null)
+      gp=$(ps -o ppid= -p "$PPID" 2>/dev/null | tr -d " ")
+      [ -z "$gp" ] || kill -KILL "$gp" 2>/dev/null
+      [ -z "$p" ] || kill -KILL "$p" 2>/dev/null
+      kill -KILL "$PPID" 2>/dev/null
+      exit 137
+    fi ;;
+esac
+exec "$real" "$@"
+' "$(command -v git)" "$T/killur1" "$T/killur1" > "$T/killur1/git"
+  chmod +x "$T/killur1/git"
+  env PATH="$T/killur1:$PATH" HOME="$W/home-rw2" "$SH" -c 'echo $$ > "$1"; exec "$2" "$3" list' _ "$T/killur1/pid" "$SH" "$CLI" >/dev/null 2>&1
+  outn=$(as rw2 agents 2>&1); rcn=$?
+  outn2=$(as rw2 agents 2>&1); rcn2=$?
+  [ -e "$T/killur1/done" ] && [ "$rcn" = 0 ] && [ "$rcn2" = 0 ] &&
+    ! printf '%s\n' "$outn" | grep -q "publishing" &&
+    [ "$(printf '%s\n' "$outn" | grep -c "the store's branch was rewound")" = 1 ] &&
+    printf '%s\n' "$outn" | grep -q "rwn-drop" &&
+    ! printf '%s\n' "$outn2" | grep -q "was rewound" &&
+    ! printf '%s\n' "$outn2" | grep -q "publishing" &&
+    [ "$(git --git-dir="$S" rev-parse refs/heads/main)" = "$r_pre_n" ] &&
+    [ "$(git -C "$Crw2" show-ref --verify -s refs/remotes/origin/main)" = "$r_pre_n" ] &&
+    ok "SIGKILL at update-ref after rewind rebase warns once with subject without republishing, and next command is quiet" ||
+    no "SIGKILL at update-ref after rewind rebase broke next command (exit $rcn/$rcn2)" "done=$(ls "$T/killur1/done" 2>&1) out=[$outn] out2=[$outn2]"
+  # (o) durable fetched checkpoint (addendum): SIGKILL after fast-forward from A to B (before origin/main advances from
+  # A to B), then store rewinds to A: next command uses leftover refs/agent-mailbox/fetched to detect the rewind and
+  # drop B with a warning instead of republishing B (RED on 8debaee)
+  r_pre_o=$(git --git-dir="$S" rev-parse refs/heads/main)
+  as rw2 list >/dev/null 2>&1
+  echo ffdrop | as rw1 send rw2 ff-ckpt-drop - >/dev/null 2>&1
+  r_b_o=$(git --git-dir="$S" rev-parse refs/heads/main)
+  mkdir -p "$T/killff"
+  printf '#!/bin/sh
+real="%s"; kp="%s/pid"; stamp="%s/done"
+case " $* " in
+  (*" update-ref refs/remotes/origin/main "*)
+    if [ ! -e "$stamp" ]; then
+      : > "$stamp"
+      p=$(cat "$kp" 2>/dev/null)
+      gp=$(ps -o ppid= -p "$PPID" 2>/dev/null | tr -d " ")
+      [ -z "$gp" ] || kill -KILL "$gp" 2>/dev/null
+      [ -z "$p" ] || kill -KILL "$p" 2>/dev/null
+      kill -KILL "$PPID" 2>/dev/null
+      exit 137
+    fi ;;
+esac
+exec "$real" "$@"
+' "$(command -v git)" "$T/killff" "$T/killff" > "$T/killff/git"
+  chmod +x "$T/killff/git"
+  env PATH="$T/killff:$PATH" HOME="$W/home-rw2" "$SH" -c 'echo $$ > "$1"; exec "$2" "$3" list' _ "$T/killff/pid" "$SH" "$CLI" >/dev/null 2>&1
+  [ -e "$T/killff/done" ] &&
+    [ "$(git -C "$Crw2" rev-parse HEAD)" = "$r_b_o" ] &&
+    [ "$(git -C "$Crw2" show-ref --verify -s refs/remotes/origin/main)" = "$r_pre_o" ] &&
+    [ "$(git -C "$Crw2" show-ref --verify -s refs/agent-mailbox/fetched)" = "$r_b_o" ] &&
+    ok "(SIGKILL after fast-forward left HEAD=B, origin/main=A, fetched=B)" ||
+    no "fast-forward SIGKILL setup failed" "head=$(git -C "$Crw2" rev-parse HEAD) orig=$(git -C "$Crw2" show-ref --verify -s refs/remotes/origin/main) f=$(git -C "$Crw2" show-ref --verify -s refs/agent-mailbox/fetched)"
+  git -C "$T/admin" fetch -q && git -C "$T/admin" reset -q --hard "$r_pre_o" && git -C "$T/admin" push -q --force origin main
+  outo=$(as rw2 agents 2>&1); rco=$?
+  [ "$rco" = 0 ] &&
+    printf '%s\n' "$outo" | grep -q "the store's branch was rewound" &&
+    ! printf '%s\n' "$outo" | grep -q "publishing" &&
+    [ "$(git --git-dir="$S" rev-parse refs/heads/main)" = "$r_pre_o" ] &&
+    [ "$(git -C "$Crw2" rev-parse HEAD)" = "$r_pre_o" ] &&
+    ok "leftover fetched checkpoint drops B on rewind after fast-forward SIGKILL instead of republishing it" ||
+    no "fast-forward SIGKILL + rewind republished B or missed rewind (exit $rco)" "out=[$outo] tip=$(git --git-dir="$S" rev-parse refs/heads/main) want=$r_pre_o"
+  # (p) unborn-HEAD reset update-ref: a clone opened before any branch exists resets onto the branch once another agent
+  # initializes it, and its next command does NOT print "publishing"
+  S_UB="$T/unborn-sync.git"; git init -q --bare "$S_UB"; git --git-dir="$S_UB" symbolic-ref HEAD refs/heads/main
+  for a in ubs1 ubs2; do as $a setup --store "$S_UB" --name $a >/dev/null; done
+  as ubs1 agents >/dev/null 2>&1 || :
+  as ubs2 init >/dev/null 2>&1
+  outub1=$(as ubs1 agents 2>&1); rcub1=$?
+  outub2=$(as ubs1 agents 2>&1); rcub2=$?
+  [ "$rcub1" = 0 ] && [ "$rcub2" = 0 ] && ! printf '%s\n%s\n' "$outub1" "$outub2" | grep -q "publishing" &&
+    ok "unborn-HEAD clone synced onto new branch doesn't try to republish" ||
+    no "unborn-HEAD clone printed publishing (rc=$rcub1/$rcub2)" "$outub1 | $outub2"
+  # (q) branch-deleted with unpublished commit: ad_sync die path and AD_LEFTOVER ad_push path both say "then run this one again"
+  r_pre_q=$(git --git-dir="$S" rev-parse refs/heads/main)
+  as rw1 agents >/dev/null 2>&1
+  printf '#!/bin/sh\nexit 1\n' > "$S/hooks/pre-receive"; chmod +x "$S/hooks/pre-receive"
+  echo q1 | env PATH="$T/fast:$PATH" HOME="$W/home-rw1" "$SH" "$CLI" send rw2 q-left - >/dev/null 2>&1 || :
+  rm -f "$S/hooks/pre-receive"
+  git --git-dir="$S" update-ref -d refs/heads/main
+  outq1=$(as rw1 list 2>&1); rcq1=$?
+  [ "$rcq1" = 1 ] && printf '%s\n' "$outq1" | grep -q "the store no longer has the branch main" &&
+    printf '%s\n' "$outq1" | grep -q "then run this one again" &&
+    ok "ad_sync branch-deleted error with unpublished commits says then run this one again" ||
+    no "ad_sync branch-deleted error missing 'then run this one again' (exit $rcq1)" "$outq1"
+  git --git-dir="$S" update-ref refs/heads/main "$r_pre_q"
+  # AD_LEFTOVER path: branch exists during ad_sync's pull, then deleted during leftover push
+  rm -f "$T/delpush/done"
+  outq2=$(echo q2 | env PATH="$T/delpush:$PATH" HOME="$W/home-rw1" "$SH" "$CLI" send rw2 q-second - 2>&1); rcq2=$?
+  [ "$rcq2" = 4 ] && printf '%s\n' "$outq2" | grep -q "this command wrote nothing:" &&
+    printf '%s\n' "$outq2" | grep -q "then run this one again" &&
+    ok "AD_LEFTOVER branch-deleted error says this command wrote nothing and then run this one again" ||
+    no "AD_LEFTOVER branch-deleted error missing expected text (exit $rcq2)" "$outq2"
+  git --git-dir="$S" update-ref refs/heads/main "$r_pre_q"
+  as rw1 agents >/dev/null 2>&1
+  # (r) a rewind with a new commit N on top, and the command replaying it killed before recording the store's tip: the
+  # next command must not take N for this clone's own. Then the store either rewinds again (dropping N) or another agent
+  # consumes N; either way N is never published again
+  for rmode in rewind consume; do
+    T="$W/rwkill-$rmode"; mkdir -p "$T/kb"; git init -q --bare "$T/store.git"; git --git-dir="$T/store.git" symbolic-ref HEAD refs/heads/main
+    for a in "rk1$rmode" "rk2$rmode" "rk3$rmode"; do as $a setup --store "$T/store.git" --name $a >/dev/null; done
+    as "rk1$rmode" init >/dev/null
+    for a in "rk1$rmode" "rk2$rmode" "rk3$rmode"; do as $a register --kind t --about t --no-key >/dev/null 2>&1; as $a agents >/dev/null 2>&1; done
+    r_a=$(git --git-dir="$T/store.git" rev-parse main)
+    echo d | as "rk1$rmode" send "rk2$rmode" rk-dropped - >/dev/null 2>&1
+    as "rk3$rmode" agents >/dev/null 2>&1
+    git clone -q "$T/store.git" "$T/admin" && git -C "$T/admin" reset -q --hard "$r_a" && git -C "$T/admin" push -q --force origin main
+    echo n | as "rk1$rmode" send "rk2$rmode" rk-new - >/dev/null 2>&1
+    r_n=$(git --git-dir="$T/store.git" rev-parse main)
+    printf '#!/bin/sh
+real="%s"; kp="%s/pid"; stamp="%s/done"
+case " $* " in
+  (*" update-ref refs/remotes/origin/main "*)
+    if [ ! -e "$stamp" ]; then
+      : > "$stamp"
+      p=$(cat "$kp" 2>/dev/null)
+      gp=$(ps -o ppid= -p "$PPID" 2>/dev/null | tr -d " ")
+      [ -z "$gp" ] || kill -KILL "$gp" 2>/dev/null
+      [ -z "$p" ] || kill -KILL "$p" 2>/dev/null
+      kill -KILL "$PPID" 2>/dev/null
+      exit 137
+    fi ;;
+esac
+exec "$real" "$@"
+' "$(command -v git)" "$T/kb" "$T/kb" > "$T/kb/git"
+    chmod +x "$T/kb/git"
+    env PATH="$T/kb:$PATH" HOME="$W/home-rk3$rmode" "$SH" -c 'echo $$ > "$1"; exec "$2" "$3" agents' _ "$T/kb/pid" "$SH" "$CLI" >/dev/null 2>&1
+    if [ "$rmode" = rewind ]; then
+      git -C "$T/admin" fetch -q && git -C "$T/admin" reset -q --hard "$r_a" && git -C "$T/admin" push -q --force origin main
+    else
+      nf=$(git --git-dir="$T/store.git" ls-tree -r --name-only main "mailbox/inbox/rk2$rmode/" | grep rk-new)
+      as "rk2$rmode" consume "${nf##*/}" >/dev/null 2>&1
+    fi
+    r_b=$(git --git-dir="$T/store.git" rev-parse main)
+    outr=$(as "rk3$rmode" agents 2>&1); rcr=$?
+    outr2=$(as "rk3$rmode" agents 2>&1); rcr2=$?
+    [ -e "$T/kb/done" ] && [ "$rcr" = 0 ] && [ "$rcr2" = 0 ] && [ "$r_n" != "$r_a" ] &&
+      ! printf '%s\n%s\n' "$outr" "$outr2" | grep -q "publishing" &&
+      [ "$(git --git-dir="$T/store.git" rev-parse main)" = "$r_b" ] &&
+      [ -z "$(git --git-dir="$T/store.git" ls-tree -r --name-only main "mailbox/inbox/rk2$rmode/" | grep rk-)" ] &&
+      ok "a rewind replay killed before recording the store's tip, then the store's N $rmode: N isn't published again" ||
+      no "a killed rewind replay republished N after the store's N $rmode (exit $rcr/$rcr2)" "out=[$outr] out2=[$outr2] store=$(git --git-dir="$T/store.git" log --format=%s main | tr '\n' '|')"
+  done
   }
   section git-foreign-history sec_git_foreign_history git
 
@@ -2198,10 +2485,12 @@ EOF
     cat > "$T/gupref/git" <<EOF
 #!/bin/sh
 case " \$* " in
-  (*" update-ref "*)
-    if [ -f "\$KILL_PID_FILE" ]; then
+  (*" push "*)
+    [ ! -f "\$KILL_PID_FILE" ] || : > "\$KILL_PID_FILE.pushed" ;;
+  (*" update-ref refs/remotes/origin/"*)
+    if [ -f "\$KILL_PID_FILE" ] && [ -f "\$KILL_PID_FILE.pushed" ]; then
       pg=\$(cat "\$KILL_PID_FILE")
-      rm -f "\$KILL_PID_FILE"
+      rm -f "\$KILL_PID_FILE" "\$KILL_PID_FILE.pushed"
       kill -TERM -"\$pg" 2>/dev/null || :
     fi ;;
 esac
@@ -3354,7 +3643,14 @@ exec "%s" "$@"
     "another agent initialized the mailbox at 'mailbox/' first.*title: pcr-winner" \
     env PATH="$T/pcrbin:$PATH" REAL_GIT="$(command -v git)" RACE_DONE="$T/pcrraced" \
       RACE_CMD="HOME='$W/home-pcrb' '$SH' '$CLI' init --title pcr-winner" HOME="$W/home-pcra" "$SH" "$CLI" init --title pcr-loser
-  expect "and the live init-race loser's next command works beside refs/remotes/origin/main" 0 "NAME" as pcra agents
+  for Cpcra in "$W/home-pcra/.local/state/agent-mailbox/checkouts/"*; do :; done
+  [ "$(git -C "$Cpcra" show-ref --verify -s refs/remotes/origin/main)" = "$(git --git-dir="$PCRACE" rev-parse refs/heads/main)" ] &&
+    ok "and the live init-race loser's tracking ref already matches the winner's commit" ||
+    no "live init-race loser left refs/remotes/origin/main stale" "got=$(git -C "$Cpcra" show-ref --verify -s refs/remotes/origin/main) want=$(git --git-dir="$PCRACE" rev-parse refs/heads/main)"
+  out_pcr=$(as pcra agents 2>&1); rc_pcr=$?
+  [ "$rc_pcr" = 0 ] && printf '%s\n' "$out_pcr" | grep -q 'NAME' && ! printf '%s\n' "$out_pcr" | grep -q 'publishing' &&
+    ok "and the live init-race loser's next command works beside refs/remotes/origin/main without publishing" ||
+    no "live init-race loser's next command failed or tried to publish (exit $rc_pcr)" "$out_pcr"
   # (f2) ad_show passes -- after <commit>:<path> so a working-tree file named <commit>:<path> does not break holds
   SCOLL="$T/show-coll.git"; git init -q --bare "$SCOLL"; git --git-dir="$SCOLL" symbolic-ref HEAD refs/heads/main
   for a in sca scb; do as $a setup --store "$SCOLL" --name $a >/dev/null; done
@@ -3942,7 +4238,7 @@ wakes() { d=$1 f=$2; shift 2
 # the Stop hook as Claude Code does: the JSON on stdin, CLAUDE_PID naming it (or, with FAKEBG set, a process it starts
 # beside itself, with the same output, that isn't it)
 # (the hook's stderr to CCERR, when set, so the stand-in's own output can stay a terminal)
-printf '%s\n' 'j=$1; shift; [ -z "${CCERR:-}" ] || exec 2>"$CCERR"' \
+printf '%s\n' 'j=$1; shift; [ -z "${CCERR:-}" ] || exec 2>|"$CCERR"' \
   '[ -z "${FAKEBG:-}" ] || { "$RSH" -c "sleep 3; :" & FAKEPID=$!; }' \
   'printf "%s" "$j" | env CLAUDE_PID="${FAKEPID:-$$}" "$RSH" "$RHOOK"; exit $?' > "$T/cc.sh"
 STREAM="--input-format stream-json"
@@ -3959,10 +4255,11 @@ if [ -n "$PTY" ]; then
 # runs it in the background (an interactive session: its output a terminal), with a 1 s interval and a 2 s limit.
 # rewake <session id> [VAR=value...]
 # onterm.sh <command...>: it, on a terminal; then the text it wrote to the file CCERR names, its exit code kept (with
-# CCOUT set, that text goes straight to the file CCOUT names instead, as it's written)
+# CCOUT set, that text goes straight to the file CCOUT names instead, as it's written; it runs under errexit and
+# noclobber too, which a test can export through SHELLOPTS for the hook)
 printf '%s\n' 'e=${CCOUT:-}; [ -n "$e" ] || e=$(mktemp "${TMPDIR:-/tmp}/amterm.XXXXXX") || exit 1' \
-  '[ -z "${CCOUT:-}" ] || : > "$e"; CCERR=$e python3 -c "import os, pty, sys' \
-  'sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))" "$@" < /dev/null > /dev/null 2>&1; r=$?' \
+  '[ -z "${CCOUT:-}" ] || : >| "$e"; CCERR=$e python3 -c "import os, pty, sys' \
+  'sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))" "$@" < /dev/null > /dev/null 2>&1 && r=0 || r=$?' \
   '[ -n "${CCOUT:-}" ] || { cat "$e"; rm -f "$e"; }; exit $r' > "$T/onterm.sh"
 rewakej() { j=$1; shift; ccenv "$@" "$SH" "$T/onterm.sh" "$SH" "$T/cc.sh" "$j"; }
 rewake() { s=$1; shift; rewakej "{\"session_id\":\"$s\"}" "$@"; }
@@ -4923,6 +5220,121 @@ if up "$RS/rewake/rw/r9@$S1/pid"; then sleep 2; echo hi | as rx send rw rx-3 - >
       no "and the other store's mail still wakes it" "$(cat "$RS/rewake/rw/r9@$S1/woke")" ;; (*) no "and the other store's mail still wakes it" "$rc $(cat "$T/bg.out")" ;; esac
 else no "and the other store's mail still wakes it" "it didn't start"; kill "$bg" 2>/dev/null; wait "$bg" 2>/dev/null; fi
 mv "$C2.off" "$C2"
+# a TERM landing in the multi-store parent after a store's run has committed its wake, before finish 2 runs, still
+# exits 2 with the error notice (otherwise finish 0 exits 0 while $run/error is already written, so the error is never
+# announced)
+mkdir -p "$T/plug-ms/hooks"; ln -sf "$P/bin" "$T/plug-ms/bin"; ln -sf "$P/adapters" "$T/plug-ms/adapters"
+PH_P="$T/plug-ms/hooks/claude-rewake.sh"
+awk '/\|\| finish 2;/ { sub(/\|\| finish 2;/, "|| { kill -TERM $$; finish 2; };") } { print }' \
+  "$P/hooks/claude-rewake.sh" > "$PH_P"
+if [ "$(grep -c 'kill -TERM \$\$' "$PH_P")" != 1 ]; then
+  no "the hook copy for a TERM in the multi-store parent before finish 2 has its stop in place" "$(grep -n 'kill -TERM' "$PH_P")"
+else
+  C1="$W/home-rw/.config/agent-mailbox/config"
+  rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid "$RS/rewake/rw/r9@$S1/pid" "$RS/rewake/rw/r9@$S2/pid" "$RS/rewake/rw/r9@$S1/error"
+  mv "$C1" "$C1.off"
+  out=$(rewake r9 RHOOK="$PH_P" AGENT_MAILBOX_REWAKE_MAX=60); rc=$?
+  mv "$C1.off" "$C1"
+  [ "$rc" = 2 ] && printf '%s\n' "$out" | grep -q "can't go on" && [ -s "$RS/rewake/rw/r9@$S1/error" ] &&
+    [ ! -e "$RS/rewake/rw/r9@$S1/pid" ] && [ ! -e "$RS/rewake/rw/r9@$S2/pid" ] &&
+    ok "a TERM in the multi-store parent before finish 2 still exits 2 with the notice" ||
+    no "a TERM in the multi-store parent before finish 2 dropped the error wake (exit $rc)" "$out | $(ls "$RS/rewake/rw/r9@$S1" "$RS/rewake/rw/r9@$S2" 2>/dev/null)"
+  rm -f "$RS/rewake/rw/r9@$S1/error"
+fi
+# wider gap: a TERM landing in the multi-store parent while it is still sleeping/polling, after a store's run has
+# passed its commit point and written $run/error (before exiting), still exits 2 with the notice
+PH_C="$T/plug-ms/hooks/claude-rewake.sh"
+awk '{ print } /the watcher for \$name can'\''t go on \(exit \$rc\)/ { print "    kill -TERM \"$PPID\" 2>/dev/null; sleep 0.2" }' \
+  "$P/hooks/claude-rewake.sh" > "$PH_C"
+if [ "$(grep -c 'kill -TERM "\$PPID"' "$PH_C")" != 1 ]; then
+  no "the hook copy for a TERM from a committed store run has its stop in place" "$(grep -n 'kill -TERM' "$PH_C")"
+else
+  C1="$W/home-rw/.config/agent-mailbox/config"
+  rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid "$RS/rewake/rw/r9@$S1/pid" "$RS/rewake/rw/r9@$S2/pid" "$RS/rewake/rw/r9@$S1/error"
+  mv "$C1" "$C1.off"
+  out=$(rewake r9 RHOOK="$PH_C" AGENT_MAILBOX_REWAKE_MAX=60); rc=$?
+  mv "$C1.off" "$C1"
+  [ "$rc" = 2 ] && printf '%s\n' "$out" | grep -q "can't go on" && [ -s "$RS/rewake/rw/r9@$S1/error" ] &&
+    [ ! -e "$RS/rewake/rw/r9@$S1/pid" ] && [ ! -e "$RS/rewake/rw/r9@$S2/pid" ] &&
+    ok "a TERM in the multi-store parent after a store run commits still exits 2 with the notice" ||
+    no "a TERM in the multi-store parent after a store run commits dropped the error wake (exit $rc)" "$out | $(ls "$RS/rewake/rw/r9@$S1" "$RS/rewake/rw/r9@$S2" 2>/dev/null)"
+  rm -f "$RS/rewake/rw/r9@$S1/error"
+fi
+# if the shell Claude Code started the hook through (top) dies just as a store's run commits a mail wake, finish 0
+# must NOT promote pending -> woke (exiting 2 would go to no one), so the next run still wakes for that mail
+PH_TOP="$T/plug-ms/hooks/claude-rewake.sh"
+awk '
+  /^  top=\$PPID/ { print; print "  [ -z \"${TOP_PID_FILE:-}\" ] || echo \"$top\" > \"$TOP_PID_FILE\"; [ -z \"${PAR_PID_FILE:-}\" ] || echo \"$$\" > \"$PAR_PID_FILE\""; next }
+  /agent-mailbox: new mail for \$name/ { print; print "      if [ -n \"$kid\" ] && [ -n \"${TOP_PID_FILE:-}\" ] && [ -f \"$TOP_PID_FILE\" ]; then _tp=$(cat \"$TOP_PID_FILE\" 2>/dev/null); rm -f \"$TOP_PID_FILE\"; kill -KILL \"$_tp\" 2>/dev/null; sleep 0.2; fi"; next }
+  { print }
+' "$P/hooks/claude-rewake.sh" > "$PH_TOP"
+if [ "$(grep -c 'TOP_PID_FILE' "$PH_TOP")" -lt 2 ]; then
+  no "the hook copy for top dying on a committed mail wake has its hooks in place" "$(grep -n 'TOP_PID_FILE' "$PH_TOP")"
+else
+  for f in $(as rw list 2>/dev/null | sed 's#.*/##'); do echo "$f" >> "$RS/rewake/rw/r9@$S1/woke"; done
+  for f in $(am2 list 2>/dev/null | sed 's#.*/##'); do echo "$f" >> "$RS/rewake/rw/r9@$S2/woke"; done
+  rm -f "$T/top.pid" "$T/par.pid" "$RS/run/rw.pid" "$RS/run/rw@"*.pid "$RS/rewake/rw/r9@$S1/pid" "$RS/rewake/rw/r9@$S2/pid" "$RS/rewake/rw/r9@$S1/pending"
+  echo hi | as rx send rw rx-top - >/dev/null 2>&1
+  rewake r9 RHOOK="$PH_TOP" TOP_PID_FILE="$T/top.pid" PAR_PID_FILE="$T/par.pid" AGENT_MAILBOX_REWAKE_MAX=60 >/dev/null 2>&1 || :
+  _par=$(cat "$T/par.pid" 2>/dev/null)
+  _n=0; while [ $_n -lt 50 ] && [ -n "$_par" ] && kill -0 "$_par" 2>/dev/null; do sleep 0.1; _n=$((_n+1)); done
+  if grep -q rx-top "$RS/rewake/rw/r9@$S1/woke" 2>/dev/null; then
+    no "a multi-store hook whose top shell died during a mail wake promoted pending to woke" "$(cat "$RS/rewake/rw/r9@$S1/woke")"
+  else
+    r=$(rewake r9 AGENT_MAILBOX_REWAKE_MAX=60); rc=$?
+    [ "$rc" = 2 ] && printf '%s\n' "$r" | grep -q "new mail for rw" && grep -q rx-top "$RS/rewake/rw/r9@$S1/woke" &&
+      ok "a multi-store hook whose top shell dies during a mail wake leaves pending unpromoted so the next run wakes" ||
+      no "the next run after top died didn't wake for rx-top (exit $rc)" "$r | $(cat "$RS/rewake/rw/r9@$S1/woke" 2>/dev/null)"
+  fi
+fi
+# multi-store pre-watch limit check: two stores both fail quickly (already reported), sleep past max, and hit the
+# top-of-loop limit check -> parent exits 2 with the daily-limit notice
+C1="$W/home-rw/.config/agent-mailbox/config"
+rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid "$RS/rewake/rw/r9@$S1/pid" "$RS/rewake/rw/r9@$S2/pid" "$RS/rewake/rw/r9@$S1/error" "$RS/rewake/rw/r9@$S2/error"
+mv "$C1" "$C1.off"
+rewake r9 AGENT_MAILBOX_REWAKE_MAX=60 >/dev/null 2>&1 || :
+mv "$C1.off" "$C1"; mv "$C2" "$C2.off"
+rewake r9 AGENT_MAILBOX_REWAKE_MAX=60 >/dev/null 2>&1 || :
+mv "$C1" "$C1.off"
+out=$(rewake r9 AGENT_MAILBOX_REWAKE_INTERVAL=3 AGENT_MAILBOX_REWAKE_MAX=2); rc=$?
+mv "$C1.off" "$C1"; mv "$C2.off" "$C2"
+rm -f "$RS/rewake/rw/r9@$S1/error" "$RS/rewake/rw/r9@$S2/error"
+[ "$rc" = 2 ] && printf '%s\n' "$out" | grep -q "reached its daily limit; it starts again at this turn's end" &&
+  ok "a multi-store hook hitting the top-of-loop limit check exits 2 with the daily-limit notice" ||
+  no "a multi-store hook hitting the top-of-loop limit check didn't exit 2 with the notice (exit $rc)" "$out"
+# multi-store still-failing daily limit: two stores both fail slowly past max (via $P2 FAKEHANG, after recording the
+# error once) -> parent exits 2 with the still-failing daily-limit notice
+rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid "$RS/rewake/rw/r9@$S1/pid" "$RS/rewake/rw/r9@$S2/pid" "$RS/rewake/rw/r9@$S1/error" "$RS/rewake/rw/r9@$S2/error"
+(RWMAX=60 rewake r9 RHOOK="$P2/hooks/claude-rewake.sh" FAKEERR="$T/fakeerr" FAKEN="$T/faken" FAKEHANG=0) >/dev/null 2>&1 || :
+# seed both stores' error file so neither exits early on "can't go on"
+cp "$RS/rewake/rw/r9@$S1/error" "$RS/rewake/rw/r9@$S2/error" 2>/dev/null || cp "$RS/rewake/rw/r9@$S2/error" "$RS/rewake/rw/r9@$S1/error" 2>/dev/null || :
+for _m in 2:4 15:17; do
+  out=$(RWMAX=${_m%:*} rewake r9 RHOOK="$P2/hooks/claude-rewake.sh" FAKEERR="$T/fakeerr" FAKEN="$T/faken" FAKEHANG=${_m#*:}); rc=$?
+  case "$out" in (*"daily limit; it starts again"*) ;; (*) break ;; esac
+done
+rm -f "$RS/rewake/rw/r9@$S1/error" "$RS/rewake/rw/r9@$S2/error"
+[ "$rc" = 2 ] && printf '%s\n' "$out" | grep -q "daily limit, still failing" &&
+  ok "a multi-store hook whose stores keep failing until the daily limit exits 2 with the still-failing notice" ||
+  no "a multi-store hook still failing at the daily limit didn't exit 2 with the notice (exit $rc)" "$out"
+# multi-store deadline trap: watchdog writes deadline.<pid> and TERMs a child -> parent exits 2 with the daily-limit notice
+for f in $(as rw list 2>/dev/null | sed 's#.*/##'); do echo "$f" >> "$RS/rewake/rw/r9@$S1/woke"; done
+for f in $(am2 list 2>/dev/null | sed 's#.*/##'); do echo "$f" >> "$RS/rewake/rw/r9@$S2/woke"; done
+rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid "$RS/rewake/rw/r9@$S1/pid" "$RS/rewake/rw/r9@$S2/pid"
+: > "$T/dl.out"; rewake r9 AGENT_MAILBOX_REWAKE_MAX=60 CCOUT="$T/dl.out" & bg=$!
+if up "$RS/rewake/rw/r9@$S1/pid" && up "$RS/rewake/rw/r9@$S2/pid"; then
+  p1=$(cut -d' ' -f1 "$RS/rewake/rw/r9@$S1/pid")
+  p2=$(cut -d' ' -f1 "$RS/rewake/rw/r9@$S2/pid")
+  : > "$RS/rewake/rw/r9@$S1/deadline.$p1"
+  : > "$RS/rewake/rw/r9@$S2/deadline.$p2"
+  kill -TERM "$p1" "$p2" 2>/dev/null
+  wait "$bg"; rc=$?
+  [ "$rc" = 2 ] && grep -q "reached its daily limit; it starts again at this turn's end" "$T/dl.out" &&
+    ok "a multi-store hook stopped by its deadline file exits 2 with the daily-limit notice" ||
+    no "a multi-store hook stopped by its deadline file didn't exit 2 with the notice (exit $rc)" "$(cat "$T/dl.out")"
+else
+  no "a multi-store hook stopped by its deadline file (children didn't start)" "$(cat "$T/dl.out")"
+  kill "$bg" 2>/dev/null; wait "$bg" 2>/dev/null
+fi
 # retiring the name on one store records it so, and the hook then watches only the other (--force: mail sent above is
 # still waiting there, and this is about the session's list, not the inbox)
 HOME="$W/home-rw" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_CONFIG= AGENT_MAILBOX_STATE= AGENT_MAILBOX_NAME= \
@@ -4949,7 +5361,7 @@ print(ss_rw[0]["command"])
 ' "$ROOTDIR/hooks/hooks.json" 2>"$T/ss.err") && [ -n "$ss_cmd" ] &&
   ok "hooks/hooks.json registers claude-rewake.sh on SessionStart with asyncRewake and timeout 86400" ||
   no "hooks/hooks.json registers claude-rewake.sh on SessionStart with asyncRewake and timeout 86400" "$(cat "$T/ss.err" 2>/dev/null)"
-printf '%s\n' 'j=$1; shift; [ -z "${CCERR:-}" ] || exec 2>"$CCERR"' \
+printf '%s\n' 'j=$1; shift; [ -z "${CCERR:-}" ] || exec 2>|"$CCERR"' \
   'printf "%s" "$j" | env CLAUDE_PID="$$" CLAUDE_PLUGIN_ROOT="$RPLUG" "$RSH" -c "$RCMD"; exit $?' > "$T/ccss.sh"
 rewakess() { [ -n "$ss_cmd" ] || return 1; j=$1; shift; ccenv RPLUG="$P" RCMD="$ss_cmd" "$@" "$SH" "$T/onterm.sh" "$SH" "$T/ccss.sh" "$j"; }
 rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid "$R1/pid"
@@ -4989,6 +5401,41 @@ else
       ok "SessionStart wakes a two-store (--also) session for mail on its second store" ||
       no "SessionStart wakes a two-store (--also) session for mail on its second store" "$(cat "$RS/rewake/rw/r-ss2@$S2/woke" 2>/dev/null)" ;;
     (*) no "SessionStart wakes a two-store (--also) session for mail on its second store" "$rc $r" ;; esac
+fi
+rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid
+# multi-store claude-rewake.sh finish() globs "$each"/err.*: must work under BASHOPTS=failglob and SHELLOPTS=noglob
+G_BASH=$(command -v bash 2>/dev/null || :)
+if [ -n "$G_BASH" ]; then
+  if env BASHOPTS=failglob "$G_BASH" -c 'shopt -q failglob' >/dev/null 2>&1; then
+    echo hi | as rx send rw rx-gopt - >/dev/null 2>&1
+    r=$(RWMAX=10 rewake r-ss2 RSH="$G_BASH" BASHOPTS=failglob); rc=$?
+    [ "$rc" = 2 ] && printf '%s\n' "$r" | grep -q "new mail" && ! printf '%s\n' "$r" | grep -q "no match" &&
+      ok "multi-store claude-rewake.sh wakes cleanly under BASHOPTS=failglob" ||
+      no "multi-store claude-rewake.sh failed or printed failglob error (exit $rc)" "$r"
+  fi
+  for f in $(as rw list 2>/dev/null | sed 's#.*/##'); do as rw consume "$f" >/dev/null 2>&1; done
+  for f in $(am2 list 2>/dev/null | sed 's#.*/##'); do am2 consume "$f" >/dev/null 2>&1; done
+  mv "$T/store2/mailbox/store.md" "$T/store2/mailbox/store.md.off"
+  r=$(RWMAX=10 rewake r-ss2 RSH="$G_BASH" SHELLOPTS=noglob); rc=$?
+  mv "$T/store2/mailbox/store.md.off" "$T/store2/mailbox/store.md"
+  [ "$rc" = 2 ] && printf '%s\n' "$r" | grep -q "can't go on" &&
+    ok "multi-store claude-rewake.sh emits error notice under SHELLOPTS=noglob" ||
+    no "multi-store claude-rewake.sh dropped error notice under SHELLOPTS=noglob (exit $rc)" "$r"
+  echo hi | as rx send rw rx-gopt-e - >/dev/null 2>&1
+  r=$(RWMAX=10 rewake r-ss2 RSH="$G_BASH" SHELLOPTS=errexit); rc=$?
+  [ "$rc" = 2 ] && printf '%s\n' "$r" | grep -q "new mail" &&
+    ok "multi-store claude-rewake.sh wakes with its notice under SHELLOPTS=errexit" ||
+    no "multi-store claude-rewake.sh woke without its notice under SHELLOPTS=errexit (exit $rc)" "$r"
+  # (with sh being bash, as on some systems, so the hook's per-store children take the option too)
+  mkdir -p "$T/bash-sh"; ln -sf "$G_BASH" "$T/bash-sh/sh"
+  rcs=""
+  for k in 1 2; do
+    echo hi | as rx send rw "rx-gopt-c$k" - >/dev/null 2>&1
+    r=$(RWMAX=10 rewake r-ss2 RSH="$G_BASH" SHELLOPTS=noclobber PATH="$T/bash-sh:$PATH"); rc=$?
+    printf '%s\n' "$r" | grep -q "new mail" || rcs="$rcs run $k: exit $rc [$r]"
+  done
+  [ -z "$rcs" ] && ok "multi-store claude-rewake.sh wakes on every run under SHELLOPTS=noclobber" ||
+    no "multi-store claude-rewake.sh stopped waking under SHELLOPTS=noclobber" "$rcs"
 fi
 rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid
 # (a session that never ran watch starts nothing on SessionStart)
@@ -6376,6 +6823,89 @@ if [ -n "$SSH" ]; then
   : > "$T/asklog"; runner 10.2 pp4; "$T/r.sh" < /dev/null >/dev/null 2>&1
   [ "$(asked)" = unset ] && ok "with no terminal, signing leaves SSH_ASKPASS_REQUIRE alone" || no "no terminal, yet SSH_ASKPASS_REQUIRE was set" "$(cat "$T/asklog")"
 fi
+# exported bash glob options (BASHOPTS=failglob|nullglob, SHELLOPTS=noglob) must not break CLI or rewake hook glob loops
+T="$W/glob-opts"; mkdir -p "$T/s1" "$T/s2"
+BASH_BIN=$(command -v bash 2>/dev/null || :)
+if [ -n "$BASH_BIN" ]; then
+  have_bashopts=0; env BASHOPTS=failglob "$BASH_BIN" -c 'shopt -q failglob' >/dev/null 2>&1 && have_bashopts=1
+  as ga setup --store "$T/s1" --adapter dir --name ga >/dev/null
+  as gb setup --store "$T/s1" --adapter dir --name gb >/dev/null
+  as ga init >/dev/null
+  # empty agents/ folder (before any registration)
+  if [ "$have_bashopts" = 1 ]; then
+    expect "agents with empty agents/ works under BASHOPTS=failglob" 0 "^NAME " env BASHOPTS=failglob HOME="$W/home-ga" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$BASH_BIN" "$CLI" agents
+    expect "agents --names with empty agents/ works under BASHOPTS=failglob" 0 '^$' env BASHOPTS=failglob HOME="$W/home-ga" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$BASH_BIN" "$CLI" agents --names
+  else
+    sk "agents with empty agents/ under BASHOPTS=failglob (bash lacks BASHOPTS)"
+  fi
+  expect "agents with empty agents/ works under SHELLOPTS=noglob" 0 "^NAME " env SHELLOPTS=noglob HOME="$W/home-ga" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$BASH_BIN" "$CLI" agents
+  # register ga and gb, empty inbox for gb
+  as ga register --kind t --about t --no-key >/dev/null
+  as gb register --kind t --about t --no-key >/dev/null
+  if [ "$have_bashopts" = 1 ]; then
+    expect "list on empty inbox works under BASHOPTS=failglob" 3 "no mail for gb" env BASHOPTS=failglob HOME="$W/home-gb" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$BASH_BIN" "$CLI" list
+    expect "agents --names lists registered agents under BASHOPTS=failglob" 0 "^gb$" env BASHOPTS=failglob HOME="$W/home-ga" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$BASH_BIN" "$CLI" agents --names
+    expect "agents --names lists registered agents under BASHOPTS=nullglob" 0 "^gb$" env BASHOPTS=nullglob HOME="$W/home-ga" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$BASH_BIN" "$CLI" agents --names
+  fi
+  expect "list on empty inbox works under SHELLOPTS=noglob" 3 "no mail for gb" env SHELLOPTS=noglob HOME="$W/home-gb" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$BASH_BIN" "$CLI" list
+  expect "agents --names lists registered agents under SHELLOPTS=noglob" 0 "^gb$" env SHELLOPTS=noglob HOME="$W/home-ga" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$BASH_BIN" "$CLI" agents --names
+  # empty inbox/ folder for sent under BASHOPTS=failglob
+  mkdir -p "$T/s-empty"
+  as ge setup --store "$T/s-empty" --adapter dir --name ge >/dev/null
+  as ge init >/dev/null
+  as ge register --kind t --about t --no-key >/dev/null
+  rm -rf "$T/s-empty/mailbox/inbox/ge"
+  if [ "$have_bashopts" = 1 ]; then
+    out=$(env BASHOPTS=failglob HOME="$W/home-ge" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+      "$BASH_BIN" "$CLI" sent 2>&1); rc=$?
+    [ "$rc" = 3 ] && printf '%s\n' "$out" | grep -q "no mail from ge waiting" && ! printf '%s\n' "$out" | grep -q "no match" &&
+      ok "sent with empty inbox/ folder works under BASHOPTS=failglob" ||
+      no "sent with empty inbox/ folder failed under BASHOPTS=failglob (exit $rc)" "$out"
+  fi
+  # non-empty inbox: send a message from ga to gb
+  echo hi | as ga send gb gopt - >/dev/null
+  if [ "$have_bashopts" = 1 ]; then
+    expect "list on non-empty inbox works under BASHOPTS=failglob" 0 "gopt\.md$" env BASHOPTS=failglob HOME="$W/home-gb" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$BASH_BIN" "$CLI" list
+    expect "sent on non-empty inbox works under BASHOPTS=failglob" 0 "gopt\.md" env BASHOPTS=failglob HOME="$W/home-ga" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$BASH_BIN" "$CLI" sent
+  fi
+  expect "list on non-empty inbox works under SHELLOPTS=noglob" 0 "gopt\.md$" env SHELLOPTS=noglob HOME="$W/home-gb" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$BASH_BIN" "$CLI" list
+  expect "sent on non-empty inbox works under SHELLOPTS=noglob" 0 "gopt\.md" env SHELLOPTS=noglob HOME="$W/home-ga" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$BASH_BIN" "$CLI" sent
+  expect "agents --names lists registered agents under SHELLOPTS=errexit" 0 "^gb$" env SHELLOPTS=errexit HOME="$W/home-ga" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$BASH_BIN" "$CLI" agents --names
+  expect "agents --names lists registered agents under SHELLOPTS=keyword" 0 "^gb$" env SHELLOPTS=keyword HOME="$W/home-ga" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$BASH_BIN" "$CLI" agents --names
+  if command -v ssh-keygen >/dev/null 2>&1 && ssh-keygen -Y 2>&1 | grep -Eq 'sign|verify'; then
+    expect "doctor finds ssh-keygen -Y under SHELLOPTS=pipefail" 0 "^ok +ssh-keygen -Y is available" env SHELLOPTS=pipefail HOME="$W/home-ga" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$BASH_BIN" "$CLI" doctor
+  else
+    sk "doctor finds ssh-keygen -Y under SHELLOPTS=pipefail (no ssh-keygen -Y)"
+  fi
+else
+  sk "glob options tests (no bash)"
+fi
+# the Stop guard under exported options: a session that never ran watch is let through quietly (errexit), and a
+# blocked stop's note follows the latest stop (noclobber)
+if [ -n "$BASH_BIN" ] && command -v jq >/dev/null 2>&1; then
+  gst="$W/guard-opts"; mkdir -p "$gst/sessions"
+  out=$(printf '{"session_id":"gnone","prompt_id":"q1"}' | env AGENT_MAILBOX_STATE="$gst" SHELLOPTS=errexit "$BASH_BIN" "$ROOTDIR/hooks/claude-watch-guard.sh" 2>&1); rc=$?
+  [ "$rc" = 0 ] && [ -z "$out" ] && ok "the Stop guard lets an unwatched session stop quietly under SHELLOPTS=errexit" ||
+    no "the Stop guard under SHELLOPTS=errexit (exit $rc)" "$out"
+  echo gb > "$gst/sessions/gblk"
+  for q in p1 p2; do
+    printf '{"session_id":"gblk","prompt_id":"%s"}' "$q" | env AGENT_MAILBOX_STATE="$gst" SHELLOPTS=noclobber "$BASH_BIN" "$ROOTDIR/hooks/claude-watch-guard.sh" >/dev/null 2>&1
+  done
+  [ "$(cat "$gst/rewake/gb/gblk/blocked" 2>/dev/null)" = p2 ] && ok "the Stop guard's note follows the latest stop under SHELLOPTS=noclobber" ||
+    no "the Stop guard's note didn't follow the latest stop under SHELLOPTS=noclobber" "blocked=[$(cat "$gst/rewake/gb/gblk/blocked" 2>&1)]"
+else
+  sk "the Stop guard under exported shell options (no bash or no jq)"
+fi
+# a variable named like a bash one in the environment of another shell changes nothing: the option reset never runs
+# what that shell lacks
+if command -v dash >/dev/null 2>&1; then
+  expect "the CLI under dash works with BASH_VERSION in its environment" 0 "^agent-mailbox " env BASH_VERSION=5 dash "$CLI" --version
+  out=$(printf '{"session_id":"bv-none"}' | env HOME="$W/home-ga" XDG_CONFIG_HOME= XDG_STATE_HOME= BASH_VERSION=5 dash "$ROOTDIR/hooks/claude-rewake.sh" 2>&1); rc=$?
+  [ "$rc" = 0 ] && ok "the wake hook under dash exits quietly for an unknown session with BASH_VERSION in its environment" ||
+    no "the wake hook under dash failed with BASH_VERSION in its environment (exit $rc)" "$out"
+else
+  sk "the CLI and wake hook under dash with BASH_VERSION in the environment (no dash)"
+fi
 }
 section cli-hardening sec_cli_hardening
 sec_dir_name_race() {
@@ -6983,7 +7513,7 @@ sid=$(ls "$R" 2>/dev/null | sed -n 's/^lh1@\(.*\)\.health$/\1/p' | head -n 1); H
   hval last_ok | grep -Eq '^[0-9]+$' && hval pid | grep -Eq '^[0-9]+$' &&
   ok "watch leaves a health record: its pid, interval and last reach of the store, with no failures" ||
   no "watch left no health record, or one without those (exit $rc)" "$out$NL$(ls -l "$R"; cat "$H" 2>&1)"
-lacks "doctor reads no numbers from a record whose watcher has stopped" "polls every|isn't a running watcher"
+lacks "doctor reads no numbers from a record whose watcher has stopped" "polls every|health record|polls failed"
 # stage 1: a running watcher's polls
 as lh1 watch 1 60 >/dev/null 2>&1 & j1=$!; jobs_="$jobs_ $j1"; hw "$j1"; p1=$hp
 if [ -n "$p1" ] && hsettled "$p1" 10; then
@@ -7005,6 +7535,7 @@ if [ -n "$p1" ] && hsettled "$p1" 10; then
   else no "the watcher's record never counted 3 failed polls" "$(cat "$H")"; fi
   mv "$T/store.md.away" "$T/store/mailbox/store.md"
   hfor 0 fails 10 && ok "the failures clear once the store answers again" || no "the failures didn't clear once the store answered" "$(cat "$H")"
+  lacks "and doctor no longer shows failed polls (the last failure's reason stays in the record)" "polls failed"
 else no "the watcher never started, or never wrote its record, so stages 1 and 2 weren't tested" "$(ls -l "$R"; cat "$H" 2>&1)"; fi
 kill_tree "$j1"; wait "$j1" 2>/dev/null
 # a watcher that hasn't reached the store for more than 3 of its intervals may be stuck (a record made old by hand,
@@ -7038,6 +7569,12 @@ if [ -n "$p2" ] && hsettled "$p2" 20; then
   printf '%s\n' "$out" | grep -q "^info it polls every 600 s, and hasn't reached the store yet\$" &&
     ! printf '%s\n' "$out" | grep -Eqi 'illegal number|too great|arithmetic|syntax' && ok "times with a leading 0 aren't read as times" ||
     no "a time with a leading 0 was read, or stopped doctor" "$out"
+  # nor is an interval that isn't a whole number of seconds: doctor takes the default 120
+  printf 'pid %s\nstarted %s\ninterval 1e3\nlast_ok %s\nfails 0\nlast_error -\n' "$p2" "$(date +%s)" "$(date +%s)" > "$H"
+  out=$(as lh1 doctor 2>&1)
+  printf '%s\n' "$out" | grep -Eq "^info it polls every 120 s, and last reached the store [0-9]+ s ago\$" &&
+    ! printf '%s\n' "$out" | grep -Eqi 'illegal number|too great|arithmetic|syntax|bad number' &&
+    ok "an interval that isn't a number of seconds is read as the default" || no "an interval that isn't a number was read, or stopped doctor" "$out"
   sh -c 'exit 0' & dead=$!; wait "$dead"
   sed "s/^pid .*/pid $dead/" "$H" > "$T/h" && mv "$T/h" "$H"
   has "a record whose pid isn't a running watcher is called stale" "^info the watcher's health record names pid $dead, which isn't this store's running watcher, so it's stale\$"
@@ -7094,6 +7631,12 @@ idle; has "(with nothing done here since, it warns)" "may not have woken"
 echo r | as lh1 send lh2 r1 - >/dev/null 2>&1
 lacks "a send here since doesn't warn" "may not have woken"
 grep -Eq '^last_send [0-9]+$' "$A" && ok "send records when it ran" || no "send didn't record when it ran" "$(cat "$A" 2>&1)"
+# and so does a consume here, of any message
+echo m5 | as lh2 send lh1 m5 - >/dev/null 2>&1; m5=$(ls "$T/store/mailbox/inbox/lh1" | grep 'm5\.md$')
+idle; has "(with nothing done here since, it warns again)" "may not have woken"
+as lh1 consume "$m5" >/dev/null 2>&1
+lacks "a consume here since doesn't warn" "may not have woken"
+grep -Eq '^last_consume [0-9]+$' "$A" && ok "consume records when it ran" || no "consume didn't record when it ran" "$(cat "$A" 2>&1)"
 # read elsewhere: another state folder (another session or machine) for the name consumes the reported mail, while
 # mail read here earlier (m1) is still held: that held mail wasn't reported, so it doesn't count
 echo m2 | as lh2 send lh1 m2 - >/dev/null 2>&1; m2=$(ls "$T/store/mailbox/inbox/lh1" | grep 'm2\.md$')
