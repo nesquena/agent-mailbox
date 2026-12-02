@@ -441,9 +441,15 @@ ad_unpublished() {
 }
 
 ad_push() {
+  # once a commit is saved locally, a stop signal during push must not exit 130 silently: catch it so an in-flight push
+  # that already landed still updates the tracking ref and reports success, while an interrupted/failed push stops at
+  # once with exit 4 ("written locally, not published ... don't resend") without retrying further
+  trap 'ap_sig=1' INT TERM HUP
+  [ -z "${ap_sig:-}" ] || { ad_unpublished "stopped by a signal"; exit 4; }
   # before creating a new branch on a store without one yet, check for refs that git's push refspec rules match in its place
   if ! ad_remote_has_branch; then
     ap_amb=$(ad_ambiguous_refs | awk '{ s = (s ? s ", " : "") $0 } END { print s }' | clean "$CAP")
+    [ -z "${ap_sig:-}" ] || { ad_unpublished "stopped by a signal"; exit 4; }
     [ -z "$ap_amb" ] || { ad_unpublished "store ref collides with refs/heads/$BRANCH ($ap_amb); remove $ap_amb from the store and try again"; exit 4; }
   fi
   n=0
@@ -461,6 +467,7 @@ ad_push() {
     if perr=$( ( LC_ALL=C && export LC_ALL && ad_git push -q ${ap_lease:+"$ap_lease"} origin "${ap_h}^{commit}:refs/heads/$BRANCH" ) 2>&1 ); then
       break
     fi
+    [ -z "${ap_sig:-}" ] || { ad_unpublished "stopped by a signal"; exit 4; }
     case $perr in
       (*"matches more than one"*)
         ap_amb=$(ad_ambiguous_refs | awk '{ s = (s ? s ", " : "") $0 } END { print s }' | clean "$CAP")
@@ -474,15 +481,25 @@ ad_push() {
     n=$((n+1))
     [ $n -lt 10 ] || { ad_unpublished "push failed 10 times: $(printf '%s\n' "$perr" | ad_gist)"; exit 4; }
     ad_jitter
+    [ -z "${ap_sig:-}" ] || { ad_unpublished "stopped by a signal"; exit 4; }
     rerr=$(ad_pull); pr=$?
     # (a clone whose history the store doesn't share: its own message says what to do, and what goes with the clone)
     [ "$pr" != 3 ] || die "$(printf '%s\n' "$rerr" | ad_gist)"
+    [ -z "${ap_sig:-}" ] || { ad_unpublished "stopped by a signal"; exit 4; }
     [ "$pr" = 0 ] || { ad_unpublished "$(printf '%s\n' "$rerr" | ad_gist)"; exit 4; }
   done
+  # the push landed: ignore stop signals while updating the tracking ref and letting the caller report success (for a
+  # leftover push in ad_sync, restore the lock's 130 trap afterward and stop if a signal arrived, before the caller
+  # writes anything of its own)
+  trap '' INT TERM HUP
   # what was pushed is now the store's branch, as far as this clone knows: recorded here, since a clone made from a
   # store with no branch yet fetches it only on its next command. Then a branch deleted from the store before that is
   # seen as deleted, not as one this clone has yet to publish
   ad_git update-ref "refs/remotes/origin/$BRANCH" "$ap_h" 2>/dev/null || :
+  if [ -n "${AD_LEFTOVER:-}" ]; then
+    trap 'exit 130' INT TERM HUP
+    [ -z "${ap_sig:-}" ] || exit 130
+  fi
 }
 
 # ad_lock: take this clone's lock, held until the command exits (or ad_unlock), so commands under one name take turns
@@ -618,7 +635,7 @@ ad_sync() {
     [ -n "$as_h" ] || return 0
     warn "publishing $(ad_git rev-list --count "$as_h") commit(s) left from an earlier command, to a store with no $BRANCH yet"
   fi
-  AD_LEFTOVER=1; ad_push; AD_LEFTOVER= AD_PUBLISHED=1
+  AD_LEFTOVER=1 ap_sig=""; ad_push; AD_LEFTOVER= AD_PUBLISHED=1 ap_sig=""
 }
 
 # ad_commit <message> <path>...: publish exactly these paths (added, changed or removed), nothing else
@@ -634,8 +651,13 @@ ad_commit() {
   # nothing to publish, not a failure; AD_UNCHANGED tells the caller
   # shellcheck disable=SC2086
   if ad_git diff --cached --quiet -- $keep; then AD_UNCHANGED=1; return 0; fi
+  # (catch stop signals around git commit too, so a signal right as commit succeeds still enters ad_push's exit-4 path)
+  ap_sig=""; trap 'ap_sig=1' INT TERM HUP
   # shellcheck disable=SC2086
-  ad_git commit -q -m "$msg" -- $keep >/dev/null || die "git commit failed"
+  if ! ad_git commit -q -m "$msg" -- $keep >/dev/null; then
+    [ -z "$ap_sig" ] || { trap 'exit 130' INT TERM HUP; exit 130; }
+    die "git commit failed"
+  fi
   ad_push
 }
 

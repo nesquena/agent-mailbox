@@ -1974,6 +1974,117 @@ exec "$real" "$@"
   }
   section git-unpublished sec_git_unpublished git
 
+  sec_git_signal_push() {
+  echo "== git: a stop signal after git commit reports exit 4 or success, never silent 130"
+  T="$W/sigpush"; mkdir -p "$T"; fast_sleep
+  git init -q --bare "$T/store.git"; git --git-dir="$T/store.git" symbolic-ref HEAD refs/heads/main
+  for a in sp1 sp2; do as $a setup --store "$T/store.git" --name $a >/dev/null; done
+  as sp1 init >/dev/null
+  for a in sp1 sp2; do as $a register --kind t --about t --no-key >/dev/null 2>&1; done
+  printf 'body\n' > "$T/m"
+  # run_pid <agent> <pidfile> <args...>: run CLI with its own PID written to <pidfile> before exec
+  run_pid() { _a=$1 _pf=$2; shift 2
+    HOME="$W/home-$_a" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+      AGENT_MAILBOX_NAME= KILL_PID_FILE="$_pf" PATH="$T/fast:$PATH" \
+      "$SH" -c 'echo $$ > "$KILL_PID_FILE"; exec "$@"' sh "$SH" "$CLI" "$@"; }
+  # 1. pre-receive hook TERMs the command and rejects push -> must exit 4 with "written locally, not published"
+  cat > "$T/store.git/hooks/pre-receive" <<'EOF'
+#!/bin/sh
+if [ -f "$KILL_PID_FILE" ]; then
+  pid=$(cat "$KILL_PID_FILE")
+  rm -f "$KILL_PID_FILE"
+  kill -TERM "$pid" 2>/dev/null || :
+fi
+exit 1
+EOF
+  chmod +x "$T/store.git/hooks/pre-receive"
+  out=$(run_pid sp1 "$T/p1" send sp2 sigpre "$T/m" 2>&1); rc=$?
+  [ "$rc" = 4 ] && printf '%s\n' "$out" | grep -q "written locally, not published (stopped by a signal)" &&
+    printf '%s\n' "$out" | grep -q "don't resend" &&
+    ok "send TERMed during pre-receive exits 4 with unpublished notice" ||
+    no "send TERMed during pre-receive did not exit 4 with notice (exit $rc)" "$out"
+  rm -f "$T/store.git/hooks/pre-receive"
+  expect "and nothing is in sp2's inbox before follow-up" 3 "no mail for sp2" as sp2 list
+  [ -z "$(find "$W/home-sp1/.local/state/agent-mailbox/locks" -name lock 2>/dev/null)" ] &&
+    ok "and the clone lock was released" || no "clone lock left behind after signal during push"
+  expect "a follow-up command publishes the saved send once" 0 "publishing 1 commit" as sp1 agents
+  expect "and sp2 receives exactly that message" 0 "-sp1-sigpre\.md$" as sp2 list
+  # 2. post-receive hook TERMs the command after push already landed -> must exit 0 and report "sent ..."
+  cat > "$T/store.git/hooks/post-receive" <<'EOF'
+#!/bin/sh
+if [ -f "$KILL_PID_FILE" ]; then
+  pid=$(cat "$KILL_PID_FILE")
+  rm -f "$KILL_PID_FILE"
+  kill -TERM "$pid" 2>/dev/null || :
+fi
+exit 0
+EOF
+  chmod +x "$T/store.git/hooks/post-receive"
+  out=$(run_pid sp1 "$T/p2" send sp2 sigpost "$T/m" 2>&1); rc=$?
+  rm -f "$T/store.git/hooks/post-receive"
+  [ "$rc" = 0 ] && printf '%s\n' "$out" | grep -q "^sent mailbox/inbox/sp2/.*-sp1-sigpost\.md$" &&
+    ok "send TERMed in post-receive (push landed) exits 0 and prints sent" ||
+    no "send TERMed in post-receive did not report sent cleanly (exit $rc)" "$out"
+  expect "sp2 received sigpost" 0 "-sp1-sigpost\.md$" as sp2 list
+  out=$(as sp1 agents 2>&1); rc=$?
+  [ "$rc" = 0 ] && ! printf '%s\n' "$out" | grep -q "publishing .* commit" &&
+    ok "and follow-up sees tracking ref up to date (no leftover publish)" ||
+    no "follow-up saw unexpected leftover commit (exit $rc)" "$out"
+  # 3. consume TERMed in pre-receive (exit 4) and in post-receive (exit 0)
+  m_pre=$(as sp2 list | grep -- '-sp1-sigpre\.md$' | head -n 1)
+  m_post=$(as sp2 list | grep -- '-sp1-sigpost\.md$' | head -n 1)
+  cat > "$T/store.git/hooks/pre-receive" <<'EOF'
+#!/bin/sh
+if [ -f "$KILL_PID_FILE" ]; then
+  pid=$(cat "$KILL_PID_FILE")
+  rm -f "$KILL_PID_FILE"
+  kill -TERM "$pid" 2>/dev/null || :
+fi
+exit 1
+EOF
+  chmod +x "$T/store.git/hooks/pre-receive"
+  out=$(run_pid sp2 "$T/p3" consume "$m_pre" 2>&1); rc=$?
+  [ "$rc" = 4 ] && printf '%s\n' "$out" | grep -q "written locally, not published (stopped by a signal)" &&
+    ok "consume TERMed during pre-receive exits 4 with unpublished notice" ||
+    no "consume TERMed during pre-receive did not exit 4 (exit $rc)" "$out"
+  # 4. leftover push in ad_sync TERMed during pre-receive preserves "this command wrote nothing"
+  out=$(run_pid sp2 "$T/p4" consume "$m_post" 2>&1); rc=$?
+  rm -f "$T/store.git/hooks/pre-receive"
+  [ "$rc" = 4 ] && printf '%s\n' "$out" | grep -q "this command wrote nothing: an earlier command's change is saved locally but not published (stopped by a signal)" &&
+    ok "leftover push TERMed during ad_sync exits 4 saying this command wrote nothing" ||
+    no "leftover push TERMed during ad_sync wrong exit/msg (exit $rc)" "$out"
+  as sp2 agents >/dev/null 2>&1
+  cat > "$T/store.git/hooks/post-receive" <<'EOF'
+#!/bin/sh
+if [ -f "$KILL_PID_FILE" ]; then
+  pid=$(cat "$KILL_PID_FILE")
+  rm -f "$KILL_PID_FILE"
+  kill -TERM "$pid" 2>/dev/null || :
+fi
+exit 0
+EOF
+  chmod +x "$T/store.git/hooks/post-receive"
+  out=$(run_pid sp2 "$T/p5" consume "$m_post" 2>&1); rc=$?
+  rm -f "$T/store.git/hooks/post-receive"
+  [ "$rc" = 0 ] && printf '%s\n' "$out" | grep -qx "consumed" &&
+    ok "consume TERMed in post-receive exits 0 and prints consumed" ||
+    no "consume TERMed in post-receive did not exit 0 (exit $rc)" "$out"
+  # 5. waiting on ad_lock and TERMed still exits 130 silently (foreign host name so ad_lock waits portably on Linux & macOS)
+  ld=$(find "$W/home-sp1/.local/state/agent-mailbox/locks" -maxdepth 1 -mindepth 1 -type d | head -n 1)
+  printf '999999 %s other-host-sigtest\n' "$(date +%s)" > "$ld/lock"
+  rm -f "$T/p6"
+  HOME="$W/home-sp1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+    AGENT_MAILBOX_NAME= KILL_PID_FILE="$T/p6" \
+    "$SH" -c 'echo $$ > "$KILL_PID_FILE"; exec "$@"' sh "$SH" "$CLI" list > "$T/lout" 2>&1 & wp=$!
+  i=0; while [ ! -s "$T/p6" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done
+  sleep 1; kill -TERM "$(cat "$T/p6")" 2>/dev/null; wait "$wp"; rc=$?
+  rm -f "$ld/lock"
+  [ "$rc" = 130 ] && [ ! -s "$T/lout" ] &&
+    ok "a command TERMed while waiting on ad_lock still exits 130 silently" ||
+    no "lock-wait TERM contract changed (exit $rc)" "$(cat "$T/lout")"
+  }
+  section git-signal-push sec_git_signal_push git
+
   sec_git_leftover_conflict() {
   echo "== git: a leftover commit that conflicts with the store doesn't wedge the clone"
   T="$W/stuck"; mkdir -p "$T"; git init -q --bare "$T/store.git"; git --git-dir="$T/store.git" symbolic-ref HEAD refs/heads/main
