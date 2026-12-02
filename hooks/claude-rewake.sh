@@ -131,7 +131,7 @@ if [ "$n" -ge 2 ]; then
           fr=2
           d=$(sed -n "${j}p" "$each/dirs")
           [ ! -f "$d/pending" ] || { cat "$d/pending" >> "$d/woke" && rm -f "$d/pending"; }
-          [ ! -f "$d/pending-error" ] || mv -f "$d/pending-error" "$d/error"
+          [ ! -f "$each/wake.$j.err" ] || { cat "$each/wake.$j.err" > "$d/error.new.$$" && mv -f "$d/error.new.$$" "$d/error" || rm -f "$d/error.new.$$"; }
         fi
         j=$((j+1))
       done
@@ -319,8 +319,8 @@ rm -f "$run/deadline"
 # (a stop between clearing held and the unclaim, one builtin's time, leaves the mutex, which the next hook clears after
 # a minute; clearing held after the unclaim instead would let cleanup remove a mutex another hook had just taken)
 printf '%s %s %s\n' $$ "$sid" "$ccpid" > "$run/pid.new" && mv -f "$run/pid.new" "$run/pid"; held=""; unclaim
-# (mail or an error an earlier run left pending, never passed on, wakes the session again)
-rm -f "$run/pending" "$run/pending-error"
+# (mail an earlier run left pending, never passed on, wakes the session again)
+rm -f "$run/pending"
 set -- --as "$name"; [ -z "$conf" ] || set -- --config "$conf" "$@"
 # word <text>: <text> as one shell word, quoted unless it's only characters the shell reads literally
 word() { case "$1" in (*[!A-Za-z0-9_./@%+:,-]*|'') printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")" ;; (*) printf '%s' "$1" ;; esac; }
@@ -425,9 +425,9 @@ while :; do
     commit_wake
     note last
     printf '%s\n' "agent-mailbox: the watcher for $name can't go on (exit $rc). See why: $(cmd) agents, or the watcher's last output in $(word "$run/out"). It keeps retrying quietly; tell your human." >&2
-    # (a run for one of several stores leaves the error pending, for the hook that started it to record once it has
-    # passed the wake on)
-    if [ -n "$kid" ]; then printf '%s' "$ek" > "$run/pending-error"; else printf '%s' "$ek" > "$run/error"; fi
+    # (a run for one of several stores stages the error beside its wake marker in the parent's temp folder, so hooks
+    # never step on each other's pending error and the parent records it only after passing the wake on)
+    if [ -n "$kid" ] && [ -n "$commit" ]; then printf '%s' "$ek" > "$commit.err"; else printf '%s' "$ek" > "$run/error"; fi
     exit 2
   fi
   [ $(( $(date +%s) - start )) -lt "$max" ] || { commit_wake; note last

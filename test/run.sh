@@ -5502,12 +5502,11 @@ else sk "a stop the guard kept going isn't taken for one Claude Code waited at (
 # mail as woken for, which is the other hook's to do
 # (its output goes nowhere, and it's stopped with its sleep, by its pid: a sleep left behind would hold the run's output
 # open for up to a minute after the run ends, and names nothing of the run's for the exit cleanup to find)
-"$SH" -c 'sleep 60; :' claude-rewake.sh > /dev/null 2>&1 & oh=$!; echo "$oh r9" > "$RS/rewake/rw/r9@$S1/pid"; echo x-other.md > "$RS/rewake/rw/r9@$S1/pending"; printf 'exit 1: other' > "$RS/rewake/rw/r9@$S1/pending-error"; rm -f "$RS/rewake/rw/r9@$S1/error"
+"$SH" -c 'sleep 60; :' claude-rewake.sh > /dev/null 2>&1 & oh=$!; echo "$oh r9" > "$RS/rewake/rw/r9@$S1/pid"; echo x-other.md > "$RS/rewake/rw/r9@$S1/pending"
 echo hi | as rz send rw rz-o - >/dev/null 2>&1
 wakes "a wake on one store wakes for its mail" "rz-o.md" rewake r9
 expect "and leaves another hook's pending mail to that hook" 1 - grep -qx x-other.md "$RS/rewake/rw/r9@$S1/woke"
-expect "and leaves another hook's pending error to that hook" 1 - test -f "$RS/rewake/rw/r9@$S1/error"
-kill_tree "$oh"; wait "$oh" 2>/dev/null; rm -f "$RS/rewake/rw/r9@$S1/pid" "$RS/rewake/rw/r9@$S1/pending" "$RS/rewake/rw/r9@$S1/pending-error"
+kill_tree "$oh"; wait "$oh" 2>/dev/null; rm -f "$RS/rewake/rw/r9@$S1/pid" "$RS/rewake/rw/r9@$S1/pending"
 # the hook stopped just as a store's run has found mail: that mail is passed on, or wakes the next run, never neither
 for f in $(as rw list 2>/dev/null | sed 's#.*/##'); do echo "$f" >> "$RS/rewake/rw/r9@$S1/woke"; done
 : > "$T/bg.out"; rewake r9 AGENT_MAILBOX_REWAKE_MAX=60 CCOUT="$T/bg.out" & bg=$!
@@ -5531,44 +5530,94 @@ if up "$RS/rewake/rw/r9@$S1/pid"; then sleep 2; echo hi | as rx send rw rx-3 - >
     ("2 "*"new mail for rw"*) grep -q rx-3 "$RS/rewake/rw/r9@$S1/woke" && ok "and the other store's mail still wakes it" ||
       no "and the other store's mail still wakes it" "$(cat "$RS/rewake/rw/r9@$S1/woke")" ;; (*) no "and the other store's mail still wakes it" "$rc $(cat "$T/bg.out")" ;; esac
 else no "and the other store's mail still wakes it" "it didn't start"; kill "$bg" 2>/dev/null; wait "$bg" 2>/dev/null; fi
-# if the top hook is killed after a child records an error and before the parent prints it, the next run still announces it
-rm -f "$RS/rewake/rw/r9@$S1/pid" "$RS/rewake/rw/r9@$S2/pid" "$RS/rewake/rw/r9@$S2/error" "$RS/rewake/rw/r9@$S2/pending-error" "$T/kerr.done" "$T/kerr.out"
-RSLP=$(command -v sleep); mkdir -p "$T/kslp" "$T/kerrtmp"
-printf '#!/bin/sh\nreal="%s"\n' "$RSLP" > "$T/kslp/sleep"
-cat >> "$T/kslp/sleep" <<'KSLPEOF'
-if [ "${1:-}" = 1 ] && [ ! -e "$KERR_DONE" ]; then
-  case "$(ps -o args= -p "$PPID" 2>/dev/null)" in
-    (*--store*) ;;
-    (*claude-rewake.sh*)
-      : > "$KERR_DONE"
-      n=0
-      while [ $n -lt 150 ]; do
-        if { [ -f "$KERR_F" ] || [ -f "$KPERR_F" ]; } && [ ! -e "$KERR_PID" ]; then
-          kill -KILL "$PPID" 2>/dev/null
-          exit 0
-        fi
-        "$real" 0.1
-        n=$((n+1))
-      done ;;
-  esac
-fi
-exec "$real" "$@"
-KSLPEOF
-chmod +x "$T/kslp/sleep"
-rewake r9 AGENT_MAILBOX_REWAKE_INTERVAL=5 AGENT_MAILBOX_REWAKE_CHECK=2 AGENT_MAILBOX_REWAKE_MAX=60 \
-  PATH="$T/kslp:$PATH" TMPDIR="$T/kerrtmp" CCOUT="$T/kerr.out" \
-  KERR_DONE="$T/kerr.done" KERR_F="$RS/rewake/rw/r9@$S2/error" KPERR_F="$RS/rewake/rw/r9@$S2/pending-error" \
-  KERR_PID="$RS/rewake/rw/r9@$S2/pid" >/dev/null 2>&1; krc=$?
-n=0; while [ $n -lt 150 ] && [ -e "$RS/rewake/rw/r9@$S1/pid" ]; do sleep 0.1; n=$((n+1)); done
-if [ -f "$T/kerr.done" ] && [ "$krc" != 2 ] && ! grep -q "can't go on" "$T/kerr.out" 2>/dev/null; then
-  expect "an error wake whose top hook died before printing is still announced on the next run" 2 "can't go on" \
-    rewake r9 AGENT_MAILBOX_REWAKE_MAX=5
-  expect "and then recorded in error once announced" 0 - test -s "$RS/rewake/rw/r9@$S2/error"
-  expect "with pending-error removed once announced" 1 - test -e "$RS/rewake/rw/r9@$S2/pending-error"
-  expect "and the same error isn't announced a second time" 2 "daily limit" rewake r9 AGENT_MAILBOX_REWAKE_MAX=2
+# deterministic kill/pause copies of the multi-store hook (injected right before finish prints $each/err.*):
+# - killing right before printing leaves neither error nor mail promoted so the next run announces it
+# - concurrent hooks can't overwrite or delete each other's pending error
+mkdir -p "$T/plug-ms/hooks"; ln -sf "$P/bin" "$T/plug-ms/bin"; ln -sf "$P/adapters" "$T/plug-ms/adapters"
+PH_K="$T/plug-ms/hooks/claude-rewake-kill.sh"
+PH_A="$T/plug-ms/hooks/claude-rewake-pause.sh"
+awk '/for f in "\$each"\/err\.\*;/ { print "      kill -KILL $$"; print; next } { print }' \
+  "$P/hooks/claude-rewake.sh" > "$PH_K"
+awk '/for f in "\$each"\/err\.\*;/ { print "      if [ -n \"${PA_READY:-}\" ]; then : > \"$PA_READY\"; while [ ! -f \"$PA_GO\" ]; do sleep 0.1; done; fi"; print; next } { print }' \
+  "$P/hooks/claude-rewake.sh" > "$PH_A"
+if [ "$(grep -c 'kill -KILL \$\$' "$PH_K")" != 1 ] || [ "$(grep -c 'PA_READY' "$PH_A")" != 1 ]; then
+  no "multi-store kill/pause hook copies have their checkpoints in place" "$(grep -n 'kill -KILL\|PA_READY' "$PH_K" "$PH_A")"
 else
-  no "an error wake whose top hook died before printing is still announced on the next run" \
-    "kill window didn't fire (done=$(test -f "$T/kerr.done" && echo yes || echo no) rc=$krc out=$(cat "$T/kerr.out" 2>/dev/null))"
+  # (a) error wake killed right before finish prints $each/err.*: error isn't recorded, next run announces it once
+  rm -f "$RS/rewake/rw/r9@$S1/pid" "$RS/rewake/rw/r9@$S2/pid" "$RS/rewake/rw/r9@$S2/error" "$RS/rewake/rw/r9@$S2/pending-error" "$T/kerr.out"
+  mkdir -p "$T/kerrtmp"
+  rewake r9 RHOOK="$PH_K" AGENT_MAILBOX_REWAKE_MAX=60 TMPDIR="$T/kerrtmp" CCOUT="$T/kerr.out" >/dev/null 2>&1; krc=$?
+  [ "$krc" != 2 ] && ! grep -q "can't go on" "$T/kerr.out" 2>/dev/null && [ ! -e "$RS/rewake/rw/r9@$S2/error" ] &&
+    ok "an error wake killed right before printing records no error" ||
+    no "an error wake killed right before printing recorded error or exited 2 (rc=$krc)" "$(cat "$T/kerr.out" 2>/dev/null; ls "$RS/rewake/rw/r9@$S2")"
+  expect "and the next run still announces that error" 2 "can't go on" rewake r9 AGENT_MAILBOX_REWAKE_MAX=5
+  expect "and then records it in error once announced" 0 - test -s "$RS/rewake/rw/r9@$S2/error"
+  expect "and does not announce the same error a second time" 2 "daily limit" rewake r9 AGENT_MAILBOX_REWAKE_MAX=2
+  # (b) after a killed error wake on S2, recovery mail on S2 wakes without promoting the stale error, so a later error announces
+  rm -f "$RS/rewake/rw/r9@$S2/error" "$RS/rewake/rw/r9@$S2/pending-error" "$T/kerr2.out"
+  mkdir -p "$T/kerrtmp2"
+  rewake r9 RHOOK="$PH_K" AGENT_MAILBOX_REWAKE_MAX=60 TMPDIR="$T/kerrtmp2" CCOUT="$T/kerr2.out" >/dev/null 2>&1
+  mv "$C2.off" "$C2"
+  echo hi | as rz send rw rz-rec - >/dev/null 2>&1
+  wakes "after a killed error wake, recovery mail on that store wakes the session" "rz-rec.md" rewake r9
+  expect "without recording the stale error" 1 - test -e "$RS/rewake/rw/r9@$S2/error"
+  mv "$C2" "$C2.off"
+  expect "so a later error on that store is still announced" 2 "can't go on" rewake r9 AGENT_MAILBOX_REWAKE_MAX=5
+  # (c) mail wake killed right before finish prints $each/err.* leaves pending unpromoted so the next run wakes
+  mv "$C2.off" "$C2"
+  rm -f "$RS/rewake/rw/r9@$S2/error" "$T/kmail.out"
+  mkdir -p "$T/kmailtmp"
+  echo hi | as rz send rw rz-kmail - >/dev/null 2>&1
+  rewake r9 RHOOK="$PH_K" AGENT_MAILBOX_REWAKE_MAX=60 TMPDIR="$T/kmailtmp" CCOUT="$T/kmail.out" >/dev/null 2>&1; kmrc=$?
+  [ "$kmrc" != 2 ] && ! grep -q "new mail" "$T/kmail.out" 2>/dev/null &&
+    ! grep -q rz-kmail "$RS/rewake/rw/r9@$S2/woke" 2>/dev/null && [ -f "$RS/rewake/rw/r9@$S2/pending" ] &&
+    ok "a mail wake killed right before printing leaves pending unpromoted" ||
+    no "a mail wake killed right before printing promoted woke too early (rc=$kmrc)" "$(cat "$T/kmail.out" 2>/dev/null; cat "$RS/rewake/rw/r9@$S2/woke" 2>/dev/null; ls "$RS/rewake/rw/r9@$S2")"
+  wakes "and the next run still wakes for that mail" "rz-kmail.md" rewake r9
+  # (d) concurrent-hook race A: Hook B hits a different error E2 and dies before printing while Hook A's finish is paused
+  #     before promoting E1; Hook A must promote only E1, so Hook C still announces E2
+  mv "$C2" "$C2.off"
+  rm -f "$RS/rewake/rw/r9@$S2/error" "$RS/rewake/rw/r9@$S2/pending-error" "$T/pa.ready" "$T/pa.go" "$T/pa.out" "$T/pb.out"
+  mkdir -p "$T/kbtmp"
+  rewake r9 RHOOK="$PH_A" PA_READY="$T/pa.ready" PA_GO="$T/pa.go" AGENT_MAILBOX_REWAKE_MAX=60 CCOUT="$T/pa.out" >/dev/null 2>&1 & pA=$!
+  n=0; while [ $n -lt 150 ] && [ ! -f "$T/pa.ready" ]; do sleep 0.1; n=$((n+1)); done
+  if [ -f "$T/pa.ready" ]; then
+    printf 'adapter=nosuchadapter\nstore=%s\nname=rw\n' "$T/store2" > "$C2"
+    rewake r9 RHOOK="$PH_K" AGENT_MAILBOX_REWAKE_MAX=60 TMPDIR="$T/kbtmp" CCOUT="$T/pb.out" >/dev/null 2>&1
+    : > "$T/pa.go"; wait "$pA"; rcA=$?
+    [ "$rcA" = 2 ] && grep -q "can't go on" "$T/pa.out" &&
+      ok "paused hook A still announces its own error E1" ||
+      no "paused hook A failed to announce E1 (rc=$rcA)" "$(cat "$T/pa.out" 2>/dev/null)"
+    expect "and a newer killed hook's distinct error E2 is not suppressed by hook A's finish" 2 "can't go on" \
+      rewake r9 AGENT_MAILBOX_REWAKE_MAX=5
+    rm -f "$C2"
+  else
+    no "paused hook A reached finish checkpoint (race A)" "$(cat "$T/pa.out" 2>/dev/null)"
+    kill_tree "$pA"; wait "$pA" 2>/dev/null
+  fi
+  # (e) concurrent-hook race B: Hook B starts up while Hook A's finish is paused before promoting E1; Hook B's startup
+  #     must not delete Hook A's pending error, so Hook A still records E1 and Hook C does not repeat it
+  rm -f "$RS/rewake/rw/r9@$S2/error" "$RS/rewake/rw/r9@$S2/pending-error" "$T/pa2.ready" "$T/pa2.go" "$T/pa2.out" "$T/pb2.out"
+  rewake r9 RHOOK="$PH_A" PA_READY="$T/pa2.ready" PA_GO="$T/pa2.go" AGENT_MAILBOX_REWAKE_MAX=60 CCOUT="$T/pa2.out" >/dev/null 2>&1 & pA=$!
+  n=0; while [ $n -lt 150 ] && [ ! -f "$T/pa2.ready" ]; do sleep 0.1; n=$((n+1)); done
+  if [ -f "$T/pa2.ready" ]; then
+    mv "$C2.off" "$C2"
+    rewake r9 AGENT_MAILBOX_REWAKE_MAX=60 CCOUT="$T/pb2.out" >/dev/null 2>&1 & pB=$!
+    if up "$RS/rewake/rw/r9@$S2/pid"; then
+      hpB=$(ps -o ppid= -p "$(cut -d' ' -f1 "$RS/rewake/rw/r9@$S2/pid")" | tr -d ' ')
+      kill -TERM "$hpB" 2>/dev/null; wait "$pB" 2>/dev/null
+    else kill_tree "$pB"; wait "$pB" 2>/dev/null; fi
+    : > "$T/pa2.go"; wait "$pA"; rcA=$?
+    mv "$C2" "$C2.off"
+    [ "$rcA" = 2 ] && grep -q "can't go on" "$T/pa2.out" && [ -s "$RS/rewake/rw/r9@$S2/error" ] &&
+      ok "a newer hook starting up does not delete an older hook's pending error" ||
+      no "a newer hook starting up deleted the older hook's pending error (rc=$rcA)" "$(cat "$T/pa2.out" 2>/dev/null; ls "$RS/rewake/rw/r9@$S2")"
+    expect "so the error announced by the older hook is not announced twice" 2 "daily limit" \
+      rewake r9 AGENT_MAILBOX_REWAKE_MAX=2
+  else
+    no "paused hook A reached finish checkpoint (race B)" "$(cat "$T/pa2.out" 2>/dev/null)"
+    kill_tree "$pA"; wait "$pA" 2>/dev/null
+  fi
 fi
 mv "$C2.off" "$C2"
 # a TERM landing in the multi-store parent after a store's run has committed its wake, before finish 2 runs, still

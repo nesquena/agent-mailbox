@@ -3,8 +3,9 @@
 ## Unreleased
 
 - **When the Claude Code plugin's rewake hook watches multiple stores and the outer hook process dies before printing a
-  store's watcher error, the error now stays pending (like mail) so the next hook run still announces it instead of
-  suppressing it as already reported.**
+  store's wake notice, neither a watcher error nor new mail is recorded as delivered before its notice is printed.**
+  Each multi-store run stages its error in its own temp folder so concurrent hooks cannot overwrite or delete each
+  other's pending error, and the next run still announces any error or mail whose parent died before printing.
 
 - **`agent-mailbox watch` stopped by `INT`, `TERM`, or `HUP` while publishing an earlier unpublished git commit now
   exits 130 instead of 4.** The Claude Code wake hook and supervisor scripts no longer mistake a normal watcher stop
