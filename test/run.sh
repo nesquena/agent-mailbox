@@ -1547,6 +1547,28 @@ EOF
   [ "$rc" = 0 ] && ! printf '%s\n' "$out" | grep -q "is damaged" &&
     ok "a healthy clone works when git writes a trace to stderr" ||
     no "a healthy clone failed under GIT_TRACE=1 (exit $rc)" "$(printf '%s\n' "$out" | grep -v '^[0-9:. ]*trace' | head -n 5)"
+  # case 3c: a damaged clone with no repository above it is reported damaged; a healthy clone git refuses for another
+  # reason (here a broken config line) gets git's own message, not "damaged: remove it"
+  mkdir -p "$T/p6"
+  HOME="$T/p6" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+    "$SH" "$CLI" setup --store "$T/store.git" --name fi10 >/dev/null
+  HOME="$T/p6" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+    "$SH" "$CLI" agents >/dev/null 2>&1
+  cl6=$(find "$T/p6/.local/state/agent-mailbox/checkouts" -maxdepth 1 -mindepth 1 -type d | head -n 1)
+  cp "$cl6/.git/config" "$T/p6/config.keep"
+  printf '[core\n' >> "$cl6/.git/config"
+  out=$(HOME="$T/p6" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+    "$SH" "$CLI" agents 2>&1); rc=$?
+  [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "bad config" && ! printf '%s\n' "$out" | grep -q "is damaged" &&
+    ok "a clone git refuses over a broken config line reports git's reason, not that the clone is damaged" ||
+    no "a broken config line was reported as a damaged clone, or without git's reason (exit $rc)" "$out"
+  cp "$T/p6/config.keep" "$cl6/.git/config"
+  : > "$cl6/.git/HEAD"
+  out=$(HOME="$T/p6" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+    "$SH" "$CLI" agents 2>&1); rc=$?
+  [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "is damaged: remove it and run again" &&
+    ok "a damaged clone with no repository above it is reported damaged" ||
+    no "a damaged clone with no parent repo wasn't reported damaged (exit $rc)" "$out"
   # case 4: git keeps its usual repository-ownership check on clones owned by another account
   if [ "$(id -u)" = 0 ]; then
     mkdir -p "$T/p4"
@@ -1558,7 +1580,7 @@ EOF
     chown -R 1000:1000 "$cl4"
     out=$(HOME="$T/p4" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
       GIT_CONFIG_NOSYSTEM=1 "$SH" "$CLI" agents 2>&1); rc=$?
-    [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "fatal: detected dubious ownership" &&
+    [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -Eq "fatal: (detected dubious ownership|unsafe repository)" &&
       printf '%s\n' "$out" | grep -q "safe.directory" &&
       ok "a clone owned by another account is refused by git's repository-ownership check, saying why" ||
       no "a clone owned by another account wasn't refused with dubious ownership (exit $rc)" "out=[$out]"

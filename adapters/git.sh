@@ -243,11 +243,14 @@ ad_open() {
   ad_lock
   ad_clear_locks
   if [ -d "$AD_DIR/.git" ]; then
-    # (the answer is stdout only: git may print warnings or traces on stderr for a healthy clone)
+    # (the answer is stdout only: git may print warnings or traces on stderr for a healthy clone). The clone is damaged
+    # only when git finds no repository there, or finds another one; any other refusal (ownership, a config error, a
+    # repository format this git doesn't know) is git's to explain, and its message is passed on
     gd=$(ad_git rev-parse --git-dir 2>/dev/null) || {
       gerr=$(LC_ALL=C ad_git rev-parse --git-dir 2>&1 >/dev/null)
-      case "$gerr" in
-        (*"dubious ownership"*) die "$(printf '%s\n' "$gerr" | grep -v '^[[:space:]]*$' | ad_gist)" ;;
+      case "$(printf '%s\n' "$gerr" | tr 'A-Z' 'a-z')" in
+        (*"not a git repository"*) ;;
+        (*) die "$(printf '%s\n' "$gerr" | grep -v '^[[:space:]]*$' | ad_gist)" ;;
       esac
       die "the clone $AD_DIR is damaged: remove it and run again; anything it hadn't published goes with it, so check \`sent\` and send again what's missing"
     }
