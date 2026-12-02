@@ -28,6 +28,13 @@
 # AGENT_MAILBOX_REWAKE_INTERVAL and AGENT_MAILBOX_REWAKE_MAX set watch's interval and limit in seconds (120 and 86100,
 # five minutes under the timeout). AGENT_MAILBOX_REWAKE_CHECK (1 to 15 s, default 15) is how often the hook checks that
 # its session is still there and its deadline not passed; the tests set it low.
+# shell options a caller can export (SHELLOPTS, BASHOPTS) are reset: this script relies on the defaults. Those every
+# POSIX shell has are cleared at once; the others only where this shell has them, tried in a subshell first (an option
+# a shell doesn't know ends it)
+set +e +f +C +m
+(set +o pipefail) 2>/dev/null && set +o pipefail
+(set +o keyword) 2>/dev/null && set +o keyword
+(shopt -u failglob) 2>/dev/null && shopt -u failglob nullglob dotglob nocaseglob 2>/dev/null
 input=$(cat 2>/dev/null)
 if command -v jq >/dev/null 2>&1; then sid=$(printf '%s' "$input" | jq -r '.session_id // empty' 2>/dev/null)
 else sid=$(printf '%s' "$input" | sed -n 's/.*"session_id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1); fi
@@ -52,8 +59,8 @@ stores() { awk 'NF >= 3 && $1 ~ /^[A-Za-z0-9]+$/ && length($1) <= 64 && $2 ~ /^[
 split() { store=${1%% *}; r=${1#* }; name=${r%% *}; conf=${r#"$name" }; }
 # the session's name and config: from its store line, else (before store lines) from the name and config `watch`
 # recorded; a run for one of several stores gets its own
-store="" n=0 kid="" legacy=""
-if [ "${1:-}" = --store ]; then store=${2:-} name=${3:-} conf=${4:-} kid=1
+store="" n=0 kid="" legacy="" commit=""
+if [ "${1:-}" = --store ]; then store=${2:-} name=${3:-} conf=${4:-} commit=${5:-} kid=1
   printf '%s\n' "$store" | grep -Eq '^[A-Za-z0-9]{1,64}$' || exit 0
 else n=$(stores | wc -l)
   if [ "$n" -ge 1 ]; then split "$(stores | head -n 1)"
@@ -103,26 +110,45 @@ if [ "$n" -ge 2 ]; then
   if [ -n "$w" ]; then
     while IFS= read -r d; do mkdir -p "$d" && printf '%s\n' "$key" > "$d/declined"; done < "$each/dirs"; rm -rf "$each"; exit 0
   fi
-  # (each run as <pid>:<its line>, so the mail it left pending is found in its own store's folder)
+  # (each run as <pid>:<its line>, with a marker file it creates at its commit point so finish decides exit 2 from state
+  # rather than from wait's status, which some shells can lose when wait runs inside a signal trap)
   while IFS= read -r l; do i=$((i+1)); split "$l"
-    sh "$0" --store "$store" "$name" "$conf" < "$each/in" > /dev/null 2> "$each/err.$i" & kids="$kids $!:$i"
+    sh "$0" --store "$store" "$name" "$conf" "$each/wake.$i" < "$each/in" > /dev/null 2> "$each/err.$i" & kids="$kids $!:$i"
   done < "$each/list"
-  # (a run that's been waited for answers no more; one still running is stopped, then waited for. Only the mail or error
-  # its own runs that woke the session left pending is recorded: another hook's is that hook's to record)
-  finish() { trap '' TERM INT HUP; for k in $kids; do kill "${k%%:*}" 2>/dev/null; done
-    for k in $kids; do wait "${k%%:*}" 2>/dev/null; [ $? != 2 ] || won="$won ${k#*:}"; done
-    for f in "$each"/err.*; do [ ! -s "$f" ] || cat "$f" >&2; done
-    [ "$1" != 2 ] || for j in $won; do d=$(sed -n "${j}p" "$each/dirs")
-      [ ! -f "$d/pending" ] || { cat "$d/pending" >> "$d/woke" && rm -f "$d/pending"; }
-      [ ! -f "$d/pending-error" ] || mv -f "$d/pending-error" "$d/error"; done
-    rm -rf "$each"; exit "$1"; }
-  won=""; trap 'finish 0' TERM INT HUP
+  # (a run that's been waited for answers no more; one still running is stopped, then waited for. Any run that has
+  # passed its commit point ignores TERM/INT/HUP, finishes writing its notice/pending file, and leaves $each/wake.$j,
+  # so finish always exits 2 and promotes that store's pending mail or error even if a stop signal hit the parent first
+  # — except when the shell Claude Code started this hook through is gone, where exiting 2 goes to no one and pending
+  # must stay unpromoted so the next run wakes)
+  finish() { trap '' TERM INT HUP; fr=$1
+    for k in $kids; do kill "${k%%:*}" 2>/dev/null; done
+    for k in $kids; do wait "${k%%:*}" 2>/dev/null; done
+    live "$top" || gone=1
+    if [ -z "$gone" ]; then
+      for f in "$each"/err.*; do [ ! -s "$f" ] || cat "$f" >&2; done
+      j=1; while [ "$j" -le "$i" ]; do
+        if [ -f "$each/wake.$j" ]; then
+          fr=2
+          d=$(sed -n "${j}p" "$each/dirs")
+          [ ! -f "$d/pending" ] || { cat "$d/pending" >> "$d/woke" && rm -f "$d/pending"; }
+          [ ! -f "$d/pending-error" ] || mv -f "$d/pending-error" "$d/error"
+        fi
+        j=$((j+1))
+      done
+    fi
+    rm -rf "$each"; exit "$fr"; }
   # (and once the shell Claude Code started this hook through is gone, as a single store's run stops then)
   top=$PPID
+  gone=""; trap 'finish 0' TERM INT HUP
   while :; do
-    live "$top" || finish 0
-    left=""; for k in $kids; do if live "${k%%:*}"; then left="$left $k"; else wait "${k%%:*}"; [ $? != 2 ] || won="$won ${k#*:}"; fi; done
-    kids=$left; [ -z "$won" ] || finish 2; [ -n "$kids" ] || finish 0
+    live "$top" || { gone=1; finish 0; }
+    left="" woke=""
+    for k in $kids; do
+      if live "${k%%:*}"; then left="$left $k"
+      else wait "${k%%:*}" 2>/dev/null; fi
+    done
+    j=1; while [ "$j" -le "$i" ]; do [ ! -f "$each/wake.$j" ] || woke=1; j=$((j+1)); done
+    kids=$left; [ -z "$woke" ] || finish 2; [ -n "$kids" ] || finish 0
     sleep 1 & wait $!
   done
 fi
@@ -264,6 +290,8 @@ cleanup() { trap '' TERM INT HUP
   if [ -n "$held" ] || { [ -n "$ours" ] && claim; }; then
     [ "$(cut -d' ' -f1 "$run/pid" 2>/dev/null)" != $$ ] || rm -f "$run/pid"; held="" ours=""; unclaim
   fi; }
+# commit_wake: ignore stop signals and mark this run's commit point for a multi-store parent before writing notes/notice
+commit_wake() { trap '' TERM INT HUP; [ -z "$commit" ] || : > "$commit"; }
 # (a deadline file of this pid's, an earlier hook's that had it, is cleared before the traps are set, as they read it as
 # this run's day's end: no live hook has this pid, so it needs no mutex)
 rm -f "$run/deadline.$$"
@@ -272,7 +300,7 @@ rm -f "$run/deadline.$$"
 # the limit: the watchdog writes deadline.<this hook's pid>, so a deadline file an earlier run's watchdog wrote, even
 # one landing after this run started, is never read as this run's)
 trap 'trap "" TERM INT HUP
-  if [ -f "$run/deadline.$$" ]; then rm -f "$run/deadline.$$"; cleanup; note last
+  if [ -f "$run/deadline.$$" ]; then commit_wake; rm -f "$run/deadline.$$"; cleanup; note last
     printf "%s\\n" "agent-mailbox: the watcher for $name reached its daily limit; it starts again at this turn'"'"'s end." >&2; exit 2; fi
   cleanup; exit 0' TERM INT HUP
 trap cleanup EXIT
@@ -346,7 +374,7 @@ done < "$run/woke" > /dev/null
 while :; do
   # what's left of the day's limit
   left=$(( max - ($(date +%s) - start) ))
-  [ "$left" -ge 1 ] || { trap '' TERM INT HUP; note last
+  [ "$left" -ge 1 ] || { commit_wake; note last
     printf '%s\n' "agent-mailbox: the watcher for $name reached its daily limit; it starts again at this turn's end." >&2; exit 2; }
   # the watcher in the background, so a stop (TERM) can end it too
   # shellcheck disable=SC2086
@@ -370,7 +398,7 @@ while :; do
       # (commit point: ignore stop signals once the notice/record begins so a TERM/INT/HUP cannot turn exit 2 into exit 0
       # and drop the wake; a stop before this point still exits 0 with nothing recorded, so the next run wakes. Said
       # first, then recorded as woken for: KILL can't be ignored, so recording first would drop mail if killed then)
-      trap '' TERM INT HUP
+      commit_wake
       note last
       rm -f "$run/error"
       printf '%s\n' "agent-mailbox: new mail for $name ($m). Read it: $(cmd) read" >&2
@@ -379,7 +407,7 @@ while :; do
       if [ -n "$kid" ]; then printf '%s\n' "$new" > "$run/pending"; else printf '%s\n' "$new" >> "$run/woke"; fi
       exit 2 ;;
     2)
-      trap '' TERM INT HUP
+      commit_wake
       note last
       rm -f "$run/error"
       printf '%s\n' "agent-mailbox: the watcher for $name reached its daily limit with no new mail; it starts again at this turn's end." >&2
@@ -394,7 +422,7 @@ while :; do
   err="exit $rc: $(tail -n 3 "$run/out" | tr '\n' ' ' | LC_ALL=C tr -c '[:print:]' '?')"
   ek=$(printf '%s' "$err" | sed -E 's/[0-9]+([.:][0-9]+)* ?(tries|try|ms|milliseconds?|seconds?|s|minutes?|m)([^A-Za-z]|$)/N \2\3/g')
   if [ "$rc" -le 128 ] && [ "$ek" != "$(cat "$run/error" 2>/dev/null)" ]; then
-    trap '' TERM INT HUP
+    commit_wake
     note last
     printf '%s\n' "agent-mailbox: the watcher for $name can't go on (exit $rc). See why: $(cmd) agents, or the watcher's last output in $(word "$run/out"). It keeps retrying quietly; tell your human." >&2
     # (a run for one of several stores leaves the error pending, for the hook that started it to record once it has
@@ -402,7 +430,7 @@ while :; do
     if [ -n "$kid" ]; then printf '%s' "$ek" > "$run/pending-error"; else printf '%s' "$ek" > "$run/error"; fi
     exit 2
   fi
-  [ $(( $(date +%s) - start )) -lt "$max" ] || { trap '' TERM INT HUP; note last
+  [ $(( $(date +%s) - start )) -lt "$max" ] || { commit_wake; note last
     printf '%s\n' "agent-mailbox: the watcher for $name reached its daily limit, still failing (exit $rc; see why: $(cmd) agents, or the watcher's last output in $(word "$run/out")); it starts again at this turn's end." >&2
     exit 2; }
   sleep "$iv" & child=$!; wait "$child"; child=""
