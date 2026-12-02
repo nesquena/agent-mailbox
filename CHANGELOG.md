@@ -6,6 +6,15 @@
   store's watcher error, the error now stays pending (like mail) so the next hook run still announces it instead of
   suppressing it as already reported.**
 
+- **With the git adapter, an `init` stopped before its first commit on a store with no branch yet no longer breaks
+  later commands with staged leftovers.** The next command clears the staged files left in the local clone, so a later
+  `init` starts cleanly and other commands no longer read the leftovers as an initialized mailbox.
+
+- **With the git adapter, a damaged local clone (such as an empty or missing `.git/HEAD`) now fails naming the clone to
+  remove instead of letting git walk upward into a parent repository.** Git keeps its usual repository checks, and a
+  damaged clone under a repository such as a `git init ~` dotfiles repo can no longer reset its working tree, empty its
+  index, or delete its tags.
+
 - **Shell options exported to bash (`BASHOPTS=failglob`, or `SHELLOPTS` with `noglob`, `errexit`, `pipefail`,
   `noclobber` or `keyword`) no longer break the CLI, `install.sh` or the Claude Code hooks.** They made `agents` and `sent` fail
   or list nothing, made every command fail (`keyword`), stopped `send` silently, made the CLI think `ssh-keygen -Y` was

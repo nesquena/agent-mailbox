@@ -5,7 +5,7 @@ adapter-dir 19
 git-default-branch 1
 git-exact-branch 2
 git-take-turns 68
-git-first-init 1
+git-first-init 15
 git-foreign-history 18
 git-unpublished 8
 git-signal-push 5
