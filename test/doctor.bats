@@ -302,7 +302,7 @@ EOF
 EOF
   doctor CLAUDE_CONFIG_DIR="$cc"
   passes
-  has "^warn wake hook runs an older CLI at .*copy-oldver/bin/agent-mailbox \(0\.1\.4; this CLI is $curver\): fast-forward that clone \(git -C .*copy-oldver pull --ff-only\)$"
+  has "^warn wake hook runs an older CLI at .*copy-oldver/bin/agent-mailbox \(0\.1\.4; this CLI is $curver\): fast-forward that clone \(git -C .*copy-oldver'? pull --ff-only\)$"
 }
 
 @test "wake hook at a newer CLI is info; an older clone's update command is pasteable or left out" {
