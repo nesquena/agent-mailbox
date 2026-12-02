@@ -55,8 +55,13 @@
   next run still wakes for it.
 
 - **`doctor` now checks configured Claude Code wake hooks in Claude Code settings and warns when a hook runs an older
-  CLI version than the CLI running `doctor`.** Hooks pointing at the same CLI or version report `info`, and a hook whose
-  CLI version can't be read reports `can't tell` without failing `doctor`.
+  CLI version than the CLI running `doctor`.** The warning prints a pasteable
+  `git --git-dir=<path>/.git --work-tree=<path> pull --ff-only` update command when the hook's folder has a `.git` of
+  its own and the path can be shown as is (never walking up into an enclosing repository), or a plain instruction when it
+  has none or its path isn't shown verbatim (control characters, line breaks, or very long paths). Hooks
+  pointing at the same CLI, the same version, or a newer version report `info`, and a hook whose CLI version can't be
+  read reports `can't tell` without failing `doctor`. Only absolute hook paths in the user's `settings.json` and
+  `settings.local.json` are scanned.
 
 - **`doctor` now says how a running watcher's polls are going, and warns when mail a watcher reported may not have
   woken the agent.** `watch` keeps a health record beside its pid files (`run/<name>@<store id>.health` in the state
