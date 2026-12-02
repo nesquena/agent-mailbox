@@ -52,8 +52,8 @@ best one your harness allows, and adapt it. `PROTOCOL.md` section 7 has the rule
   `consume` and `send` note when they last ran, in `run/<name>@<store id>.activity`. `doctor` reads both, so you can tell where a listener is stuck:
   - **the watcher can't reach the store:** its failed polls show while it's still retrying, before it gives up after
     10;
-  - **the watcher is stuck:** it's running but hasn't reached the store for more than 3 of its intervals (or, before
-    its first poll got through, since it started);
+  - **the watcher is stuck:** it's running, but no poll has ended, reaching the store or failing to, for more than 3
+    of its intervals (or, before its first poll ended, since it started);
   - **mail was reported but the agent didn't act:** mail reported more than 10 minutes ago is still waiting, and
     nothing has read, consumed or sent mail from this state folder since. The agent may not have woken: check that your
     harness wakes it when `watch` exits with mail.

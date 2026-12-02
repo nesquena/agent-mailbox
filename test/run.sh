@@ -6190,7 +6190,7 @@ kill_tree "$j1"; wait "$j1" 2>/dev/null
 rm -f "$R"/lh1*.pid; as lh1 watch 600 900 >/dev/null 2>&1 & j2=$!; jobs_="$jobs_ $j2"; hw "$j2"; p2=$hp
 if [ -n "$p2" ] && hsettled "$p2" 20; then
   sed "s/^last_ok .*/last_ok $(( $(date +%s) - 1900 ))/" "$H" > "$T/h" && mv "$T/h" "$H"
-  has "doctor warns of a watcher that hasn't reached the store for over 3 polls" "^warn that's more than 3 polls ago: the watcher may be stuck"
+  has "doctor warns of a watcher that hasn't reached the store for over 3 polls" "^warn its last poll ended 3[0-9] min ago, more than 3 polls ago: the watcher may be stuck"
   sed "s/^last_ok .*/last_ok $(( $(date +%s) - 1700 ))/" "$H" > "$T/h" && mv "$T/h" "$H"
   lacks "but not before 3 polls have gone" "may be stuck"
   # (one stuck in its first poll has only its start to go by)
@@ -6198,6 +6198,24 @@ if [ -n "$p2" ] && hsettled "$p2" 20; then
   has "and of one stuck before it first reached the store, by when it started" "^warn it started [0-9]+ (s|min) ago, more than 3 polls ago: the watcher may be stuck"
   sed "s/^started .*/started $(( $(date +%s) - 1700 ))/" "$H" > "$T/h" && mv "$T/h" "$H"
   lacks "(not before 3 polls have gone)" "may be stuck"
+  # a failing watcher is judged by when its last poll ended, failed or not: one still failing lately isn't stuck, however
+  # long since it reached the store, and one whose last failure is over 3 polls old is (as one that never reached it)
+  hed() { sed "$@" "$H" > "$T/h" && mv "$T/h" "$H"; }
+  hed -e "s/^last_ok .*/last_ok $(( $(date +%s) - 1900 ))/" -e "s/^fails .*/fails 3/" \
+    -e "s/^last_error .*/last_error $(( $(date +%s) - 10 )) can't reach the store/"
+  lacks "a watcher whose polls failed lately isn't stuck, however long since it reached the store" "may be stuck"
+  hed "s/^last_error [0-9]*/last_error $(( $(date +%s) - 1900 ))/"
+  has "but one whose last failure is over 3 polls old is" "^warn its last poll ended 3[0-9] min ago, more than 3 polls ago: the watcher may be stuck"
+  hed -e "s/^last_ok .*/last_ok -/" -e "s/^started .*/started $(( $(date +%s) - 1900 ))/" -e "s/^last_error [0-9]*/last_error $(( $(date +%s) - 10 ))/"
+  lacks "nor is one that hasn't reached the store yet, but failed lately" "may be stuck"
+  hed "s/^last_error [0-9]*/last_error $(( $(date +%s) - 1900 ))/"
+  has "(until that failure is over 3 polls old)" "^warn its last poll ended 3[0-9] min ago, more than 3 polls ago: the watcher may be stuck"
+  # a time with a leading 0 isn't read as one (shell arithmetic would take it as octal, and stop at an 8 or 9)
+  printf 'pid %s\nstarted 0999\ninterval 600\nlast_ok 0999\nfails 1\nlast_error 0999 x\nlast_mail 0999 1\n' "$p2" > "$H"
+  out=$(as lh1 doctor 2>&1)
+  printf '%s\n' "$out" | grep -q "^info it polls every 600 s, and hasn't reached the store yet\$" &&
+    ! printf '%s\n' "$out" | grep -Eqi 'illegal number|too great|arithmetic|syntax' && ok "times with a leading 0 aren't read as times" ||
+    no "a time with a leading 0 was read, or stopped doctor" "$out"
   sh -c 'exit 0' & dead=$!; wait "$dead"
   sed "s/^pid .*/pid $dead/" "$H" > "$T/h" && mv "$T/h" "$H"
   has "a record whose pid isn't a running watcher is called stale" "^info the watcher's health record names pid $dead, which isn't this store's running watcher, so it's stale\$"
@@ -6219,6 +6237,17 @@ if [ -n "$p2" ] && hsettled "$p2" 20; then
 else no "the 600 s watcher never started, or never wrote its record after its first poll, so stuck and stale weren't tested" "$(ls -l "$R"; cat "$H" 2>&1)"; fi
 kill_tree "$j2"; wait "$j2" 2>/dev/null
 [ -z "$p2" ] || { [ ! -e "$R/.lh1@$sid.health.tmp.$p2" ] && ok "a stopped watcher removes its record's temp" || no "a stopped watcher left its record's temp" "$(ls -lA "$R")"; }
+# a watcher writes its record before its first poll, so one stuck there shows (its first poll is held here by a cksum
+# on PATH that waits while a file is there: the dir store's poll sums the store's file list)
+mkdir -p "$T/hang"; printf '%s\n' '#!/bin/sh' 'while [ -e "$HANGF" ]; do sleep 0.2; done' 'exec "$REAL_CKSUM" "$@"' > "$T/hang/cksum"
+chmod +x "$T/hang/cksum"; : > "$T/hangf"; rm -f "$R"/lh1*.pid "$H"
+( REAL_CKSUM=$(command -v cksum); HANGF="$T/hangf"; PATH="$T/hang:$PATH"; export PATH HANGF REAL_CKSUM; as lh1 watch 600 900 ) >/dev/null 2>&1 &
+j5=$!; jobs_="$jobs_ $j5"; hw "$j5"; p5=$hp
+if [ -n "$p5" ] && hfor "$p5" pid 10 && [ "$(hval last_ok)" = - ]; then
+  sed "s/^started .*/started $(( $(date +%s) - 1900 ))/" "$H" > "$T/h" && mv "$T/h" "$H"
+  has "a watcher stuck in its first poll has a record, and doctor says it may be stuck" "^warn it started 3[0-9] min ago, more than 3 polls ago: the watcher may be stuck"
+else no "a watcher stuck in its first poll left no record" "$(ls -l "$R"; cat "$H" 2>&1)"; fi
+rm -f "$T/hangf"; kill_tree "$j5"; wait "$j5" 2>/dev/null
 # stage 3: mail a watcher reported, still waiting 10 minutes later, with nothing read, consumed or sent here since.
 # aged <seconds>: the record's report is made that old; idle: this name's activity, as if it last acted long ago
 aged() { sed "s/^last_mail [0-9]*/last_mail $(( $(date +%s) - $1 ))/" "$H" > "$T/h" && mv "$T/h" "$H"; }

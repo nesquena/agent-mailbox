@@ -279,7 +279,8 @@ rec_put() { rp_f=$1; shift; rp_t="${rp_f%/*}/.${rp_f##*/}.tmp.$$"
 # regular file is read: a link, or a FIFO or device someone put at the path, which could block or lead elsewhere, isn't
 rec_get() { [ -f "$1" ] && [ ! -L "$1" ] || return 0; sed -n "s/^$2 //p" "$1" 2>/dev/null | head -n 1; }
 # rec_time <file> <key>: that key's first word, when it's a time (seconds since the epoch); status 1 otherwise
-rec_time() { rt_v=$(rec_get "$1" "$2"); rt_v=${rt_v%% *}; matches '^[0-9]{1,12}$' "$rt_v" && echo "$rt_v"; }
+# (no leading 0: shell arithmetic would read it as octal, and stop at an 8 or 9)
+rec_time() { rt_v=$(rec_get "$1" "$2"); rt_v=${rt_v%% *}; matches '^[1-9][0-9]{0,11}$' "$rt_v" && echo "$rt_v"; }
 # ago <time>: how long ago that was, roughly ("40 s", "6 min", "3 h", "2 d")
 ago() { ag=$(( $(date +%s) - $1 )); [ "$ag" -ge 0 ] || ag=0
   if [ "$ag" -lt 120 ]; then echo "$ag s"; elif [ "$ag" -lt 7200 ]; then echo "$((ag / 60)) min"
@@ -1457,6 +1458,9 @@ watch)
     [ "$(cut -d' ' -f1 "$pf" 2>/dev/null)" != $$ ] || rm -f "$pf"; done
     # (and the health record's temp, should a stop have cut its write short)
     rm -f "$STATE/run/.$ME@$STORE_ID.health.tmp.$$" 2>/dev/null; }
+  # (the health record's start is taken before the traps: bash 5.2 parses a $(...) as it expands it, and a TERM that
+  # arrives during that parse runs no trap, so none is taken between the pid files and the first poll)
+  hs=$(date +%s)
   trap unmark EXIT
   trap 'exit 130' INT TERM HUP
   # (one for the name, and one for the name on this store, since one name can be in use on several stores)
@@ -1470,7 +1474,7 @@ watch)
   # every poll rewrites it (a few forks), since last_ok moves each time: nothing at the default 120 s, noticeable at an
   # interval of 1 s. Writing last_ok only when a few intervals have passed (doctor's stuck line needs no finer) is the
   # upgrade
-  hr="$STATE/run/$ME@$STORE_ID.health" hs=$(date +%s) lo=- le=- fails=0
+  hr="$STATE/run/$ME@$STORE_ID.health" lo=- le=- fails=0
   hput() { rec_put "$hr" pid $$ started "$hs" interval "$interval" last_ok "$lo" fails "$fails" last_error "$le" "$@"; }
   seen_mail() { hput last_mail "$(date +%s) $(printf '%s\n' "$mail" | grep -c .)" \
     mail_files "$(printf '%s\n' "$mail" | sed 's#.*/##' | tr '\n' ' ' | sed 's/ $//')"; }
@@ -1614,18 +1618,20 @@ doctor)
     lm=$(rec_time "$hf" last_mail) || lm=""
     if [ -n "$hp" ] && [ "$hp" = "$wp" ]; then
       f=$(rec_get "$hf" fails); matches '^[0-9]{1,6}$' "$f" || f=0
-      if lo=$(rec_time "$hf" last_ok); then
-        echo "info it polls every $iv s, and last reached the store $(ago "$lo") ago"
-        [ "$f" -gt 0 ] || [ $(( $(date +%s) - lo )) -le $((3 * iv)) ] ||
-          echo "warn that's more than 3 polls ago: the watcher may be stuck; stop it and run watch again"
-      else echo "info it polls every $iv s, and hasn't reached the store yet"
-        # (one stuck in its first poll wrote only its start)
-        if [ "$f" = 0 ] && st=$(rec_time "$hf" started) && [ $(( $(date +%s) - st )) -gt $((3 * iv)) ]; then
-          echo "warn it started $(ago "$st") ago, more than 3 polls ago: the watcher may be stuck; stop it and run watch again"; fi
-      fi
-      if [ "$f" -gt 0 ] && lt=$(rec_time "$hf" last_error); then le=$(rec_get "$hf" last_error | clean "$CAP")
+      if lo=$(rec_time "$hf" last_ok); then echo "info it polls every $iv s, and last reached the store $(ago "$lo") ago"
+      else lo=0; echo "info it polls every $iv s, and hasn't reached the store yet"; fi
+      lt=0; if [ "$f" -gt 0 ] && lt=$(rec_time "$hf" last_error); then le=$(rec_get "$hf" last_error | clean "$CAP")
         # (printf, not echo: some shells' echo turns the escaped text's \xNN back into the byte)
         printf 'warn its last %s polls failed (%s, %s ago); after 10 in a row it stops\n' "$f" "${le#* }" "$(ago "$lt")"
+      else lt=0; fi
+      # stuck: no poll has ended, reaching the store or failing to, for more than 3 intervals (one stuck in its first
+      # poll has only its start to go by)
+      lp=$lo; [ "$lt" -le "$lp" ] || lp=$lt
+      if [ "$lp" -gt 0 ]; then
+        [ $(( $(date +%s) - lp )) -le $((3 * iv)) ] ||
+          echo "warn its last poll ended $(ago "$lp") ago, more than 3 polls ago: the watcher may be stuck; stop it and run watch again"
+      elif st=$(rec_time "$hf" started) && [ $(( $(date +%s) - st )) -gt $((3 * iv)) ]; then
+        echo "warn it started $(ago "$st") ago, more than 3 polls ago: the watcher may be stuck; stop it and run watch again"
       fi
       [ -z "$lm" ] || { mn=$(rec_get "$hf" last_mail | cut -d' ' -f2); matches '^[0-9]{1,6}$' "$mn" || mn="?"
         echo "info a watcher last reported mail for $ME $(ago "$lm") ago ($mn message$([ "$mn" = 1 ] || echo s))"; }
