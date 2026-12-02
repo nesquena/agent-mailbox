@@ -354,6 +354,26 @@ EOF
   has "^warn wake hook runs an older CLI at .*abs-quoted/bin/agent-mailbox \(0\.1\.4; this CLI is .*\): fast-forward that clone \(git --git-dir=.*abs-quoted/\.git'? --work-tree=.*abs-quoted'? pull --ff-only\)$"
 }
 
+@test "a wake hook path after =, ; or ( is found" {
+  local cc="$T/cc-pre" ad="$BATS_FILE_TMPDIR/pre" d1 d2 d3
+  case "$BATS_FILE_TMPDIR" in (*[[:space:]]*) skip "BATS_FILE_TMPDIR holds whitespace, so an unquoted path can't be tested here" ;; esac
+  d1="$ad/pre-eq" d2="$ad/pre-semi" d3="$ad/pre-paren"
+  mkdir -p "$cc" "$d1/hooks" "$d1/bin" "$d2/hooks" "$d2/bin" "$d3/hooks" "$d3/bin"
+  for d in "$d1" "$d2" "$d3"; do : > "$d/hooks/claude-rewake.sh"; printf '#!/bin/sh\nVERSION=0.1.4\n' > "$d/bin/agent-mailbox"; done
+  cat > "$cc/settings.json" <<EOF
+{"hooks":{"Stop":[{"hooks":[
+  {"type":"command","command":"HOOK=$d1/hooks/claude-rewake.sh sh \\"\$HOOK\\""},
+  {"type":"command","command":"cd /;$d2/hooks/claude-rewake.sh"},
+  {"type":"command","command":"(sh $d3/hooks/claude-rewake.sh)"}
+]}]}}
+EOF
+  doctor CLAUDE_CONFIG_DIR="$cc"
+  passes
+  has '^warn wake hook runs an older CLI at .*pre-eq/bin/agent-mailbox \(0\.1\.4;'
+  has '^warn wake hook runs an older CLI at .*pre-semi/bin/agent-mailbox \(0\.1\.4;'
+  has '^warn wake hook runs an older CLI at .*pre-paren/bin/agent-mailbox \(0\.1\.4;'
+}
+
 @test "quoted wake hook with a space does not falsely match an existing tail path" {
   local cc="$T/cc-tail" tail="$BATS_FILE_TMPDIR/real-tail"
   case "$BATS_FILE_TMPDIR" in (*[[:space:]]*) skip "BATS_FILE_TMPDIR holds whitespace" ;; esac

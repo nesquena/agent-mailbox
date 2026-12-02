@@ -25,9 +25,9 @@
 
 - **`doctor` now checks configured Claude Code wake hooks in Claude Code settings and warns when a hook runs an older
   CLI version than the CLI running `doctor`.** The warning prints a pasteable
-  `git --git-dir=<path>/.git --work-tree=<path> pull --ff-only` update command when the hook lives in a git clone of its
-  own and the path can be shown as is (never walking up into an enclosing repository), or a plain instruction when it
-  isn't a clone of its own or its path isn't shown verbatim (control characters, line breaks, or very long paths). Hooks
+  `git --git-dir=<path>/.git --work-tree=<path> pull --ff-only` update command when the hook's folder has a `.git` of
+  its own and the path can be shown as is (never walking up into an enclosing repository), or a plain instruction when it
+  has none or its path isn't shown verbatim (control characters, line breaks, or very long paths). Hooks
   pointing at the same CLI, the same version, or a newer version report `info`, and a hook whose CLI version can't be
   read reports `can't tell` without failing `doctor`. Only absolute hook paths in the user's `settings.json` and
   `settings.local.json` are scanned.

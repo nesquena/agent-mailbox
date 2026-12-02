@@ -1712,14 +1712,13 @@ doctor)
     for sf in "$cdir/settings.json" "$cdir/settings.local.json"; do
       [ -f "$sf" ] && [ -r "$sf" ] || continue
       LC_ALL=C grep -Eo '["'\'']/[^"'\''\\]*hooks/claude-rewake\.sh' "$sf" 2>/dev/null | LC_ALL=C sed 's/^["'\'']//'
-      LC_ALL=C grep -Eo '(^|[[:space:]"'\''])/[^[:space:]"'\''\\]*hooks/claude-rewake\.sh' "$sf" 2>/dev/null | LC_ALL=C sed 's|^[^/]*||'
+      LC_ALL=C grep -Eo '(^|[[:space:]"'\''=;&|(])/[^[:space:]"'\''\\;&|()<>]*hooks/claude-rewake\.sh' "$sf" 2>/dev/null | LC_ALL=C sed 's|^[^/]*||'
     done | LC_ALL=C sort -u
   )
   seen_hooks=""
   while IFS= read -r hp; do
     [ -n "$hp" ] && [ -f "$hp" ] && [ -r "$hp" ] || continue
-    pd=$(CDPATH= cd -P -- "$(dirname -- "$hp")/.." 2>/dev/null && pwd -P && echo .) || continue
-    pd=${pd%.}; pd=${pd%"$NL"}
+    pd=$(CDPATH= cd -P -- "$(dirname -- "$hp")/.." 2>/dev/null && pwd -P) || continue
     hcli="$pd/bin/agent-mailbox"
     hkey=$(real "$hcli" 2>/dev/null || printf '%s' "$hcli")
     case "$NL$seen_hooks$NL" in (*"$NL$hkey$NL"*) continue ;; esac
@@ -1744,12 +1743,12 @@ doctor)
       }
       exit 1 }'; then
       # explicit --git-dir / --work-tree so git never walks up into an enclosing repo even if .git is damaged, printed
-      # only when pd has its own non-symlink .git (dir or worktree file) and clean leaves pd unchanged (no line break,
+      # only when pd has a .git of its own (a dir, or a worktree's file) and clean leaves pd unchanged (no line break,
       # control byte or cap); checked directly without running git in an unowned folder
       hup="git pull --ff-only in that clone"
       case "$pd" in
         (*"$NL"*) ;;
-        (*) if [ ! -L "$pd/.git" ] && { [ -d "$pd/.git" ] || [ -f "$pd/.git" ]; } &&
+        (*) if { [ -d "$pd/.git" ] || [ -f "$pd/.git" ]; } &&
                [ "$(printf '%s' "$pd" | clean "$CAP")" = "$pd" ]; then
               hup="git --git-dir=$(word "$pd/.git") --work-tree=$(word "$pd") pull --ff-only"
             fi ;;
