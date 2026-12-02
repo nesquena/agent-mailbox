@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **With the `dir` adapter, a stop signal (`INT`, `TERM` or `HUP`) arriving while `send` is writing or signing no longer
+  leaves `.tmp.<pid>` or orphaned `.sig` files in the recipient's inbox; and once a `reply` or `send --consume` has
+  landed its new message, stop signals are ignored through the local removal(s) and final `"sent ..."` line so the
+  original message isn't silently left unconsumed.**
+
 ## 0.1.5 (2026-11-29)
 
 The git adapter reads its clone's current commit by id, uses only the store's exact mailbox branch, and no longer
