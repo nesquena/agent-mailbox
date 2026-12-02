@@ -23,30 +23,44 @@ ad_unlock() { :; }
 ad_commit() { :; }
 # a mailbox folder (or its store.md) that's gone, say the store folder was moved away, fails the poll and the peek:
 # cksum of no files still prints a value, and a missing folder would otherwise read as "no mail". An inbox folder that
-# doesn't exist yet, in a mailbox that does, is no mail. When ME is set (watch), poll only $ROOT/inbox/$ME via ad_peek:
-# cheaper on large stores, works when mailbox/ or mailbox/inbox/ is traversable-only (chmod 111/711), and fails non-zero
-# whenever the inbox or store can't be read. Without ME, check find's exit status explicitly so an unreadable folder
-# never hashes a partial listing
+# doesn't exist yet, in a mailbox that does, is no mail. When given a <dir> (watch passes $ROOT/inbox/$ME), poll only
+# that folder via ad_peek: cheaper on large stores, works when mailbox/ or mailbox/inbox/ is traversable-only
+# (chmod 111/711), and fails non-zero whenever the folder or store can't be read. Without an argument, walk the mailbox
+# with the same ls -A / ad_peek rule so unreadable folders fail rather than hashing a partial listing
 ad_poll() { [ -f "$AD_DIR/$ROOT/store.md" ] || return 1
-  if [ -n "${ME:-}" ]; then
-    ap=$(ad_peek "$ROOT/inbox/$ME") || return 1
+  if [ -n "${1:-}" ]; then
+    ap=$(ad_peek "$1") || return 1
   else
-    ap=$(find "$AD_DIR/$ROOT" -type f -name '*.md' 2>/dev/null) || return 1
+    ap=$(ad_peek "$ROOT" && ad_peek "$ROOT/agents" && {
+      if [ -d "$AD_DIR/$ROOT/inbox" ] && [ ! -L "$AD_DIR/$ROOT/inbox" ]; then
+        ib=$(CDPATH= cd -P -- "$AD_DIR/$ROOT/inbox" 2>/dev/null && ls -A 2>/dev/null) || exit 1
+        printf '%s\n' "$ib" | while IFS= read -r d; do
+          [ -n "$d" ] && [ -d "$AD_DIR/$ROOT/inbox/$d" ] && [ ! -L "$AD_DIR/$ROOT/inbox/$d" ] || continue
+          ad_peek "$ROOT/inbox/$d" || exit 1
+        done
+      elif [ ! -e "$AD_DIR/$ROOT/inbox" ] && [ ! -L "$AD_DIR/$ROOT/inbox" ]; then :
+      else exit 1; fi
+    }) || return 1
   fi
   printf '%s\n' "$ap" | LC_ALL=C sort | cksum | cut -d' ' -f1-2 | tr ' ' '-'; }
-# (the peek checks store.md and folder listability before and after find, ignoring find's exit status and stderr so a
-# message consumed concurrently between readdir and lstat doesn't look like an unreadable store, as inbox_files does)
+# (the peek reads names with ls -A so a real directory read error fails non-zero rather than silently dropping rows,
+# then keeps regular non-symlink entries so a file consumed concurrently drops out without failing the listing. It also
+# checks store.md and folder presence before and after listing so a store or folder moved away mid-peek fails it)
 # (a folder that isn't there is no files only when the folder above it can be searched: one that can't be hides it, and
 # the peek fails, rather than reading an inbox it can't see as empty)
 ad_peek() { [ -f "$AD_DIR/$ROOT/store.md" ] || return 1; pl=""
   if [ -d "$AD_DIR/$1" ] && [ ! -L "$AD_DIR/$1" ]; then
-    ( CDPATH= cd -P -- "$AD_DIR/$1" && ls -A >/dev/null ) 2>/dev/null || return 1
-    pl=$(CDPATH= cd -P -- "$AD_DIR" && find "$1" -maxdepth 1 -type f ! -name "*$NL*" 2>/dev/null)
-    ( CDPATH= cd -P -- "$AD_DIR/$1" && ls -A >/dev/null ) 2>/dev/null || return 1
+    pl=$(CDPATH= cd -P -- "$AD_DIR/$1" 2>/dev/null && ls -A 2>/dev/null) || return 1
+    [ -d "$AD_DIR/$1" ] && [ ! -L "$AD_DIR/$1" ] || return 1
+    [ -z "$pl" ] || pl=$(CDPATH= cd -P -- "$AD_DIR/$1" 2>/dev/null && {
+      printf '%s\n' "$pl" | while IFS= read -r f; do
+        [ -n "$f" ] && [ -f "$f" ] && [ ! -L "$f" ] && printf '%s/%s\n' "$1" "$f"
+      done | LC_ALL=C sort -u
+    }) || return 1
   elif [ ! -e "$AD_DIR/$1" ] && [ ! -L "$AD_DIR/$1" ]; then
     ( CDPATH= cd -P -- "$AD_DIR/$(dirname -- "$1")" ) 2>/dev/null || [ ! -e "$AD_DIR/$(dirname -- "$1")" ] || return 1; fi
   [ -f "$AD_DIR/$ROOT/store.md" ] || return 1
-  [ -z "$pl" ] || printf '%s\n' "$pl" | LC_ALL=C sort; }
+  [ -z "$pl" ] || printf '%s\n' "$pl"; }
 # (a failed peek is the `! !` row, never fewer rows: holds then stops rather than read a gone store as an empty one)
 ad_history() { p=$(ad_peek "$1") || { echo '! !'; return 0; }
   [ -z "$p" ] || printf '%s\n' "$p" | while IFS= read -r l; do printf '%s %s\n' - "$l"; done; }

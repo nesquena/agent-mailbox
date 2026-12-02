@@ -6159,23 +6159,23 @@ expect "holds on a dir store that goes mid-command stops with an error" 1 "can't
 rm -rf "$T/store"; mv "$T/gone" "$T/store"
 expect "and so does a gate check" 1 "can't read this store's full, latest history" \
   env PATH="$T/shim:$PATH" HOME="$W/home-vw1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$SH" "$CLI" holds "z#1" --version v1
-# (and one whose inbox folder goes as the peek lists it, as when the store is deleted: find fails, and that failure
-# isn't lost in a pipe)
-rm -rf "$T/store"; mv "$T/gone" "$T/store"; mkdir -p "$T/shim-find"
-printf '#!/bin/sh\ncase "$1" in (mailbox/inbox/*) mv "$1" "$1.gone" ;; esac\nexec "%s" "$@"\n' \
-  "$(command -v find)" > "$T/shim-find/find"; chmod +x "$T/shim-find/find"
+# (and one whose inbox folder goes as the peek lists it, as when the store is deleted: the listing fails rather than
+# reading as empty; skip call #1 from inbox_ok so the move happens during ad_peek's ls -A)
+rm -rf "$T/store"; mv "$T/gone" "$T/store"; mkdir -p "$T/shim-ls"; rm -f "$T/shim-ls.seen"
+printf '#!/bin/sh\ncase "$*:$(pwd)" in (-A:*/mailbox/inbox/*) if [ -f "%s" ]; then mv "%s" "%s"; else : > "%s"; fi ;; esac\nexec "%s" "$@"\n' \
+  "$T/shim-ls.seen" "$T/store/mailbox/inbox/vw1" "$T/store/mailbox/inbox/vw1.gone" "$T/shim-ls.seen" "$(command -v ls)" > "$T/shim-ls/ls"; chmod +x "$T/shim-ls/ls"
 expect "and so does holds on one whose inbox folder goes as it is listed" 1 "can't read this store's full, latest history" \
-  env PATH="$T/shim-find:$PATH" HOME="$W/home-vw1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$SH" "$CLI" holds
+  env PATH="$T/shim-ls:$PATH" HOME="$W/home-vw1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$SH" "$CLI" holds
 # (and one whose store.md goes while the inbox folder stays, as when the store is being deleted: before the listing,
-# here as holds makes its temp folder, and during it, here as find starts. Either fails, never a listing of fewer rows)
-mv "$T/store/mailbox/inbox/vw1.gone" "$T/store/mailbox/inbox/vw1" 2>/dev/null; mkdir -p "$T/shim-md" "$T/shim-md2"
+# here as holds makes its temp folder, and during it, here as ad_peek's ls starts. Either fails, never fewer rows)
+mv "$T/store/mailbox/inbox/vw1.gone" "$T/store/mailbox/inbox/vw1" 2>/dev/null; mkdir -p "$T/shim-md" "$T/shim-md2"; rm -f "$T/shim-md2.seen"
 printf '#!/bin/sh\ncase "$*" in (*tmp.holds*) mv "%s" "%s" 2>/dev/null ;; esac\nexec "%s" "$@"\n' \
   "$T/store/mailbox/store.md" "$T/store.md.gone" "$(command -v mkdir)" > "$T/shim-md/mkdir"; chmod +x "$T/shim-md/mkdir"
 expect "holds on a dir store whose store.md goes before the listing stops with an error" 1 "can't read this store's full, latest history" \
   env PATH="$T/shim-md:$PATH" HOME="$W/home-vw1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$SH" "$CLI" holds
 mv "$T/store.md.gone" "$T/store/mailbox/store.md"
-printf '#!/bin/sh\ncase "$1" in (mailbox/inbox/*) mv "%s" "%s" ;; esac\nexec "%s" "$@"\n' \
-  "$T/store/mailbox/store.md" "$T/store.md.gone" "$(command -v find)" > "$T/shim-md2/find"; chmod +x "$T/shim-md2/find"
+printf '#!/bin/sh\ncase "$*:$(pwd)" in (-A:*/mailbox/inbox/*) if [ -f "%s" ]; then mv "%s" "%s"; else : > "%s"; fi ;; esac\nexec "%s" "$@"\n' \
+  "$T/shim-md2.seen" "$T/store/mailbox/store.md" "$T/store.md.gone" "$T/shim-md2.seen" "$(command -v ls)" > "$T/shim-md2/ls"; chmod +x "$T/shim-md2/ls"
 expect "and so does holds on one whose store.md goes during the listing" 1 "can't read this store's full, latest history" \
   env PATH="$T/shim-md2:$PATH" HOME="$W/home-vw1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$SH" "$CLI" holds
 mv "$T/store.md.gone" "$T/store/mailbox/store.md"
@@ -6186,16 +6186,19 @@ echo "== dir: watch poll, max-expiry failure exit, and concurrent-consume peek"
 T="$W/dwr"; mkdir -p "$T/store"
 for a in dw1 dw2; do as $a setup --store "$T/store" --adapter dir --name $a >/dev/null; done
 as dw1 init >/dev/null; for a in dw1 dw2; do as $a register --kind t --about t --no-key >/dev/null 2>&1; done
-# 1. traversable-only parent (chmod 111 on mailbox/inbox or mailbox): watch wakes on new mail; direct ad_poll with
-#    no ME fails non-zero when find can't read a folder instead of hashing a partial listing
+wpid="$W/home-dw2/.local/state/agent-mailbox/run/dw2.pid"
+wait_wpid() { _wj=$1; _i=0; while [ ! -f "$wpid" ] && kill -0 "$_wj" 2>/dev/null && [ $_i -lt 50 ]; do sleep 0.1; _i=$((_i+1)); done; }
+# 1. traversable-only parent (chmod 111 on mailbox/inbox or mailbox): watch wakes on new mail; direct ad_poll
+#    (with and without <dir>) fails non-zero when a folder can't be listed instead of hashing a partial listing
 mkdir -p "$T/store/mailbox/inbox/dw2"
 chmod 111 "$T/store/mailbox/inbox"
 if ls "$T/store/mailbox/inbox" >/dev/null 2>&1; then
   chmod 755 "$T/store/mailbox/inbox"
   sk "dir: traversable-only mailbox/inbox poll checks (this user lists 111 folders)"
 else
+  rm -f "$wpid"
   (as dw2 watch 1 6 > "$T/w1.out" 2>&1; echo "exit $?" >> "$T/w1.out") & wj=$!
-  sleep 1
+  wait_wpid "$wj"
   echo hi | as dw1 send dw2 ping1 - >/dev/null 2>&1
   wait "$wj"
   grep -q '^mail for dw2:' "$T/w1.out" && grep -q -- '-dw1-ping1\.md$' "$T/w1.out" && grep -qx 'exit 0' "$T/w1.out" &&
@@ -6204,8 +6207,9 @@ else
   chmod 755 "$T/store/mailbox/inbox"
   as dw2 consume "$(as dw2 list | sed 's#.*/##')" >/dev/null 2>&1
   chmod 111 "$T/store/mailbox"
+  rm -f "$wpid"
   (as dw2 watch 1 6 > "$T/w2.out" 2>&1; echo "exit $?" >> "$T/w2.out") & wj=$!
-  sleep 1
+  wait_wpid "$wj"
   echo hi | as dw1 send dw2 ping2 - >/dev/null 2>&1
   wait "$wj"
   grep -q '^mail for dw2:' "$T/w2.out" && grep -q -- '-dw1-ping2\.md$' "$T/w2.out" && grep -qx 'exit 0' "$T/w2.out" &&
@@ -6213,38 +6217,62 @@ else
     no "watch missed new mail with mailbox/ chmod 111" "$(cat "$T/w2.out")"
   chmod 755 "$T/store/mailbox"
   as dw2 consume "$(as dw2 list | sed 's#.*/##')" >/dev/null 2>&1
-  # direct ad_poll without ME fails non-zero and prints no token when a subfolder can't be listed
+  # direct ad_poll (with <dir> and with no arg) fails non-zero and prints no token when a subfolder can't be listed
   chmod 000 "$T/store/mailbox/inbox/dw2"
-  ptok=$(AD_DIR=$T/store ROOT=mailbox ME="" "$SH" -c 'die() { exit 1; }; warn() { :; }; . "$1"; ad_poll' sh "$ROOTDIR/adapters/dir.sh" 2>/dev/null); prc=$?
+  ptok=$(AD_DIR=$T/store ROOT=mailbox "$SH" -c 'die() { exit 1; }; warn() { :; }; . "$1"; ad_poll mailbox/inbox/dw2' sh "$ROOTDIR/adapters/dir.sh" 2>/dev/null); prc=$?
+  ptok2=$(AD_DIR=$T/store ROOT=mailbox "$SH" -c 'die() { exit 1; }; warn() { :; }; . "$1"; ad_poll' sh "$ROOTDIR/adapters/dir.sh" 2>/dev/null); prc2=$?
   chmod 755 "$T/store/mailbox/inbox/dw2"
-  [ "$prc" != 0 ] && [ -z "$ptok" ] &&
-    ok "ad_poll without ME fails non-zero and prints no token when find can't read a folder" ||
-    no "ad_poll without ME hashed a partial listing (exit $prc, tok=$ptok)"
+  [ "$prc" != 0 ] && [ -z "$ptok" ] && [ "$prc2" != 0 ] && [ -z "$ptok2" ] &&
+    ok "ad_poll (with and without <dir>) fails non-zero and prints no token when a folder can't be listed" ||
+    no "ad_poll hashed a partial listing (with-dir: rc=$prc tok=$ptok; no-arg: rc=$prc2 tok=$ptok2)"
 fi
-# 2. watch ending at max with fails > 0 exits 1 with the failure reason, never "no mail ... exit 2"
+# 2a. watch ending at max with no poll or check succeeding during the watch exits 1 with the unified tries form
+rm -f "$wpid"
 (as dw2 watch 1 3 > "$T/w3.out" 2>&1; echo "exit $?" >> "$T/w3.out") & wj=$!
-i=0; while [ ! -f "$W/home-dw2/.local/state/agent-mailbox/run/dw2.pid" ] && kill -0 "$wj" 2>/dev/null && [ $i -lt 30 ]; do sleep 0.2; i=$((i+1)); done
+wait_wpid "$wj"
 mv "$T/store" "$T/store.away"
 wait "$wj"
-grep -qx 'exit 1' "$T/w3.out" && grep -q "watch: can't reach the store" "$T/w3.out" && ! grep -q '^no mail for dw2' "$T/w3.out" &&
-  ok "watch ending at max with failing ticks exits 1 with the reason, not no mail (exit 2)" ||
-  no "watch ending at max while store was gone reported no mail or wrong exit" "$(cat "$T/w3.out")"
+grep -qx 'exit 1' "$T/w3.out" && grep -Eq "watch: can't reach the store \([0-9]+ tries in a row\)" "$T/w3.out" && ! grep -q '^no mail for dw2' "$T/w3.out" &&
+  ok "watch ending at max with no successful poll exits 1 with the unified failure reason" ||
+  no "watch ending at max while store was gone reported no mail or wrong format" "$(cat "$T/w3.out")"
 rm -rf "$T/store"; mv "$T/store.away" "$T/store"
-# 3. ad_peek ignores find exit/stderr from an entry vanishing mid-listing (concurrent consume), while checks before/after still guard readability
+# 2b. watch where an earlier poll succeeded and only the last tick fails still exits 2 ("no mail"), not 1
+rm -f "$wpid"
+(as dw2 watch 1 3 > "$T/w4.out" 2>&1; echo "exit $?" >> "$T/w4.out") & wj=$!
+wait_wpid "$wj"
+sleep 2
+mv "$T/store" "$T/store.away"
+wait "$wj"
+grep -qx 'exit 2' "$T/w4.out" && grep -q '^no mail for dw2 after 3s$' "$T/w4.out" &&
+  ok "watch with a late blip after an earlier successful poll still exits 2 at max" ||
+  no "watch with a late blip after a successful poll didn't exit 2" "$(cat "$T/w4.out")"
+rm -rf "$T/store"; mv "$T/store.away" "$T/store"
+# 3a. real directory read error (simulated EIO in ad_peek's ls -A after inbox_ok passes: drops the hold row and exits 1):
+#     holds fails closed, never deciding on fewer rows
+echo "rel body" | as dw1 send dw2 r0 - --release "dwr#1 v0" >/dev/null 2>&1; sleep 1
 echo "hold body" | as dw1 send dw2 h1 - --hold "dwr#1 v1" >/dev/null 2>&1
-mkdir -p "$T/fshim"
-printf '#!/bin/sh\n"%s" "$@"\necho "find: $1/20260101T000000Z-dw1-gone.md: No such file or directory" >&2\nexit 1\n' \
-  "$(command -v find)" > "$T/fshim/find"; chmod +x "$T/fshim/find"
-out=$(PATH="$T/fshim:$PATH" HOME="$W/home-dw2" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+mkdir -p "$T/eioshim"; rm -f "$T/eioshim.seen"
+printf '#!/bin/sh\ncase "$*:$(pwd)" in (-A:*/mailbox/inbox/dw2) if [ -f "%s" ]; then "%s" -A | grep -v -- "-h1\\.md$"; exit 1; else : > "%s"; fi ;; esac\nexec "%s" "$@"\n' \
+  "$T/eioshim.seen" "$(command -v ls)" "$T/eioshim.seen" "$(command -v ls)" > "$T/eioshim/ls"; chmod +x "$T/eioshim/ls"
+out=$(PATH="$T/eioshim:$PATH" HOME="$W/home-dw2" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+  "$SH" "$CLI" holds "dwr#1" --version v0 2>&1); rc=$?
+[ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "can't read this store's full, latest history" &&
+  ok "holds fails closed when ls -A fails mid-read (EIO), never deciding on fewer rows" ||
+  no "holds decided on a partial listing after ls -A failed (exit $rc)" "$out"
+# 3b. vanishing entry between readdir and stat (concurrent consume): dropped cleanly without failing holds or leaking stderr
+mkdir -p "$T/vshim"
+printf '#!/bin/sh\ncase "$*:$(pwd)" in (-A:*/mailbox/inbox/dw2) "%s" -A; echo "20260101T000000Z-dw1-gone.md"; exit 0 ;; esac\nexec "%s" "$@"\n' \
+  "$(command -v ls)" "$(command -v ls)" > "$T/vshim/ls"; chmod +x "$T/vshim/ls"
+out=$(PATH="$T/vshim:$PATH" HOME="$W/home-dw2" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
   "$SH" "$CLI" holds "dwr#1" --version v1 2>&1); rc=$?
-[ "$rc" = 5 ] && printf '%s\n' "$out" | grep -q "dwr#1 is held by dw1" && ! printf '%s\n' "$out" | grep -q "^find:" &&
-  ok "holds still sees holds when find exits non-zero from a vanishing entry, with no find stderr" ||
-  no "holds failed or leaked find stderr on a vanishing entry (exit $rc)" "$out"
-out=$(PATH="$T/fshim:$PATH" HOME="$W/home-dw2" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+[ "$rc" = 5 ] && printf '%s\n' "$out" | grep -q "dwr#1 is held by dw1" && ! printf '%s\n' "$out" | grep -q "gone\.md" &&
+  ok "holds skips a message consumed between readdir and stat cleanly" ||
+  no "holds failed on a vanished entry between readdir and stat (exit $rc)" "$out"
+out=$(PATH="$T/vshim:$PATH" HOME="$W/home-dw2" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
   "$SH" "$CLI" watch 1 3 2>&1); rc=$?
-[ "$rc" = 0 ] && printf '%s\n' "$out" | grep -q "^mail for dw2:" && ! printf '%s\n' "$out" | grep -q "^find:" &&
-  ok "watch still wakes when find exits non-zero from a vanishing entry, with no find stderr" ||
-  no "watch failed or leaked find stderr on a vanishing entry (exit $rc)" "$out"
+[ "$rc" = 0 ] && printf '%s\n' "$out" | grep -q "^mail for dw2:" && ! printf '%s\n' "$out" | grep -q "gone\.md" &&
+  ok "watch still wakes cleanly when an entry vanishes between readdir and stat" ||
+  no "watch failed on a vanished entry between readdir and stat (exit $rc)" "$out"
 }
 section dir-watch-reads sec_dir_watch_reads dir
 sec_dir_unreadable() {
@@ -6607,11 +6635,11 @@ mkdir -p "$T/shim"; printf '%s\n' '#!/bin/sh' 'for a; do case $a in (*/inbox/ub/
 out=$(PATH="$T/shim:$PATH"; export PATH; as ua sent 2>&1); rc=$?
 [ "$rc" = 0 ] && printf '%s\n' "$out" | grep -q -- "-ua-h1\.md to ub" && ! printf '%s\n' "$out" | grep -q -- "-ua-m1\.md\|can't read" &&
   ok "sent passes over a message consumed while it lists, and lists the rest" || no "sent stopped on, or listed, a message consumed while it listed (exit $rc)" "$out"
-# a message consumed between holds' peek and its copy (here a stand-in find that removes one after the peek lists it)
+# a message consumed between holds' peek and its copy (here a stand-in ls that removes one after the peek lists it)
 # is passed over, as read does: with no history there's no version to read, and before, holds stopped, blaming the store
 echo hi2 | as ua send ub m2 - >/dev/null; m2=$(ls "$I/ub" | grep -- '-ua-m2\.md$')
-printf '%s\n' '#!/bin/sh' "'$(command -v find)' \"\$@\"; rc=\$?" 'case " $* " in (*" mailbox/inbox/ub -maxdepth 1 "*) rm -f "$RACE_RM" ;; esac' \
-  'exit $rc' > "$T/shim/find"; chmod +x "$T/shim/find"
+printf '%s\n' '#!/bin/sh' "'$(command -v ls)' \"\$@\"; rc=\$?" 'case "$*:$(pwd)" in (-A:*/mailbox/inbox/ub) rm -f "$RACE_RM" ;; esac' \
+  'exit $rc' > "$T/shim/ls"; chmod +x "$T/shim/ls"
 out=$(PATH="$T/shim:$PATH" RACE_RM="$I/ub/$m2"; export PATH RACE_RM; as ub holds "u#1" --version v1 2>&1); rc=$?
 [ "$rc" = 5 ] && printf '%s\n' "$out" | grep -q "u#1 is held by ua" && [ ! -e "$I/ub/$m2" ] &&
   ok "holds passes over a message consumed after its peek, and decides on the rest" || no "holds stopped on a message consumed after its peek (exit $rc)" "$out"
