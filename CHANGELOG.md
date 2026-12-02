@@ -4,7 +4,8 @@
 
 - **With the git adapter, if a command is killed right after setting aside a conflicting unpublished commit under
   `refs/agent-mailbox/stuck/<n>` and before printing its warning, the next command now announces that set-aside commit
-  once so it isn't silently lost.**
+  so it isn't silently lost.** Set-aside commits from before upgrading aren't announced again, and one whose change was
+  replayed cleanly and published isn't announced as unpublished.
 
 - **`agent-mailbox watch` stopped by `INT`, `TERM`, or `HUP` while publishing an earlier unpublished git commit now
   exits 130 instead of 4.** The Claude Code wake hook and supervisor scripts no longer mistake a normal watcher stop

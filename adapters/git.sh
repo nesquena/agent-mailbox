@@ -470,18 +470,26 @@ ad_unstick() { k=0 said="" rr=$(printf '%s\n' "$ROOT" | sed -e ':a' -e 's#/\./#/
   au_h=$(ad_head_oid) && ad_git merge-base --is-ancestor "${1:-refs/remotes/origin/$BRANCH}" "$au_h" || return 1
   printf '%s\n' "$said" | while IFS= read -r w; do [ -z "$w" ] || warn "$w"; done
   ad_warn_stuck; }
-# ad_warn_stuck: warn once for every set-aside commit under refs/agent-mailbox/stuck/* that isn't an ancestor of HEAD
-# and hasn't been announced yet, recording it in .git/agent-mailbox-stuck-told after warn so a kill before warn still
-# announces it on the next command
+# ad_warn_stuck: warn for every set-aside commit under refs/agent-mailbox/stuck/* that isn't already recorded as told,
+# isn't an ancestor of HEAD, and isn't already carried by HEAD under another id (a commit replayed cleanly after a
+# killed unstick), recording it in .git/agent-mailbox-stuck-told after warn so a kill before warn still announces it on
+# the next command
 ad_warn_stuck() {
   ws_list=$(ad_git for-each-ref --format='%(objectname) %(refname)' refs/agent-mailbox/stuck/ 2>/dev/null)
   [ -n "$ws_list" ] || return 0
-  ws_h=$(ad_head_oid) || ws_h=""
   ws_told="$AD_DIR/.git/agent-mailbox-stuck-told"
+  ws_h="" ws_hc=""
   printf '%s\n' "$ws_list" | while IFS=' ' read -r ws_c ws_ref; do
     [ -n "$ws_c" ] && [ -n "$ws_ref" ] || continue
-    [ -z "$ws_h" ] || ! ad_git merge-base --is-ancestor "$ws_c" "$ws_h" 2>/dev/null || continue
     if [ -f "$ws_told" ] && grep -qxF -- "$ws_ref $ws_c" "$ws_told" 2>/dev/null; then continue; fi
+    if [ -z "$ws_hc" ]; then ws_h=$(ad_head_oid) || ws_h=""; ws_hc=1; fi
+    if [ -n "$ws_h" ]; then
+      ! ad_git merge-base --is-ancestor "$ws_c" "$ws_h" 2>/dev/null || continue
+      if ad_git cherry "$ws_h" "$ws_c" 2>/dev/null | grep -qxF -- "- $ws_c"; then
+        printf '%s %s\n' "$ws_ref" "$ws_c" >> "$ws_told" 2>/dev/null || :
+        continue
+      fi
+    fi
     warn "set aside a commit an earlier command left unpublished ($(ad_git log -1 --format=%s "$ws_c" | clean "$CAP")), which conflicts with the store: what it held isn't published, so run again the command that made it: send that mail again, consume it again, or re-run update or register (it's kept as $ws_ref in $AD_DIR); this clone goes on from the store"
     printf '%s %s\n' "$ws_ref" "$ws_c" >> "$ws_told" 2>/dev/null || :
   done
@@ -736,9 +744,21 @@ ad_sync() {
   if [ -d "$AD_DIR/.git/rebase-merge" ] || [ -d "$AD_DIR/.git/rebase-apply" ]; then
     ad_git rebase --abort >/dev/null 2>&1 || rm -rf "$AD_DIR/.git/rebase-merge" "$AD_DIR/.git/rebase-apply"; fi
   if as_h=$(ad_head_oid); then ad_git reset -q --hard "$as_h" 2>/dev/null
-  else ad_git read-tree --empty 2>/dev/null || rm -f "$AD_DIR/.git/index"; fi
+  else as_h=""; ad_git read-tree --empty 2>/dev/null || rm -f "$AD_DIR/.git/index"; fi
   # (-x: files the store's own .gitignore names are debris too)
   ad_git clean -fdqx -- "$ROOT" 2>/dev/null
+  # seed the stuck-ref record on first sync after upgrade so pre-existing set-aside refs aren't announced again;
+  # create it even when empty (temp file then rename) so any ref set aside from this run onward is tracked
+  as_told="$AD_DIR/.git/agent-mailbox-stuck-told"
+  if [ ! -f "$as_told" ] && [ -d "$AD_DIR/.git" ]; then
+    as_tmp="$as_told.tmp.$$"
+    ad_git for-each-ref --format='%(objectname) %(refname)' refs/agent-mailbox/stuck/ 2>/dev/null |
+      while IFS=' ' read -r ws_c ws_ref; do
+        [ -n "$ws_c" ] && [ -n "$ws_ref" ] || continue
+        [ -z "$as_h" ] || ! ad_git merge-base --is-ancestor "$ws_c" "$as_h" 2>/dev/null || continue
+        printf '%s %s\n' "$ws_ref" "$ws_c"
+      done > "$as_tmp" 2>/dev/null && mv -f "$as_tmp" "$as_told" 2>/dev/null || rm -f "$as_tmp" 2>/dev/null || :
+  fi
   err=$(AD_UNSTICK=1; ad_pull); sr=$?
   [ "$sr" = 0 ] || {
     [ "$sr" = 2 ] && die "can't update from the store: $(printf '%s\n' "$err" | ad_gist); then run this one again"

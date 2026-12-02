@@ -3099,6 +3099,31 @@ KGITEOF
     no "a command killed right after rebase --skip still announces its stuck ref on the next command" \
       "kill window didn't fire cleanly (rc=$krc kpid=$(test -f "$T/kpid" && echo left || echo gone) stuck=$(git -C "$ckk" rev-parse -q --verify refs/agent-mailbox/stuck/1 2>/dev/null) out=$out)"
   fi
+  # pre-upgrade clone: a stuck ref already there with no record file isn't re-announced on the first sync after upgrade
+  rm -f "$ckk/.git/agent-mailbox-stuck-told"
+  out4=$(as gk list 2>&1); rc4=$?
+  [ "$rc4" = 3 ] && ! printf '%s\n' "$out4" | grep -q "set aside" && [ -f "$ckk/.git/agent-mailbox-stuck-told" ] &&
+    ok "a pre-upgrade stuck ref with no record file is seeded silently and not re-announced" ||
+    no "a pre-upgrade stuck ref with no record file was re-announced or not seeded (exit $rc4)" "$out4"
+  # a stuck ref left before rebase --skip whose commit then replays cleanly and publishes isn't announced as unpublished
+  as gp setup --store "$T/store.git" --name gp >/dev/null
+  as gp register --kind t --about t --no-key >/dev/null 2>&1
+  printf '#!/bin/sh\nexit 1\n' > "$T/store.git/hooks/pre-receive"; chmod +x "$T/store.git/hooks/pre-receive"
+  expect "(gp's update the store won't take)" 4 "written locally, not published" fast gp update --about mine
+  ckp=$(ls -d "$W/home-gp/.local/state/agent-mailbox/checkouts/"*-gp)
+  git -C "$ckp" update-ref refs/agent-mailbox/stuck/1 HEAD
+  rm -f "$T/store.git/hooks/pre-receive"
+  as gk update --about other >/dev/null 2>&1
+  out5=$(as gp list 2>&1); rc5=$?
+  [ "$rc5" = 3 ] && printf '%s\n' "$out5" | grep -q "publishing 1 commit(s)" &&
+    ! printf '%s\n' "$out5" | grep -q "set aside" &&
+    [ "$(git --git-dir="$T/store.git" show main:mailbox/agents/gp.md | sed -n 's/^about: //p')" = mine ] &&
+    ok "a stuck ref whose commit replayed cleanly and published isn't announced as unpublished" ||
+    no "a replayed/published commit's stuck ref was still announced as unpublished (exit $rc5)" "$out5"
+  out6=$(as gp list 2>&1); rc6=$?
+  [ "$rc6" = 3 ] && ! printf '%s\n' "$out6" | grep -q "set aside" &&
+    ok "and subsequent commands stay quiet after recording that replayed stuck ref" ||
+    no "a subsequent command warned for a replayed stuck ref (exit $rc6)" "$out6"
   }
   section git-leftover-conflict sec_git_leftover_conflict git
   sec_git_planted() {
