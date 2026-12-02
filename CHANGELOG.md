@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **With the git adapter, a push never runs without its rewind check: if git cannot read the clone's tracking ref or
+  check whether the store's branch is an ancestor, the command stops with exit 4 (or 130 when `watch` is stopped by a
+  signal) instead of pushing without `--force-with-lease`.** A transient git error or stop signal during the check can
+  no longer bypass the lease and push dropped commits back onto a rewound store branch.
+
 - **With the `dir` adapter, `watch` now polls only the agent's own inbox instead of walking the whole mailbox.** It
   wakes reliably when `mailbox/` or `mailbox/inbox/` is traversable-only (`chmod 111`/`711`) and never hashes a partial
   listing when a folder cannot be read.
