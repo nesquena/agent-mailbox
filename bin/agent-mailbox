@@ -1355,15 +1355,18 @@ verify)
   # (by name it's checked as mail to you, so a copy addressed to someone else reads misrouted, as in read)
   f=$1 inb=""; [ -f "$f" ] || f="$AD_DIR/$1"
   if [ ! -f "$f" ]; then f=""; msg_name_soft "$1" && { need_me; f="$M/inbox/$ME/$MSG_NAME" inb=$ME; }; fi
-  if [ -n "$f" ]; then
-    vf=$f
-    case "$vf" in (/*) ;; (*) vf="$(pwd -P)/$vf" ;; esac
-    vf=$(printf '%s\n' "$vf" | sed -e 's#//*#/#g' -e ':a' -e 's#/\./#/#g' -e 'ta' -e 's#/\.$##')
-    ad_p=$(phys "$AD_DIR") || ad_p=$AD_DIR
-    case "$vf" in
-      ("$AD_DIR"/*) no_link "$vf" read ;;
-      ("$ad_p"/*) no_link "$AD_DIR/${vf#"$ad_p"/}" read ;;
-    esac
+  # (a symlink along the path whose folder is in the store refuses the read, however the path is spelled: relative,
+  # through .., or through another name for the store)
+  if [ -n "$f" ] && ad_p=$(phys "$AD_DIR"); then
+    case "$f" in (/*) vr=${f#/} ;; (*) vr="$(pwd -P)/$f"; vr=${vr#/} ;; esac
+    vc=""
+    while [ -n "$vr" ]; do
+      case "$vr" in (*/*) vn=${vr%%/*} vr=${vr#*/} ;; (*) vn=$vr vr="" ;; esac
+      [ -n "$vn" ] || continue
+      vp=$vc vc="$vc/$vn"
+      [ -L "$vc" ] && vd=$(phys "${vp:-/}") && case "$vd/" in ("$ad_p"/*) vs="${vd#"$ad_p"}/$vn"
+        die "refusing to read through a symlink in the store: ${vs#/}" ;; esac
+    done
   fi
   [ -n "$f" ] && [ -f "$f" ] || { [ -z "$inb" ] || inbox_ok "$ME"; die "no such message $1"; }
   # by path, a message sitting in an inbox is checked against that inbox, so a misrouted copy reads misrouted there too

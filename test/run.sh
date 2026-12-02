@@ -8114,6 +8114,26 @@ out=$( (cd "$T/store" && as dc2 verify "mailbox/inbox/dc2/$hm") 2>&1 ); rc=$?
 [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "refusing to read through a symlink in the store: mailbox/inbox/dc2" &&
   ok "verify by relative path from inside the store refuses a symlinked inbox" ||
   no "verify by relative path from inside the store didn't refuse a symlinked inbox (exit $rc)" "$out"
+# however the path is spelled: through .. from outside the store, or through another name for the store
+out=$( (cd "$T/ext" && as dc2 verify "../store/mailbox/inbox/dc2/$hm") 2>&1 ); rc=$?
+[ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "refusing to read through a symlink in the store: mailbox/inbox/dc2" &&
+  ok "verify by a path through .. refuses a symlinked inbox" ||
+  no "verify by a path through .. didn't refuse a symlinked inbox (exit $rc)" "$out"
+ln -s "$T/store" "$T/store-alias"
+out=$(as dc2 verify "$T/store-alias/mailbox/inbox/dc2/$hm" 2>&1); rc=$?
+[ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "refusing to read through a symlink in the store: mailbox/inbox/dc2" &&
+  ok "verify by a path through another name for the store refuses a symlinked inbox" ||
+  no "verify by a path through another name for the store didn't refuse a symlinked inbox (exit $rc)" "$out"
+# and a message in an inbox that isn't a symlink still verifies when named through .. or the store's other name
+echo "plain body" | as dc3 send dc1 vp - >/dev/null 2>&1
+pm=$(as dc1 list 2>/dev/null | sed -n 's#.*/##p' | head -n 1)
+for vpath in "../store/mailbox/inbox/dc1/$pm" "$T/store-alias/mailbox/inbox/dc1/$pm"; do
+  out=$( (cd "$T/ext" && as dc1 verify "$vpath") 2>&1 )
+  [ -n "$pm" ] && ! printf '%s\n' "$out" | grep -q "refusing" && printf '%s\n' "$out" | grep -q '^verified' &&
+    ok "verify of a plain inbox's message by $vpath isn't refused" ||
+    no "verify of a plain inbox's message by $vpath was refused or failed" "$out"
+done
+rm -f "$T/store-alias"; [ -z "$pm" ] || as dc1 consume "$pm" >/dev/null 2>&1
 expect "reply --keep --context general refuses a symlinked inbox" 1 "refusing to read through a symlink in the store: mailbox/inbox/dc2" as dc2 reply "$hm" "$T/rbody" --keep --context general
 [ -z "$(as dc1 list 2>/dev/null | grep '\.md$')" ] &&
   ok "reply --keep sent nothing when the inbox was a symlink" ||
