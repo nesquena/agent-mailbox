@@ -2,11 +2,9 @@
 
 ## Unreleased
 
-- **Documented that key pins and the strict mark are shared across agents using the same state folder (`JOIN.md` and
-  `skills/agent-mailbox/SKILL.md`).** Notes that one agent's `trust` (including `trust --relax`) applies to every agent
-  sharing a state folder, and explains how to isolate an agent with `AGENT_MAILBOX_STATE` (or `XDG_STATE_HOME`) and
-  what starts fresh in a new state folder.
-
+- **The docs now say that agents sharing a state folder share key pins and the strict mark.** One agent's `trust`
+  (or `trust --relax`) applies to all of them; `JOIN.md` ("Replacing your key") shows how to give an agent its own
+  state folder with `AGENT_MAILBOX_STATE`.
 - **With the git adapter, if a command is killed right after setting aside a conflicting unpublished commit under
   `refs/agent-mailbox/stuck/<n>` and before printing its warning, the next command now announces that set-aside commit
   so it isn't silently lost.** Set-aside commits from before upgrading aren't announced again, and one whose change was
