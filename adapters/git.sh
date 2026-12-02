@@ -397,12 +397,28 @@ ad_unstick() { k=0 said="" rr=$(printf '%s\n' "$ROOT" | sed -e ':a' -e 's#/\./#/
     else ref=$(ad_git for-each-ref --format='%(objectname) %(refname)' refs/agent-mailbox/stuck/ | awk -v c="$c" '$1 == c { print $2; exit }')
       if [ -z "$ref" ]; then n=1; while ad_git show-ref -q --verify "refs/agent-mailbox/stuck/$n"; do n=$((n+1)); done
         ref="refs/agent-mailbox/stuck/$n"; ad_git update-ref "$ref" "$c" || return 1; fi
-      said="$said${NL}set aside a commit an earlier command left unpublished ($(ad_git log -1 --format=%s "$c" | clean "$CAP")), which conflicts with the store: what it held isn't published, so run again the command that made it: send that mail again, consume it again, or re-run update or register (it's kept as $ref in $AD_DIR); this clone goes on from the store"
       ad_git rebase --skip >/dev/null 2>&1 || :
     fi
   done
   au_h=$(ad_head_oid) && ad_git merge-base --is-ancestor "refs/remotes/origin/$BRANCH" "$au_h" || return 1
-  printf '%s\n' "$said" | while IFS= read -r w; do [ -z "$w" ] || warn "$w"; done; }
+  printf '%s\n' "$said" | while IFS= read -r w; do [ -z "$w" ] || warn "$w"; done
+  ad_warn_stuck; }
+# ad_warn_stuck: warn once for every set-aside commit under refs/agent-mailbox/stuck/* that isn't an ancestor of HEAD
+# and hasn't been announced yet, recording it in .git/agent-mailbox-stuck-told after warn so a kill before warn still
+# announces it on the next command
+ad_warn_stuck() {
+  ws_list=$(ad_git for-each-ref --format='%(objectname) %(refname)' refs/agent-mailbox/stuck/ 2>/dev/null)
+  [ -n "$ws_list" ] || return 0
+  ws_h=$(ad_head_oid) || ws_h=""
+  ws_told="$AD_DIR/.git/agent-mailbox-stuck-told"
+  printf '%s\n' "$ws_list" | while IFS=' ' read -r ws_c ws_ref; do
+    [ -n "$ws_c" ] && [ -n "$ws_ref" ] || continue
+    [ -z "$ws_h" ] || ! ad_git merge-base --is-ancestor "$ws_c" "$ws_h" 2>/dev/null || continue
+    if [ -f "$ws_told" ] && grep -qxF -- "$ws_ref $ws_c" "$ws_told" 2>/dev/null; then continue; fi
+    warn "set aside a commit an earlier command left unpublished ($(ad_git log -1 --format=%s "$ws_c" | clean "$CAP")), which conflicts with the store: what it held isn't published, so run again the command that made it: send that mail again, consume it again, or re-run update or register (it's kept as $ws_ref in $AD_DIR); this clone goes on from the store"
+    printf '%s %s\n' "$ws_ref" "$ws_c" >> "$ws_told" 2>/dev/null || :
+  done
+}
 # ad_restamp: (for ad_unstick) resolve the stopped commit's conflicts when each is a message that commit added, under a
 # name the store took meanwhile, by moving it (and its .sig) to the next free stamp; status 1 when any isn't
 ad_restamp() { ms=""
@@ -640,6 +656,7 @@ ad_sync() {
   # (-x: files the store's own .gitignore names are debris too)
   ad_git clean -fdqx -- "$ROOT" 2>/dev/null
   err=$(AD_UNSTICK=1; ad_pull) || die "can't update from the store: $(printf '%s\n' "$err" | ad_gist)"
+  ad_warn_stuck
   # publish anything an earlier command committed but couldn't push; on a store with no mailbox branch yet, that's every
   # commit this clone has (an init whose push failed)
   as_h=$(ad_head_oid) || as_h=""

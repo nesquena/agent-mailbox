@@ -2433,6 +2433,54 @@ EOF
       ok "a signed message moved past an unsigned one of its name takes its .sig with it" ||
       no "a moved message's .sig stayed on the unsigned one, or didn't go with it" "$out$NL$out2$NL$(git --git-dir="$T/store.git" ls-tree -r --name-only main)"
   fi
+  # a command killed right after ad_unstick finishes the rebase, before printing its set-aside notice:
+  # the next command still announces the stuck ref once, and the command after that is quiet
+  T="$W/stuckkill"; mkdir -p "$T/kgit"; fast_sleep
+  git init -q --bare "$T/store.git"; git --git-dir="$T/store.git" symbolic-ref HEAD refs/heads/main
+  as gk setup --store "$T/store.git" --name gk >/dev/null
+  as gk init >/dev/null; as gk register --kind t --about t --no-key >/dev/null 2>&1
+  printf '#!/bin/sh\nexit 1\n' > "$T/store.git/hooks/pre-receive"; chmod +x "$T/store.git/hooks/pre-receive"
+  expect "(gk's update the store won't take)" 4 "written locally, not published" fast gk update --about mine
+  rm -f "$T/store.git/hooks/pre-receive"
+  git clone -q -b main "$T/store.git" "$T/w" && (cd "$T/w" && git config user.email e@e && git config user.name e &&
+    sed 's/^about: .*/about: theirs/' mailbox/agents/gk.md > gk.t && mv gk.t mailbox/agents/gk.md &&
+    git commit -qam edit && git push -q origin HEAD:main)
+  printf '#!/bin/sh\nreal="%s"\n' "$(command -v git)" > "$T/kgit/git"
+  cat >> "$T/kgit/git" <<'KGITEOF'
+case " $* " in
+  (*" rebase --skip"*)
+    "$real" "$@"
+    rc=$?
+    if [ -n "${KILL_PID_FILE:-}" ] && [ -f "$KILL_PID_FILE" ]; then
+      pid=$(cat "$KILL_PID_FILE")
+      rm -f "$KILL_PID_FILE"
+      kill -KILL "$PPID" "$pid" 2>/dev/null || :
+    fi
+    exit "$rc" ;;
+esac
+exec "$real" "$@"
+KGITEOF
+  chmod +x "$T/kgit/git"
+  out=$(HOME="$W/home-gk" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+    AGENT_MAILBOX_NAME= KILL_PID_FILE="$T/kpid" PATH="$T/kgit:$T/fast:$PATH" \
+    "$SH" -c 'echo $$ > "$KILL_PID_FILE"; exec "$@"' sh "$SH" "$CLI" list 2>&1); krc=$?
+  ckk=$(ls -d "$W/home-gk/.local/state/agent-mailbox/checkouts/"*-gk)
+  if [ ! -f "$T/kpid" ] && [ "$krc" != 0 ] && [ "$krc" != 3 ] &&
+     ! printf '%s\n' "$out" | grep -q "set aside" &&
+     git -C "$ckk" rev-parse -q --verify refs/agent-mailbox/stuck/1 >/dev/null &&
+     [ ! -d "$ckk/.git/rebase-merge" ] && [ ! -d "$ckk/.git/rebase-apply" ]; then
+    out2=$(as gk list 2>&1); rc2=$?
+    [ "$rc2" = 3 ] && printf '%s\n' "$out2" | grep -q "set aside a commit an earlier command left unpublished (mailbox: gk updates), which conflicts with the store: what it held isn't published, so run again the command that made it: send that mail again, consume it again, or re-run update or register (it's kept as refs/agent-mailbox/stuck/1 in .*-gk); this clone goes on from the store" &&
+      ok "a command killed right after rebase --skip still announces its stuck ref on the next command" ||
+      no "a command killed right after rebase --skip lost its stuck-ref notice (exit $rc2)" "$out2"
+    out3=$(as gk list 2>&1); rc3=$?
+    [ "$rc3" = 3 ] && ! printf '%s\n' "$out3" | grep -q "set aside" &&
+      ok "and the command after that does not repeat the stuck-ref notice" ||
+      no "a later command repeated the stuck-ref notice (exit $rc3)" "$out3"
+  else
+    no "a command killed right after rebase --skip still announces its stuck ref on the next command" \
+      "kill window didn't fire cleanly (rc=$krc kpid=$(test -f "$T/kpid" && echo left || echo gone) stuck=$(git -C "$ckk" rev-parse -q --verify refs/agent-mailbox/stuck/1 2>/dev/null) out=$out)"
+  fi
   }
   section git-leftover-conflict sec_git_leftover_conflict git
   sec_git_planted() {

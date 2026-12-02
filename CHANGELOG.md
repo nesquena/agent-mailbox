@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **With the git adapter, if a command is killed right after setting aside a conflicting unpublished commit under
+  `refs/agent-mailbox/stuck/<n>` and before printing its warning, the next command now announces that set-aside commit
+  once so it isn't silently lost.**
+
 - **With the `dir` adapter, a stop signal (`INT`, `TERM` or `HUP`) arriving while `send` is writing or signing no longer
   leaves `.tmp.<pid>` or orphaned `.sig` files in the recipient's inbox; once a `reply` or `send --consume` has
   landed its new message, stop signals are ignored through the local removal(s) and final `"sent ..."` line so the
