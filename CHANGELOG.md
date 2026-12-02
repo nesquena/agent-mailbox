@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **Claude Code plugin: a stop signal arriving in the multi-store rewake hook after one store's watcher has returned a
+  wake (exit 2), while the parent still checks the remaining stores before finishing, no longer exits 0 and drops an
+  error wake.**
+
 ## 0.1.5 (2026-11-29)
 
 The git adapter reads its clone's current commit by id, uses only the store's exact mailbox branch, and no longer

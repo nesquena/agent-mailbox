@@ -4495,6 +4495,25 @@ if up "$RS/rewake/rw/r9@$S1/pid"; then sleep 2; echo hi | as rx send rw rx-3 - >
       no "and the other store's mail still wakes it" "$(cat "$RS/rewake/rw/r9@$S1/woke")" ;; (*) no "and the other store's mail still wakes it" "$rc $(cat "$T/bg.out")" ;; esac
 else no "and the other store's mail still wakes it" "it didn't start"; kill "$bg" 2>/dev/null; wait "$bg" 2>/dev/null; fi
 mv "$C2.off" "$C2"
+# a TERM landing in the multi-store parent after a store's run has returned 2 (won set), before finish 2 ignores
+# signals, still exits 2 with the error notice (otherwise finish 0 exits 0 while $run/error is already written, so the
+# error is never announced)
+awk '/^    left=""; for k in \$kids;/ { sub(/won="\$won \$\{k#\*:\}"/, "{ won=\"$won ${k#*:}\"; kill -TERM $$; }") } { print }' \
+  "$P/hooks/claude-rewake.sh" > "$PH"
+if [ "$(grep -c 'kill -TERM \$\$' "$PH")" != 1 ]; then
+  no "the hook copy for a TERM in the multi-store parent after won is set has its stop in place" "$(grep -n 'kill -TERM' "$PH")"
+else
+  C1="$W/home-rw/.config/agent-mailbox/config"
+  rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid "$RS/rewake/rw/r9@$S1/pid" "$RS/rewake/rw/r9@$S2/pid" "$RS/rewake/rw/r9@$S1/error"
+  mv "$C1" "$C1.off"
+  out=$(rewake r9 RHOOK="$PH" AGENT_MAILBOX_REWAKE_MAX=60); rc=$?
+  mv "$C1.off" "$C1"
+  [ "$rc" = 2 ] && printf '%s\n' "$out" | grep -q "can't go on" && [ -s "$RS/rewake/rw/r9@$S1/error" ] &&
+    [ ! -e "$RS/rewake/rw/r9@$S1/pid" ] && [ ! -e "$RS/rewake/rw/r9@$S2/pid" ] &&
+    ok "a TERM in the multi-store parent after a store returns 2 still exits 2 with the notice" ||
+    no "a TERM in the multi-store parent after a store returns 2 dropped the error wake (exit $rc)" "$out | $(ls "$RS/rewake/rw/r9@$S1" "$RS/rewake/rw/r9@$S2" 2>/dev/null)"
+  rm -f "$RS/rewake/rw/r9@$S1/error"
+fi
 # retiring the name on one store records it so, and the hook then watches only the other (--force: mail sent above is
 # still waiting there, and this is about the session's list, not the inbox)
 HOME="$W/home-rw" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_CONFIG= AGENT_MAILBOX_STATE= AGENT_MAILBOX_NAME= \

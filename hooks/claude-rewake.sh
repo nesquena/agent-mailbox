@@ -120,7 +120,8 @@ if [ "$n" -ge 2 ]; then
   top=$PPID
   while :; do
     live "$top" || finish 0
-    left=""; for k in $kids; do if live "${k%%:*}"; then left="$left $k"; else wait "${k%%:*}"; [ $? != 2 ] || won="$won ${k#*:}"; fi; done
+    # (ignore stop signals as soon as a kid returns 2, so a TERM during remaining live() checks can't run finish 0 and drop a wake)
+    left=""; for k in $kids; do if live "${k%%:*}"; then left="$left $k"; else wait "${k%%:*}"; [ $? != 2 ] || { trap '' TERM INT HUP; won="$won ${k#*:}"; }; fi; done
     kids=$left; [ -z "$won" ] || finish 2; [ -n "$kids" ] || finish 0
     sleep 1 & wait $!
   done
