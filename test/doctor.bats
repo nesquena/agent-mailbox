@@ -257,3 +257,99 @@ watched() { local sid=$1; shift
   lacks '^warn no watcher'
   has '^info no watcher for bob is running on this store$'
 }
+
+@test "wake hook pointing at this same CLI reports info once, with no warning" {
+  local cc="$T/cc-same"
+  mkdir -p "$cc"
+  cat > "$cc/settings.json" <<EOF
+{
+  "hooks": {
+    "Stop": [{"hooks": [{"type": "command", "command": "sh \"$ROOTDIR/hooks/claude-rewake.sh\""}]}],
+    "SessionStart": [{"hooks": [{"type": "command", "command": "[ ! -f '$ROOTDIR/hooks/claude-rewake.sh' ] || sh '$ROOTDIR/hooks/claude-rewake.sh'"}]}]
+  }
+}
+EOF
+  doctor CLAUDE_CONFIG_DIR="$cc"
+  passes
+  has '^info wake hook runs this CLI '
+  [ "$(printf '%s\n' "$output" | grep -c 'wake hook')" -eq 1 ]
+  lacks '^warn wake hook'
+}
+
+@test "wake hook pointing at another copy with the same version reports info, no warning" {
+  local cc="$T/cc-samever" cpdir="$T/copy-samever"
+  mkdir -p "$cc" "$cpdir/hooks" "$cpdir/bin"
+  : > "$cpdir/hooks/claude-rewake.sh"
+  curver=$(sed -n 's/^VERSION=//p' "$CLI" | head -n 1)
+  printf '#!/bin/sh\nVERSION=%s\n' "$curver" > "$cpdir/bin/agent-mailbox"
+  cat > "$cc/settings.json" <<EOF
+{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"sh '$cpdir/hooks/claude-rewake.sh'"}]}]}}
+EOF
+  doctor CLAUDE_CONFIG_DIR="$cc"
+  passes
+  has "^info wake hook runs CLI $curver at .*copy-samever/bin/agent-mailbox$"
+  lacks '^warn wake hook'
+}
+
+@test "wake hook pointing at an older CLI version warns, naming path, both versions, and how to update" {
+  local cc="$T/cc-oldver" cpdir="$T/copy-oldver"
+  mkdir -p "$cc" "$cpdir/hooks" "$cpdir/bin"
+  : > "$cpdir/hooks/claude-rewake.sh"
+  curver=$(sed -n 's/^VERSION=//p' "$CLI" | head -n 1)
+  printf '#!/bin/sh\nVERSION=0.1.4\n' > "$cpdir/bin/agent-mailbox"
+  cat > "$cc/settings.json" <<EOF
+{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"[ ! -f '$cpdir/hooks/claude-rewake.sh' ] || sh '$cpdir/hooks/claude-rewake.sh'"}]}]}}
+EOF
+  doctor CLAUDE_CONFIG_DIR="$cc"
+  passes
+  has "^warn wake hook runs an older CLI at .*copy-oldver/bin/agent-mailbox \(0\.1\.4; this CLI is $curver\): fast-forward that clone \(git -C .*copy-oldver'? pull --ff-only\)$"
+}
+
+@test "wake hook at a newer CLI is info; an older clone's update command is pasteable or left out" {
+  local cc="$T/cc-paths" ndir="$T/copy-newer" sdir="$T/my copy" edir="$T/esc$(printf '\033')copy"
+  mkdir -p "$cc"
+  for d in "$ndir" "$sdir" "$edir"; do mkdir -p "$d/hooks" "$d/bin"; : > "$d/hooks/claude-rewake.sh"; done
+  printf '#!/bin/sh\nVERSION=99.0.10\n' > "$ndir/bin/agent-mailbox"
+  printf '#!/bin/sh\nVERSION=0.0.9\n' > "$sdir/bin/agent-mailbox"
+  printf '#!/bin/sh\nVERSION=0.0.8\n' > "$edir/bin/agent-mailbox"
+  cat > "$cc/settings.json" <<EOF
+{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"sh '$ndir/hooks/claude-rewake.sh'"},
+  {"type":"command","command":"sh '$sdir/hooks/claude-rewake.sh'"},
+  {"type":"command","command":"sh '$edir/hooks/claude-rewake.sh'"}]}]}}
+EOF
+  doctor CLAUDE_CONFIG_DIR="$cc"
+  passes
+  has "^info wake hook runs CLI 99\.0\.10 at .*copy-newer/bin/agent-mailbox$"
+  has "\(0\.0\.9; this CLI is .*\): fast-forward that clone \(git -C '.*/my copy' pull --ff-only\)$"
+  has "\(0\.0\.8; this CLI is .*\): fast-forward that clone \(git pull --ff-only in that clone\)$"
+  case "$output" in (*"$(printf '\033')"*) false ;; esac
+}
+
+@test "wake hook whose CLI is missing or unreadable reports can't tell as info, no warning" {
+  local cc="$T/cc-unread" udir="$T/copy-unread" mdir="$T/copy-missing"
+  mkdir -p "$cc" "$udir/hooks" "$udir/bin" "$mdir/hooks"
+  : > "$udir/hooks/claude-rewake.sh"
+  : > "$mdir/hooks/claude-rewake.sh"
+  printf '#!/bin/sh\nVERSION=0.1.4\n' > "$udir/bin/agent-mailbox"
+  chmod 000 "$udir/bin/agent-mailbox"
+  cat > "$cc/settings.local.json" <<EOF
+{
+  "hooks": {
+    "Stop": [
+      {"hooks": [{"type": "command", "command": "sh '$udir/hooks/claude-rewake.sh'"}]},
+      {"hooks": [{"type": "command", "command": "sh '$mdir/hooks/claude-rewake.sh'"}]}
+    ]
+  }
+}
+EOF
+  if cat "$udir/bin/agent-mailbox" >/dev/null 2>&1; then
+    chmod 644 "$udir/bin/agent-mailbox"
+    skip "this user reads mode-000 files"
+  fi
+  doctor CLAUDE_CONFIG_DIR="$cc"
+  chmod 644 "$udir/bin/agent-mailbox"
+  passes
+  has "^info wake hook at .*copy-unread/bin/agent-mailbox: can't tell which CLI version it runs$"
+  has "^info wake hook at .*copy-missing/bin/agent-mailbox: can't tell which CLI version it runs$"
+  lacks '^warn wake hook'
+}
