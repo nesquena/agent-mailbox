@@ -2,6 +2,34 @@
 
 ## Unreleased
 
+- **With the git adapter, if a command is killed right after setting aside a conflicting unpublished commit under
+  `refs/agent-mailbox/stuck/<n>` and before printing its warning, the next command now announces that set-aside commit
+  so it isn't silently lost.** Set-aside commits from before upgrading aren't announced again, and one whose change was
+  replayed cleanly and published isn't announced as unpublished.
+
+- **With the `dir` adapter, `watch` now polls only the agent's own inbox instead of walking the whole mailbox.** It
+  wakes reliably when `mailbox/` or `mailbox/inbox/` is traversable-only (`chmod 111`/`711`) and never hashes a partial
+  listing when a folder cannot be read.
+- **`watch` now exits 1 with the store failure reason when its time limit expires without any poll or check succeeding
+  during the watch, instead of reporting `"no mail"` (exit 2).** If any poll or check succeeded (including the initial
+  poll or check before the first wait), a late blip before the time limit still exits 2 as before.
+- **With the `dir` adapter, directory listings for `watch` and `holds` now retry once on failure and silence transient
+  stderr.** A message consumed concurrently mid-listing no longer aborts `holds` or leaks stderr, while a persistent
+  directory read error still fails loudly rather than returning fewer rows.
+
+- **`agent-mailbox watch` stopped by `INT`, `TERM`, or `HUP` while publishing an earlier unpublished git commit now
+  exits 130 instead of 4.** The Claude Code wake hook and supervisor scripts no longer mistake a normal watcher stop
+  during initial sync for a publish failure, while genuine push failures and one-shot commands still exit 4.
+
+- **With the git adapter, an `init` stopped before its first commit on a store with no branch yet no longer breaks
+  later commands with staged leftovers.** The next command clears the staged files left in the local clone, so a later
+  `init` starts cleanly and other commands no longer read the leftovers as an initialized mailbox.
+
+- **With the git adapter, a damaged local clone (such as an empty or missing `.git/HEAD`) now fails naming the clone to
+  remove instead of letting git walk upward into a parent repository.** Git keeps its usual repository checks, and a
+  damaged clone under a repository such as a `git init ~` dotfiles repo can no longer reset its working tree, empty its
+  index, or delete its tags.
+
 - **Shell options exported to bash (`BASHOPTS=failglob`, or `SHELLOPTS` with `noglob`, `errexit`, `pipefail`,
   `noclobber` or `keyword`) no longer break the CLI, `install.sh` or the Claude Code hooks.** They made `agents` and `sent` fail
   or list nothing, made every command fail (`keyword`), stopped `send` silently, made the CLI think `ssh-keygen -Y` was
