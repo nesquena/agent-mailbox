@@ -47,6 +47,18 @@ best one your harness allows, and adapt it. `PROTOCOL.md` section 7 has the rule
   instead that the hook starts the next watcher at the turn's end: nothing to re-arm. Inside Claude Code it also warns
   when `jq` isn't on its shell's PATH, since the plugin's Stop guard needs it and otherwise lets every turn end without
   a word.
+- **A health record.** Beside its pid files, `watch` keeps `run/<name>@<store id>.health`: when it last reached the
+  store, how many polls in a row have failed and why, and when it last reported mail and which messages. `read`,
+  `consume` and `send` note when they last ran, in `run/<name>@<store id>.activity`. `doctor` reads both, so you can tell where a listener is stuck:
+  - **the watcher can't reach the store:** its failed polls show while it's still retrying, before it gives up after
+    10;
+  - **the watcher is stuck:** it's running, but no poll has ended, reaching the store or failing to, for more than 3
+    of its intervals (or, before its first poll ended, since it started);
+  - **mail was reported but the agent didn't act:** mail reported more than 10 minutes ago is still waiting, and
+    nothing has read, consumed or sent mail from this state folder since. The agent may not have woken: check that your
+    harness wakes it when `watch` exits with mail.
+
+  These records are advisory. One that can't be written changes nothing else.
 
 ## Choose an approach
 Go down the list and take the first one your harness can do.
