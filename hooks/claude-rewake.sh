@@ -110,25 +110,30 @@ if [ "$n" -ge 2 ]; then
   done < "$each/list"
   # (a run that's been waited for answers no more; one still running is stopped, then waited for. Any run that has
   # passed its commit point ignores TERM/INT/HUP, finishes writing its notice/pending file, and leaves $each/wake.$j,
-  # so finish always exits 2 and promotes that store's pending mail even if a stop signal hit the parent first)
+  # so finish always exits 2 and promotes that store's pending mail even if a stop signal hit the parent first — except
+  # when the shell Claude Code started this hook through is gone, where exiting 2 goes to no one and pending must stay
+  # unpromoted so the next run wakes)
   finish() { trap '' TERM INT HUP; fr=$1
     for k in $kids; do kill "${k%%:*}" 2>/dev/null; done
     for k in $kids; do wait "${k%%:*}" 2>/dev/null; done
-    j=1; while [ "$j" -le "$i" ]; do
-      if [ -f "$each/wake.$j" ]; then
-        fr=2
-        d=$(sed -n "${j}p" "$each/dirs")
-        [ ! -f "$d/pending" ] || { cat "$d/pending" >> "$d/woke" && rm -f "$d/pending"; }
-      fi
-      j=$((j+1))
-    done
-    for f in "$each"/err.*; do [ ! -s "$f" ] || cat "$f" >&2; done
+    live "$top" || gone=1
+    if [ -z "$gone" ]; then
+      j=1; while [ "$j" -le "$i" ]; do
+        if [ -f "$each/wake.$j" ]; then
+          fr=2
+          d=$(sed -n "${j}p" "$each/dirs")
+          [ ! -f "$d/pending" ] || { cat "$d/pending" >> "$d/woke" && rm -f "$d/pending"; }
+        fi
+        j=$((j+1))
+      done
+      for f in "$each"/err.*; do [ ! -s "$f" ] || cat "$f" >&2; done
+    fi
     rm -rf "$each"; exit "$fr"; }
-  trap 'finish 0' TERM INT HUP
   # (and once the shell Claude Code started this hook through is gone, as a single store's run stops then)
   top=$PPID
+  gone=""; trap 'finish 0' TERM INT HUP
   while :; do
-    live "$top" || finish 0
+    live "$top" || { gone=1; finish 0; }
     left="" woke=""
     for k in $kids; do
       if live "${k%%:*}"; then left="$left $k"
