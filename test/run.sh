@@ -2952,6 +2952,27 @@ exec "%s" "$@"
   else
     no "BRANCH=head packed tracking ref + loose HEAD symref mismatch" "refs=$(git -C "$HBD" show-ref) dir=$(ls -la "$HBD/.git/refs/remotes/origin" 2>&1)"
   fi
+  # explicit self-loop symref (works on case-sensitive filesystems such as Linux too): plain symbolic-ref -q exits 128,
+  # while ad_clean_refs uses --no-recurse to detect and remove it
+  if git_ge 2 38; then
+    HSL="$T/hb-selfloop"; git init -q "$HSL"
+    mkdir -p "$HSL/.git/refs/remotes/origin"
+    printf 'ref: refs/remotes/origin/HEAD\n' > "$HSL/.git/refs/remotes/origin/HEAD"
+    git -C "$HSL" symbolic-ref -q refs/remotes/origin/HEAD >/dev/null 2>&1; hsl_rc=$?
+    [ "$hsl_rc" = 128 ] &&
+      ok "(plain symbolic-ref -q exits 128 on a self-loop refs/remotes/origin/HEAD)" ||
+      no "expected symbolic-ref -q exit 128 on self-loop symref (got $hsl_rc)" ""
+    (AD_DIR=$HSL BRANCH=main ME=hb1; die() { exit 1; }; warn() { :; }; . "$ROOTDIR/adapters/git.sh"; ad_clean_refs) 2>/dev/null
+    if ! git -C "$HSL" symbolic-ref --no-recurse -q refs/remotes/origin/HEAD >/dev/null 2>&1 &&
+       ! git -C "$HSL" symbolic-ref -q refs/remotes/origin/HEAD >/dev/null 2>&1 &&
+       [ ! -e "$HSL/.git/refs/remotes/origin/HEAD" ]; then
+      ok "ad_clean_refs removes a self-loop refs/remotes/origin/HEAD symref"
+    else
+      no "self-loop refs/remotes/origin/HEAD symref survived ad_clean_refs" "$(ls -la "$HSL/.git/refs/remotes/origin" 2>&1)"
+    fi
+  else
+    sk "self-loop refs/remotes/origin/HEAD removal (requires git 2.38+ for symbolic-ref --no-recurse)"
+  fi
   # (f) ad_pull passes -- after revisions so a store file named refs/remotes/origin/<branch> does not break rev-list/reset
   PCOLL="$T/path-coll.git"; git init -q --bare "$PCOLL"; git --git-dir="$PCOLL" symbolic-ref HEAD refs/heads/main
   mkdir -p "$T/pcoll-seed/refs/remotes/origin"
@@ -2968,6 +2989,20 @@ exec "%s" "$@"
   expect "pcb initializes store with refs/remotes/origin/main path" 0 "initialized" as pcb init
   expect "pca drops its lost init cleanly even when working tree has file refs/remotes/origin/main" 1 "dropped an init this clone made earlier" as pca list
   expect "pca can register on that store after dropping its lost init" 0 "register: pca" as pca register --kind t --about t --no-key
+  # live init-race (AD_INIT=1) on a store seeded with working-tree file refs/remotes/origin/main covers ad_pull's
+  # init-race `reset -q --hard "refs/remotes/origin/$BRANCH" --`
+  PCRACE="$T/pcoll-race.git"; git init -q --bare "$PCRACE"; git --git-dir="$PCRACE" symbolic-ref HEAD refs/heads/main
+  git -C "$T/pcoll-seed" push -q "$PCRACE" HEAD:refs/heads/main
+  for a in pcra pcrb; do as $a setup --store "$PCRACE" --name $a >/dev/null; done
+  as pcra list >/dev/null 2>&1
+  mkdir -p "$T/pcrbin"
+  printf '%s\n' '#!/bin/sh' 'case " $* " in (*" push "*) [ -e "$RACE_DONE" ] || { : > "$RACE_DONE"; sh -c "$RACE_CMD" >/dev/null 2>&1; } ;; esac' \
+    'exec "$REAL_GIT" "$@"' > "$T/pcrbin/git"; chmod +x "$T/pcrbin/git"
+  expect "init losing a live race resets cleanly even when working tree has file refs/remotes/origin/main" 1 \
+    "another agent initialized the mailbox at 'mailbox/' first.*title: pcr-winner" \
+    env PATH="$T/pcrbin:$PATH" REAL_GIT="$(command -v git)" RACE_DONE="$T/pcrraced" \
+      RACE_CMD="HOME='$W/home-pcrb' '$SH' '$CLI' init --title pcr-winner" HOME="$W/home-pcra" "$SH" "$CLI" init --title pcr-loser
+  expect "and the live init-race loser's next command works beside refs/remotes/origin/main" 0 "NAME" as pcra agents
   # (f2) ad_show passes -- after <commit>:<path> so a working-tree file named <commit>:<path> does not break holds
   SCOLL="$T/show-coll.git"; git init -q --bare "$SCOLL"; git --git-dir="$SCOLL" symbolic-ref HEAD refs/heads/main
   for a in sca scb; do as $a setup --store "$SCOLL" --name $a >/dev/null; done
@@ -3972,7 +4007,7 @@ if up "$R1/pid"; then
     i=0; while kill -0 "$bg" 2>/dev/null && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done
     kill_tree "$bg"; wait "$bg" 2>/dev/null; rc=$?
     [ "$rc" = 2 ] && grep -q 'reached its daily limit' "$T/bg7.out" && [ ! -e "$R1/claiming" ] && [ ! -e "$R1/pid" ] &&
-      ok "a second TERM after removing deadline.$$ inside the TERM trap still exits 2 with the daily-limit note" ||
+      ok 'a second TERM after removing deadline.$$ inside the TERM trap still exits 2 with the daily-limit note' ||
       no "a second TERM on the deadline trap path broke the daily-limit wake (exit $rc)" "$(cat "$T/bg7.out"; ls "$R1")"
     rm -f "$R1"/deadline*
   fi
@@ -4026,10 +4061,50 @@ if up "$R1/pid"; then
   else
     rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid "$R1/pid" "$R1/claiming" "$R1"/deadline*
     out=$(rewake r1 RHOOK="$PH" AGENT_MAILBOX_REWAKE_INTERVAL=1 AGENT_MAILBOX_REWAKE_MAX=1); rc=$?
-    [ "$rc" = 2 ] && printf '%s\n' "$out" | grep -q 'reached its daily limit' &&
+    [ "$rc" = 2 ] && printf '%s\n' "$out" | grep -q 'reached its daily limit with no new mail' &&
       [ ! -e "$R1/claiming" ] && [ ! -e "$R1/pid" ] &&
       ok "a TERM after note last on the watch daily-limit branch still exits 2 with the daily-limit note" ||
       no "a TERM on the watch daily-limit branch broke the wake (exit $rc)" "$out | $(ls "$R1")"
+  fi
+  # a TERM landing after note last on the loop-top daily-limit branch still exits 2 with the daily-limit note
+  awk '
+    /^while :; do$/ { print "start=$((start - max))" }
+    /\[ "\$left" -ge 1 \] \|\| \{/ { print; print "    kill -TERM $$"; next }
+    { print }
+  ' "$P/hooks/claude-rewake.sh" > "$PH"
+  if [ "$(grep -c 'kill -TERM \$\$' "$PH")" != 1 ] || [ "$(grep -c 'start=\$((start - max))' "$PH")" != 1 ]; then
+    no "the hook copy for a TERM on the loop-top daily-limit branch has its injections in place" "$(grep -n 'kill -TERM\|start=\$((start - max))' "$PH")"
+  else
+    rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid "$R1/pid" "$R1/claiming" "$R1"/deadline*
+    out=$(rewake r1 RHOOK="$PH" AGENT_MAILBOX_REWAKE_MAX=60); rc=$?
+    [ "$rc" = 2 ] && printf '%s\n' "$out" | grep -q 'reached its daily limit; it starts again' &&
+      [ ! -e "$R1/claiming" ] && [ ! -e "$R1/pid" ] &&
+      ok "a TERM after note last on the loop-top daily-limit branch still exits 2 with the daily-limit note" ||
+      no "a TERM on the loop-top daily-limit branch broke the wake (exit $rc)" "$out | $(ls "$R1")"
+  fi
+  # a TERM landing after note last on the still-failing daily-limit branch still exits 2 with the daily-limit note
+  awk '
+    /\[ \$\(\( \$\(date \+%s\) - start \)\) -lt "\$max" \] \|\| \{/ {
+      print "  start=$((start - max))"
+      print
+      print "    kill -TERM $$"
+      next
+    }
+    { print }
+  ' "$P/hooks/claude-rewake.sh" > "$PH"
+  if [ "$(grep -c 'kill -TERM \$\$' "$PH")" != 1 ] || [ "$(grep -c 'start=\$((start - max))' "$PH")" != 1 ]; then
+    no "the hook copy for a TERM on the still-failing daily-limit branch has its injections in place" "$(grep -n 'kill -TERM\|start=\$((start - max))' "$PH")"
+  else
+    rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid "$R1/pid" "$R1/claiming" "$R1/error" "$R1"/deadline*
+    RC_SIG=$(cat "$RS/session-configs/r1"); mv "$RC_SIG" "$RC_SIG.off"
+    rewake r1 AGENT_MAILBOX_REWAKE_MAX=60 >/dev/null 2>&1
+    out=$(rewake r1 RHOOK="$PH" AGENT_MAILBOX_REWAKE_MAX=60); rc=$?
+    mv "$RC_SIG.off" "$RC_SIG"
+    [ "$rc" = 2 ] && printf '%s\n' "$out" | grep -q 'reached its daily limit, still failing' &&
+      [ ! -e "$R1/claiming" ] && [ ! -e "$R1/pid" ] &&
+      ok "a TERM after note last on the still-failing daily-limit branch still exits 2 with the daily-limit note" ||
+      no "a TERM on the still-failing daily-limit branch broke the wake (exit $rc)" "$out | $(ls "$R1")"
+    rm -f "$R1/error"
   fi
   # a hook that loses the lock to mine() after claiming clears ours before exiting, so EXIT cleanup doesn't claim or
   # unclaim a second time
