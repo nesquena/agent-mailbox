@@ -94,8 +94,9 @@ jobs:
           - {os: macos-latest, shell: dash}
         include: ${{ fromJSON(needs.changes.outputs.whole) }}
     runs-on: ${{ matrix.os }}
-    # (above the run's own limit, 40 minutes, so the run ends first and says why, rather than GitHub cancelling it)
-    timeout-minutes: 45
+    # (above the run's own limit, 70 minutes for the unsharded 1/1 run and 40 minutes for each shard, so the run ends
+    # first and says why, rather than GitHub cancelling it)
+    timeout-minutes: ${{ matrix.shard == '1/1' && 75 || 45 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: git identity for the tests' own setup commits
@@ -133,7 +134,9 @@ jobs:
         run: TEST_SHELL=${{ matrix.shell }} ${{ matrix.shell }} test/shards-cover.sh 2 3 4 5
       - name: Test suite (${{ matrix.shell }}, shard ${{ matrix.shard }})
         run: >-
-          REQUIRE_SSH=1 REQUIRE_BATS=1 TEST_SHELL=${{ matrix.shell }} ${{ matrix.shell }} test/run.sh --shard ${{ matrix.shard }}
+          REQUIRE_SSH=1 REQUIRE_BATS=1
+          AGENT_MAILBOX_TEST_LIMIT=${{ matrix.shard == '1/1' && '4200' || '2400' }}
+          TEST_SHELL=${{ matrix.shell }} ${{ matrix.shell }} test/run.sh --shard ${{ matrix.shard }}
           ${{ github.event_name == 'push' && format('--order {0}', github.run_number) || '' }}
 
   # the one check a branch rule requires: it passes at once for a prose-only change, and otherwise only when every test
