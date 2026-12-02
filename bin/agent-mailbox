@@ -1549,6 +1549,229 @@ doctor)
       fi
     else echo "info no watcher for $ME is running on this store"; fi
   fi
+  # report the CLI version each configured Claude Code wake hook runs, warning when it is older than the CLI running
+  # doctor (read-only and local: never executes the hook or target CLI, no network calls, never changes doctor's exit
+  # status, and prints nothing when no wake hooks are configured)
+  doctor_ver_cmp() { awk -v a="$1" -v b="$2" 'BEGIN {
+    na = split(a, x, "."); nb = split(b, y, "."); n = (na > nb ? na : nb)
+    for (i = 1; i <= n; i++) {
+      xi = (i <= na ? x[i] + 0 : 0); yi = (i <= nb ? y[i] + 0 : 0)
+      if (xi < yi) { print -1; exit }
+      if (xi > yi) { print 1; exit }
+    }
+    print 0 }'; }
+  doctor_hook_cmds() {
+    [ -f "$1" ] && [ -r "$1" ] || return 0
+    if command -v jq >/dev/null 2>&1; then
+      jq -r '.hooks? // empty | .. | objects | .command? // empty | select(type == "string" and contains("claude-rewake.sh"))' "$1" 2>/dev/null
+    elif command -v python3 >/dev/null 2>&1; then
+      python3 - "$1" <<'PY' 2>/dev/null
+import json, sys
+try:
+    with open(sys.argv[1]) as f: data = json.load(f)
+except Exception:
+    sys.exit(0)
+def walk(x):
+    if isinstance(x, dict):
+        c = x.get("command")
+        if isinstance(c, str) and "claude-rewake.sh" in c:
+            print(c)
+        for v in x.values(): walk(v)
+    elif isinstance(x, list):
+        for v in x: walk(v)
+walk(data.get("hooks"))
+PY
+    else
+      LC_ALL=C awk '{
+        s = $0
+        while (match(s, /"command"[[:space:]]*:[[:space:]]*"([^"\\]|\\.)*"/)) {
+          m = substr(s, RSTART, RLENGTH)
+          sub(/^"command"[[:space:]]*:[[:space:]]*"/, "", m)
+          sub(/"$/, "", m)
+          gsub(/\\"/, "\"", m); gsub(/\\\\/, "\\", m)
+          if (index(m, "claude-rewake.sh") > 0) print m
+          s = substr(s, RSTART + RLENGTH)
+        }
+      }' "$1" 2>/dev/null
+    fi
+  }
+  doctor_hook_path() {
+    awk -v cmd="$1" -v sq="'" 'BEGIN {
+      n = length(cmd); i = 1; tok = ""; q = ""; out = ""
+      while (i <= n) {
+        c = substr(cmd, i, 1)
+        if (q != "") {
+          if (c == q) { q = "" }
+          else if (q == "\"" && c == "\\" && i < n) { i++; tok = tok substr(cmd, i, 1) }
+          else { tok = tok c }
+        } else if (c == sq || c == "\"") {
+          q = c
+        } else if (c == "\\" && i < n) {
+          i++; tok = tok substr(cmd, i, 1)
+        } else if (c == " " || c == "\t") {
+          if (tok ~ /(^|\/)hooks\/claude-rewake\.sh$/) out = tok
+          tok = ""
+        } else {
+          tok = tok c
+        }
+        i++
+      }
+      if (tok ~ /(^|\/)hooks\/claude-rewake\.sh$/) out = tok
+      if (out != "") print out
+    }'
+  }
+  doctor_plugin_hooks() {
+    _cd=$1 _ipf="$1/plugins/installed_plugins.json"
+    [ -f "$_ipf" ] && [ -r "$_ipf" ] || return 0
+    if command -v jq >/dev/null 2>&1; then
+      jq -r --arg s1 "$_cd/settings.json" --arg s2 "$_cd/settings.local.json" '
+        (.plugins? // {}) | to_entries[] |
+        .key as $k |
+        (.value | if type == "array" then .[] else . end) |
+        select(type == "object" and (.installPath | type == "string")) |
+        "\($k)\t\(.installPath)"
+      ' "$_ipf" 2>/dev/null | while IFS="$(printf '\t')" read -r pk ip; do
+        [ -n "$ip" ] && [ -f "$ip/hooks/claude-rewake.sh" ] || continue
+        dis=""
+        for sf in "$_cd/settings.json" "$_cd/settings.local.json"; do
+          [ -f "$sf" ] && [ -r "$sf" ] || continue
+          ev=$(jq -r --arg k "$pk" 'if (.enabledPlugins? | type) == "object" and (.enabledPlugins | has($k)) then .enabledPlugins[$k] else empty end' "$sf" 2>/dev/null)
+          [ -z "$ev" ] || dis=$ev
+        done
+        [ "$dis" = false ] || printf '%s/hooks/claude-rewake.sh\n' "$ip"
+      done
+    elif command -v python3 >/dev/null 2>&1; then
+      python3 - "$_cd" <<'PY' 2>/dev/null
+import json, os, sys
+cd = sys.argv[1]
+ipf = os.path.join(cd, "plugins", "installed_plugins.json")
+try:
+    with open(ipf) as f: ip = json.load(f)
+except Exception:
+    sys.exit(0)
+enabled = {}
+for name in ("settings.json", "settings.local.json"):
+    sf = os.path.join(cd, name)
+    try:
+        with open(sf) as f: ep = json.load(f).get("enabledPlugins")
+        if isinstance(ep, dict): enabled.update(ep)
+    except Exception:
+        pass
+plugins = ip.get("plugins")
+if isinstance(plugins, dict):
+    for k, v in plugins.items():
+        if enabled.get(k) is False: continue
+        items = v if isinstance(v, list) else [v]
+        for it in items:
+            p = it.get("installPath") if isinstance(it, dict) else None
+            if isinstance(p, str):
+                hk = os.path.join(p, "hooks", "claude-rewake.sh")
+                if os.path.isfile(hk): print(hk)
+PY
+    else
+      LC_ALL=C awk '{
+        s = $0
+        while (match(s, /"installPath"[[:space:]]*:[[:space:]]*"([^"\\]|\\.)*"/)) {
+          m = substr(s, RSTART, RLENGTH)
+          sub(/^"installPath"[[:space:]]*:[[:space:]]*"/, "", m)
+          sub(/"$/, "", m)
+          gsub(/\\"/, "\"", m); gsub(/\\\\/, "\\", m)
+          print m
+          s = substr(s, RSTART + RLENGTH)
+        }
+      }' "$_ipf" 2>/dev/null | while IFS= read -r ip; do
+        [ -n "$ip" ] && [ -f "$ip/hooks/claude-rewake.sh" ] && printf '%s/hooks/claude-rewake.sh\n' "$ip"
+      done
+    fi
+  }
+  cdir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+  hook_list=$(
+    for sf in "$cdir/settings.json" "$cdir/settings.local.json"; do
+      doctor_hook_cmds "$sf" | while IFS= read -r hcmd; do
+        hp=$(doctor_hook_path "$hcmd")
+        [ -n "$hp" ] || continue
+        case "$hp" in
+          ('~/'*) hp="$HOME/${hp#~/}" ;;
+          ('$HOME/'*) hp="$HOME/${hp#\$HOME/}" ;;
+          ('${HOME}/'*) hp="$HOME/${hp#\$\{HOME\}/}" ;;
+          ('$CLAUDE_PLUGIN_ROOT/'*) [ -z "${CLAUDE_PLUGIN_ROOT:-}" ] || hp="$CLAUDE_PLUGIN_ROOT/${hp#\$CLAUDE_PLUGIN_ROOT/}" ;;
+          ('${CLAUDE_PLUGIN_ROOT}/'*) [ -z "${CLAUDE_PLUGIN_ROOT:-}" ] || hp="$CLAUDE_PLUGIN_ROOT/${hp#\$\{CLAUDE_PLUGIN_ROOT\}/}" ;;
+        esac
+        printf '%s\n' "$hp"
+      done
+    done
+    doctor_plugin_hooks "$cdir"
+    [ -z "${CLAUDE_PLUGIN_ROOT:-}" ] || [ ! -f "$CLAUDE_PLUGIN_ROOT/hooks/claude-rewake.sh" ] ||
+      printf '%s/hooks/claude-rewake.sh\n' "$CLAUDE_PLUGIN_ROOT"
+  )
+  if [ -n "$hook_list" ]; then
+    srev=$(self_rev) || srev=""
+    soid=$( ( self_clone && git -C "$SELF_DIR" rev-parse HEAD 2>/dev/null ) ) || soid=""
+    slabel="$VERSION${srev:+ ($srev)}"
+    seen_hooks=""
+    while IFS= read -r hp; do
+      [ -n "$hp" ] || continue
+      hdisp=$(printf '%s' "$hp" | clean "$CAP")
+      case "$hp" in
+        ('$'*|'${'*)
+          case "$NL$seen_hooks$NL" in (*"$NL$hp$NL"*) continue ;; esac
+          seen_hooks="$seen_hooks$NL$hp"
+          printf "info wake hook at %s: can't tell which CLI version it runs\n" "$hdisp"
+          continue ;;
+      esac
+      hd=$(dirname -- "$hp")
+      pd=$(CDPATH= cd -P -- "$hd/.." 2>/dev/null && pwd -P)
+      if [ ! -e "$hp" ] || [ ! -r "$hp" ] || [ -z "$pd" ]; then
+        case "$NL$seen_hooks$NL" in (*"$NL$hp$NL"*) continue ;; esac
+        seen_hooks="$seen_hooks$NL$hp"
+        printf "info wake hook at %s: can't tell which CLI version it runs\n" "$hdisp"
+        continue
+      fi
+      hcli="$pd/bin/agent-mailbox"
+      hkey=$(real "$hcli" 2>/dev/null || printf '%s' "$hcli")
+      case "$NL$seen_hooks$NL" in (*"$NL$hkey$NL"*) continue ;; esac
+      seen_hooks="$seen_hooks$NL$hkey"
+      hcdisp=$(printf '%s' "$hcli" | clean "$CAP")
+      if [ -n "$SELF" ] && [ "$hkey" = "$SELF" ]; then
+        printf 'info wake hook runs this CLI (%s) at %s\n' "$slabel" "$hcdisp"
+        continue
+      fi
+      hver=""
+      [ -f "$hcli" ] && [ -r "$hcli" ] &&
+        hver=$(sed -n 's/^VERSION=\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)$/\1/p' "$hcli" 2>/dev/null | head -n 1)
+      if [ -z "$hver" ]; then
+        printf "info wake hook at %s: can't tell which CLI version it runs\n" "$hcdisp"
+        continue
+      fi
+      hoid=$( (
+        # shellcheck disable=SC2046
+        unset $(git rev-parse --local-env-vars 2>/dev/null)
+        [ "$(git -C "$pd/bin" rev-parse --show-prefix 2>/dev/null)" = bin/ ] &&
+          git -C "$pd/bin" ls-files --error-unmatch -- agent-mailbox ../adapters/git.sh >/dev/null 2>&1 &&
+          git -C "$pd/bin" rev-parse HEAD 2>/dev/null ) ) || hoid=""
+      hshort=""
+      [ -z "$hoid" ] || hshort=$( (
+        # shellcheck disable=SC2046
+        unset $(git rev-parse --local-env-vars 2>/dev/null)
+        git -C "$pd/bin" rev-parse --short HEAD 2>/dev/null ) ) || hshort=""
+      hlabel="$hver${hshort:+ ($hshort)}"
+      hcmp=$(doctor_ver_cmp "$hver" "$VERSION")
+      older=""
+      if [ "$hcmp" = -1 ]; then older=1
+      elif [ "$hcmp" = 0 ] && [ -n "$hoid" ] && [ -n "$soid" ] && [ "$hoid" != "$soid" ]; then
+        ( # shellcheck disable=SC2046
+          unset $(git rev-parse --local-env-vars 2>/dev/null)
+          GIT_OPTIONAL_LOCKS=0 git -C "$SELF_DIR" merge-base --is-ancestor "$hoid" "$soid" 2>/dev/null ) && older=1
+      fi
+      if [ -n "$older" ]; then
+        printf 'warn wake hook runs an older CLI at %s (%s; this CLI is %s): update that copy so wake fixes apply\n' "$hcdisp" "$hlabel" "$slabel"
+      else
+        printf 'info wake hook runs CLI %s at %s\n' "$hlabel" "$hcdisp"
+      fi
+    done <<EOF
+$hook_list
+EOF
+  fi
   exit $ok ;;
 help|-h|--help) sed -n '2,/^set -u$/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//' ;;
 *) die "unknown command '$cmd' (try: agent-mailbox help)" ;;

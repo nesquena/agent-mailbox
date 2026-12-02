@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **`doctor` now reports the CLI version each configured Claude Code wake hook runs (from Claude Code settings and
+  installed plugins) and warns when a hook points to an older copy than the CLI running `doctor`, without flagging the
+  same CLI or failing when a hook's CLI version can't be read.**
+
 ## 0.1.5 (2026-11-29)
 
 The git adapter reads its clone's current commit by id, uses only the store's exact mailbox branch, and no longer

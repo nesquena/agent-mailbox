@@ -257,3 +257,159 @@ watched() { local sid=$1; shift
   lacks '^warn no watcher'
   has '^info no watcher for bob is running on this store$'
 }
+
+@test "wake hook pointing at this same CLI reports info once, with no warning" {
+  local cc="$T/cc-same"
+  mkdir -p "$cc"
+  cat > "$cc/settings.json" <<EOF
+{
+  "hooks": {
+    "Stop": [{"hooks": [{"type": "command", "command": "sh \"$ROOTDIR/hooks/claude-rewake.sh\""}]}],
+    "SessionStart": [{"hooks": [{"type": "command", "command": "[ ! -f '$ROOTDIR/hooks/claude-rewake.sh' ] || sh '$ROOTDIR/hooks/claude-rewake.sh'"}]}]
+  }
+}
+EOF
+  doctor CLAUDE_CONFIG_DIR="$cc"
+  passes
+  has '^info wake hook runs this CLI '
+  [ "$(printf '%s\n' "$output" | grep -c 'wake hook')" -eq 1 ]
+  lacks '^warn wake hook'
+}
+
+@test "wake hook pointing at another copy with the same version reports info, no warning" {
+  local cc="$T/cc-samever" cpdir="$T/copy-samever"
+  mkdir -p "$cc" "$cpdir/hooks" "$cpdir/bin"
+  : > "$cpdir/hooks/claude-rewake.sh"
+  curver=$(sed -n 's/^VERSION=//p' "$CLI" | head -n 1)
+  printf '#!/bin/sh\nVERSION=%s\n' "$curver" > "$cpdir/bin/agent-mailbox"
+  cat > "$cc/settings.json" <<EOF
+{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"sh '$cpdir/hooks/claude-rewake.sh'"}]}]}}
+EOF
+  doctor CLAUDE_CONFIG_DIR="$cc"
+  passes
+  has "^info wake hook runs CLI $curver at .*copy-samever/bin/agent-mailbox$"
+  lacks '^warn wake hook'
+}
+
+@test "wake hook pointing at an older CLI version warns, naming path and both versions" {
+  local cc="$T/cc-oldver" cpdir="$T/copy-oldver"
+  mkdir -p "$cc" "$cpdir/hooks" "$cpdir/bin"
+  : > "$cpdir/hooks/claude-rewake.sh"
+  curver=$(sed -n 's/^VERSION=//p' "$CLI" | head -n 1)
+  printf '#!/bin/sh\nVERSION=0.1.4\n' > "$cpdir/bin/agent-mailbox"
+  cat > "$cc/settings.json" <<EOF
+{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"[ ! -f '$cpdir/hooks/claude-rewake.sh' ] || sh '$cpdir/hooks/claude-rewake.sh'"}]}]}}
+EOF
+  doctor CLAUDE_CONFIG_DIR="$cc"
+  passes
+  has "^warn wake hook runs an older CLI at .*copy-oldver/bin/agent-mailbox \(0\.1\.4; this CLI is $curver"
+}
+
+@test "wake hook pointing at an older git commit with the same semver warns, naming path and both commits" {
+  local cc="$T/cc-oldgit" rnew="$T/repo-new" rold="$T/repo-old"
+  mkdir -p "$cc" "$rnew/bin" "$rnew/adapters" "$rnew/hooks"
+  cp "$CLI" "$rnew/bin/agent-mailbox"; chmod +x "$rnew/bin/agent-mailbox"
+  cp "$ROOTDIR/adapters/dir.sh" "$ROOTDIR/adapters/git.sh" "$rnew/adapters/"
+  cp "$ROOTDIR/hooks/claude-rewake.sh" "$rnew/hooks/"
+  git -C "$rnew" init -q
+  git -C "$rnew" -c user.name=t -c user.email=t@t add -A
+  git -C "$rnew" -c user.name=t -c user.email=t@t commit -qm first
+  old_short=$(git -C "$rnew" rev-parse --short HEAD)
+  git clone -q "$rnew" "$rold"
+  printf '# newer commit\n' >> "$rnew/hooks/claude-rewake.sh"
+  git -C "$rnew" -c user.name=t -c user.email=t add hooks/claude-rewake.sh
+  git -C "$rnew" -c user.name=t -c user.email=t commit -qm second
+  new_short=$(git -C "$rnew" rev-parse --short HEAD)
+  cat > "$cc/settings.json" <<EOF
+{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"sh '$rold/hooks/claude-rewake.sh'"}]}]}}
+EOF
+  run env CLAUDE_CONFIG_DIR="$cc" "$(command -v "$SH")" "$rnew/bin/agent-mailbox" doctor
+  passes
+  has "^warn wake hook runs an older CLI at .*repo-old/bin/agent-mailbox \(.*$old_short.*; this CLI is .*$new_short"
+}
+
+@test "wake hook whose CLI is missing or unreadable reports can't tell as info, no warning" {
+  local cc="$T/cc-unread" udir="$T/copy-unread" mdir="$T/copy-missing"
+  mkdir -p "$cc" "$udir/hooks" "$udir/bin" "$mdir/hooks"
+  : > "$udir/hooks/claude-rewake.sh"
+  : > "$mdir/hooks/claude-rewake.sh"
+  printf '#!/bin/sh\nVERSION=0.1.4\n' > "$udir/bin/agent-mailbox"
+  chmod 000 "$udir/bin/agent-mailbox"
+  cat > "$cc/settings.json" <<EOF
+{
+  "hooks": {
+    "Stop": [
+      {"hooks": [{"type": "command", "command": "sh '$udir/hooks/claude-rewake.sh'"}]},
+      {"hooks": [{"type": "command", "command": "sh '$mdir/hooks/claude-rewake.sh'"}]}
+    ]
+  }
+}
+EOF
+  if cat "$udir/bin/agent-mailbox" >/dev/null 2>&1; then
+    chmod 644 "$udir/bin/agent-mailbox"
+    skip "this user reads mode-000 files"
+  fi
+  doctor CLAUDE_CONFIG_DIR="$cc"
+  chmod 644 "$udir/bin/agent-mailbox"
+  passes
+  has "^info wake hook at .*copy-unread/bin/agent-mailbox: can't tell which CLI version it runs$"
+  has "^info wake hook at .*copy-missing/bin/agent-mailbox: can't tell which CLI version it runs$"
+  lacks '^warn wake hook'
+}
+
+@test "installed plugin wake hooks are checked, disabled plugins skipped, and same CLI not flagged" {
+  local cc="$T/cc-plug" pold="$T/plug-old" pdis="$T/plug-dis"
+  mkdir -p "$cc/plugins" "$pold/hooks" "$pold/bin" "$pdis/hooks" "$pdis/bin"
+  : > "$pold/hooks/claude-rewake.sh"
+  : > "$pdis/hooks/claude-rewake.sh"
+  printf '#!/bin/sh\nVERSION=0.1.3\n' > "$pold/bin/agent-mailbox"
+  printf '#!/bin/sh\nVERSION=0.1.2\n' > "$pdis/bin/agent-mailbox"
+  cat > "$cc/settings.json" <<'EOF'
+{"enabledPlugins":{"agent-mailbox@disabled":false,"agent-mailbox@old":true}}
+EOF
+  cat > "$cc/plugins/installed_plugins.json" <<EOF
+{
+  "version": 2,
+  "plugins": {
+    "agent-mailbox@old": [{"installPath": "$pold"}],
+    "agent-mailbox@disabled": [{"installPath": "$pdis"}],
+    "agent-mailbox@same": [{"installPath": "$ROOTDIR"}]
+  }
+}
+EOF
+  doctor CLAUDE_CONFIG_DIR="$cc"
+  passes
+  has '^warn wake hook runs an older CLI at .*plug-old/bin/agent-mailbox \(0\.1\.3;'
+  has '^info wake hook runs this CLI '
+  lacks 'plug-dis'
+}
+
+@test "wake hook version check works without jq on PATH" {
+  local cc="$T/cc-nojq" cpdir="$T/copy-nojq"
+  mkdir -p "$cc" "$cpdir/hooks" "$cpdir/bin"
+  : > "$cpdir/hooks/claude-rewake.sh"
+  printf '#!/bin/sh\nVERSION=0.1.4\n' > "$cpdir/bin/agent-mailbox"
+  cat > "$cc/settings.json" <<EOF
+{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"sh '$cpdir/hooks/claude-rewake.sh'"}]}]}}
+EOF
+  doctor CLAUDE_CONFIG_DIR="$cc" PATH="$T/nojq"
+  passes
+  has '^warn wake hook runs an older CLI at .*copy-nojq/bin/agent-mailbox \(0\.1\.4;'
+}
+
+@test "wake hook version check works with neither jq nor python3 on PATH" {
+  local cc="$T/cc-nopy" cpdir="$T/copy-nopy" nopy="$T/nopy"
+  mkdir -p "$cc" "$cpdir/hooks" "$cpdir/bin" "$nopy"
+  for f in "$T/nojq"/*; do
+    case "${f##*/}" in (python3) continue ;; esac
+    ln -s "$f" "$nopy/${f##*/}" 2>/dev/null || true
+  done
+  : > "$cpdir/hooks/claude-rewake.sh"
+  printf '#!/bin/sh\nVERSION=0.1.4\n' > "$cpdir/bin/agent-mailbox"
+  cat > "$cc/settings.json" <<EOF
+{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"sh '$cpdir/hooks/claude-rewake.sh'"}]}]}}
+EOF
+  doctor CLAUDE_CONFIG_DIR="$cc" PATH="$nopy"
+  passes
+  has '^warn wake hook runs an older CLI at .*copy-nopy/bin/agent-mailbox \(0\.1\.4;'
+}
