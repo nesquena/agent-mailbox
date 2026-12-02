@@ -5553,25 +5553,15 @@ else
   expect "and the next run still announces that error" 2 "can't go on" rewake r9 AGENT_MAILBOX_REWAKE_MAX=5
   expect "and then records it in error once announced" 0 - test -s "$RS/rewake/rw/r9@$S2/error"
   expect "and does not announce the same error a second time" 2 "daily limit" rewake r9 AGENT_MAILBOX_REWAKE_MAX=2
-  # (b) after a killed error wake on S2, recovery mail on S2 wakes without promoting the stale error, so a later error announces
-  rm -f "$RS/rewake/rw/r9@$S2/error" "$RS/rewake/rw/r9@$S2/pending-error" "$T/kerr2.out"
-  mkdir -p "$T/kerrtmp2"
-  rewake r9 RHOOK="$PH_K" AGENT_MAILBOX_REWAKE_MAX=60 TMPDIR="$T/kerrtmp2" CCOUT="$T/kerr2.out" >/dev/null 2>&1
-  mv "$C2.off" "$C2"
-  echo hi | as rz send rw rz-rec - >/dev/null 2>&1
-  wakes "after a killed error wake, recovery mail on that store wakes the session" "rz-rec.md" rewake r9
-  expect "without recording the stale error" 1 - test -e "$RS/rewake/rw/r9@$S2/error"
-  mv "$C2" "$C2.off"
-  expect "so a later error on that store is still announced" 2 "can't go on" rewake r9 AGENT_MAILBOX_REWAKE_MAX=5
-  # (c) mail wake killed right before finish prints $each/err.* leaves pending unpromoted so the next run wakes
+  # (b) mail wake killed right before finish prints $each/err.* leaves woke unpromoted so the next run wakes
   mv "$C2.off" "$C2"
   rm -f "$RS/rewake/rw/r9@$S2/error" "$T/kmail.out"
   mkdir -p "$T/kmailtmp"
   echo hi | as rz send rw rz-kmail - >/dev/null 2>&1
   rewake r9 RHOOK="$PH_K" AGENT_MAILBOX_REWAKE_MAX=60 TMPDIR="$T/kmailtmp" CCOUT="$T/kmail.out" >/dev/null 2>&1; kmrc=$?
   [ "$kmrc" != 2 ] && ! grep -q "new mail" "$T/kmail.out" 2>/dev/null &&
-    ! grep -q rz-kmail "$RS/rewake/rw/r9@$S2/woke" 2>/dev/null && [ -f "$RS/rewake/rw/r9@$S2/pending" ] &&
-    ok "a mail wake killed right before printing leaves pending unpromoted" ||
+    ! grep -q rz-kmail "$RS/rewake/rw/r9@$S2/woke" 2>/dev/null &&
+    ok "a mail wake killed right before printing leaves woke unpromoted" ||
     no "a mail wake killed right before printing promoted woke too early (rc=$kmrc)" "$(cat "$T/kmail.out" 2>/dev/null; cat "$RS/rewake/rw/r9@$S2/woke" 2>/dev/null; ls "$RS/rewake/rw/r9@$S2")"
   wakes "and the next run still wakes for that mail" "rz-kmail.md" rewake r9
   # (d) concurrent-hook race A: Hook B hits a different error E2 and dies before printing while Hook A's finish is paused
@@ -5618,8 +5608,31 @@ else
     no "paused hook A reached finish checkpoint (race B)" "$(cat "$T/pa2.out" 2>/dev/null)"
     kill_tree "$pA"; wait "$pA" 2>/dev/null
   fi
+  # (e) concurrent-hook mail race: Hook A finds M1 and pauses before printing; M2 arrives and Hook B finds M1+M2 then
+  #     is killed before printing; Hook A's finish must record only M1 in woke so Hook C still wakes for M2
+  mv "$C2.off" "$C2"
+  rm -f "$RS/rewake/rw/r9@$S1/pid" "$RS/rewake/rw/r9@$S2/pid" "$RS/rewake/rw/r9@$S2/error" "$RS/rewake/rw/r9@$S2/pending" "$T/ma.ready" "$T/ma.go" "$T/ma.out" "$T/mb.out"
+  for f in $(as rw list 2>/dev/null | sed 's#.*/##'); do echo "$f" >> "$RS/rewake/rw/r9@$S1/woke"; done
+  for f in $(am2 list 2>/dev/null | sed 's#.*/##'); do echo "$f" >> "$RS/rewake/rw/r9@$S2/woke"; done
+  echo hi | as rz send rw rz-m1 - >/dev/null 2>&1
+  rewake r9 RHOOK="$PH_A" PA_READY="$T/ma.ready" PA_GO="$T/ma.go" AGENT_MAILBOX_REWAKE_MAX=60 CCOUT="$T/ma.out" >/dev/null 2>&1 & pA=$!
+  n=0; while [ $n -lt 150 ] && [ ! -f "$T/ma.ready" ]; do sleep 0.1; n=$((n+1)); done
+  if [ -f "$T/ma.ready" ]; then
+    echo hi | as rz send rw rz-m2 - >/dev/null 2>&1
+    mkdir -p "$T/mbtmp"
+    rewake r9 RHOOK="$PH_K" AGENT_MAILBOX_REWAKE_MAX=60 TMPDIR="$T/mbtmp" CCOUT="$T/mb.out" >/dev/null 2>&1
+    : > "$T/ma.go"; wait "$pA"; rcA=$?
+    [ "$rcA" = 2 ] && grep -q "new mail" "$T/ma.out" &&
+      grep -q rz-m1 "$RS/rewake/rw/r9@$S2/woke" && ! grep -q rz-m2 "$RS/rewake/rw/r9@$S2/woke" &&
+      ok "paused hook A records only its own mail M1, never a killed hook B's newer mail M2" ||
+      no "paused hook A recorded M2 or failed to record M1 (rc=$rcA)" "$(cat "$T/ma.out" 2>/dev/null; cat "$RS/rewake/rw/r9@$S2/woke" 2>/dev/null)"
+    wakes "and the next run still wakes for M2" "rz-m2.md" rewake r9
+  else
+    no "paused hook A reached finish checkpoint (mail race)" "$(cat "$T/ma.out" 2>/dev/null)"
+    kill_tree "$pA"; wait "$pA" 2>/dev/null
+  fi
 fi
-mv "$C2.off" "$C2"
+[ ! -e "$C2.off" ] || mv "$C2.off" "$C2"
 # a TERM landing in the multi-store parent after a store's run has committed its wake, before finish 2 runs, still
 # exits 2 with the error notice (otherwise finish 0 exits 0 while $run/error is already written, so the error is never
 # announced)

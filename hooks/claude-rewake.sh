@@ -91,8 +91,9 @@ mine() {
 }
 # several stores: one run of this hook for each (its stdin this stop's input), its stderr kept; the first to exit 2
 # ends the others, and everything any of them said is passed on. A run whose parent is gone (this one, killed) stops
-# itself, as below. A run records the mail it woke for as pending; this hook adds it to that store's list only once it
-# has passed the wake on, so a stop in between wakes the session for it again rather than never
+# itself, as below. A run stages the mail or error it woke for beside its wake marker in this hook's temp folder;
+# this hook adds it to that store's state only once it has passed the wake on, so a stop in between wakes the session
+# for it again rather than never, and concurrent hooks never step on each other's pending mail or errors
 if [ "$n" -ge 2 ]; then
   # (in the temporary folder, so one a killed hook leaves is cleared as other temporary files are. Named under TMPDIR:
   # macOS's mktemp with no template ignores TMPDIR, and a sandbox that gives the hook its own TMPDIR denies the folder
@@ -130,7 +131,7 @@ if [ "$n" -ge 2 ]; then
         if [ -f "$each/wake.$j" ]; then
           fr=2
           d=$(sed -n "${j}p" "$each/dirs")
-          [ ! -f "$d/pending" ] || { cat "$d/pending" >> "$d/woke" && rm -f "$d/pending"; }
+          [ ! -f "$each/wake.$j.pending" ] || cat "$each/wake.$j.pending" >> "$d/woke"
           [ ! -f "$each/wake.$j.err" ] || { cat "$each/wake.$j.err" > "$d/error.new.$$" && mv -f "$d/error.new.$$" "$d/error" || rm -f "$d/error.new.$$"; }
         fi
         j=$((j+1))
@@ -319,8 +320,6 @@ rm -f "$run/deadline"
 # (a stop between clearing held and the unclaim, one builtin's time, leaves the mutex, which the next hook clears after
 # a minute; clearing held after the unclaim instead would let cleanup remove a mutex another hook had just taken)
 printf '%s %s %s\n' $$ "$sid" "$ccpid" > "$run/pid.new" && mv -f "$run/pid.new" "$run/pid"; held=""; unclaim
-# (mail an earlier run left pending, never passed on, wakes the session again)
-rm -f "$run/pending"
 set -- --as "$name"; [ -z "$conf" ] || set -- --config "$conf" "$@"
 # word <text>: <text> as one shell word, quoted unless it's only characters the shell reads literally
 word() { case "$1" in (*[!A-Za-z0-9_./@%+:,-]*|'') printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")" ;; (*) printf '%s' "$1" ;; esac; }
@@ -402,9 +401,9 @@ while :; do
       note last
       rm -f "$run/error"
       printf '%s\n' "agent-mailbox: new mail for $name ($m). Read it: $(cmd) read" >&2
-      # (a run for one of several stores leaves it pending, for the hook that started it to add once it has passed the
-      # wake on)
-      if [ -n "$kid" ]; then printf '%s\n' "$new" > "$run/pending"; else printf '%s\n' "$new" >> "$run/woke"; fi
+      # (a run for one of several stores stages its list beside its wake marker in the parent's temp folder, so hooks
+      # never step on each other's pending mail and the parent records it only after passing the wake on)
+      if [ -n "$kid" ] && [ -n "$commit" ]; then printf '%s\n' "$new" > "$commit.pending"; else printf '%s\n' "$new" >> "$run/woke"; fi
       exit 2 ;;
     2)
       commit_wake
