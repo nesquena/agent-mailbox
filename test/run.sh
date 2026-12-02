@@ -7513,7 +7513,7 @@ sid=$(ls "$R" 2>/dev/null | sed -n 's/^lh1@\(.*\)\.health$/\1/p' | head -n 1); H
   hval last_ok | grep -Eq '^[0-9]+$' && hval pid | grep -Eq '^[0-9]+$' &&
   ok "watch leaves a health record: its pid, interval and last reach of the store, with no failures" ||
   no "watch left no health record, or one without those (exit $rc)" "$out$NL$(ls -l "$R"; cat "$H" 2>&1)"
-lacks "doctor reads no numbers from a record whose watcher has stopped" "polls every|isn't a running watcher"
+lacks "doctor reads no numbers from a record whose watcher has stopped" "polls every|health record|polls failed"
 # stage 1: a running watcher's polls
 as lh1 watch 1 60 >/dev/null 2>&1 & j1=$!; jobs_="$jobs_ $j1"; hw "$j1"; p1=$hp
 if [ -n "$p1" ] && hsettled "$p1" 10; then
@@ -7535,6 +7535,7 @@ if [ -n "$p1" ] && hsettled "$p1" 10; then
   else no "the watcher's record never counted 3 failed polls" "$(cat "$H")"; fi
   mv "$T/store.md.away" "$T/store/mailbox/store.md"
   hfor 0 fails 10 && ok "the failures clear once the store answers again" || no "the failures didn't clear once the store answered" "$(cat "$H")"
+  lacks "and doctor no longer shows failed polls (the last failure's reason stays in the record)" "polls failed"
 else no "the watcher never started, or never wrote its record, so stages 1 and 2 weren't tested" "$(ls -l "$R"; cat "$H" 2>&1)"; fi
 kill_tree "$j1"; wait "$j1" 2>/dev/null
 # a watcher that hasn't reached the store for more than 3 of its intervals may be stuck (a record made old by hand,
@@ -7568,6 +7569,12 @@ if [ -n "$p2" ] && hsettled "$p2" 20; then
   printf '%s\n' "$out" | grep -q "^info it polls every 600 s, and hasn't reached the store yet\$" &&
     ! printf '%s\n' "$out" | grep -Eqi 'illegal number|too great|arithmetic|syntax' && ok "times with a leading 0 aren't read as times" ||
     no "a time with a leading 0 was read, or stopped doctor" "$out"
+  # nor is an interval that isn't a whole number of seconds: doctor takes the default 120
+  printf 'pid %s\nstarted %s\ninterval 1e3\nlast_ok %s\nfails 0\nlast_error -\n' "$p2" "$(date +%s)" "$(date +%s)" > "$H"
+  out=$(as lh1 doctor 2>&1)
+  printf '%s\n' "$out" | grep -Eq "^info it polls every 120 s, and last reached the store [0-9]+ s ago\$" &&
+    ! printf '%s\n' "$out" | grep -Eqi 'illegal number|too great|arithmetic|syntax|bad number' &&
+    ok "an interval that isn't a number of seconds is read as the default" || no "an interval that isn't a number was read, or stopped doctor" "$out"
   sh -c 'exit 0' & dead=$!; wait "$dead"
   sed "s/^pid .*/pid $dead/" "$H" > "$T/h" && mv "$T/h" "$H"
   has "a record whose pid isn't a running watcher is called stale" "^info the watcher's health record names pid $dead, which isn't this store's running watcher, so it's stale\$"
@@ -7624,6 +7631,12 @@ idle; has "(with nothing done here since, it warns)" "may not have woken"
 echo r | as lh1 send lh2 r1 - >/dev/null 2>&1
 lacks "a send here since doesn't warn" "may not have woken"
 grep -Eq '^last_send [0-9]+$' "$A" && ok "send records when it ran" || no "send didn't record when it ran" "$(cat "$A" 2>&1)"
+# and so does a consume here, of any message
+echo m5 | as lh2 send lh1 m5 - >/dev/null 2>&1; m5=$(ls "$T/store/mailbox/inbox/lh1" | grep 'm5\.md$')
+idle; has "(with nothing done here since, it warns again)" "may not have woken"
+as lh1 consume "$m5" >/dev/null 2>&1
+lacks "a consume here since doesn't warn" "may not have woken"
+grep -Eq '^last_consume [0-9]+$' "$A" && ok "consume records when it ran" || no "consume didn't record when it ran" "$(cat "$A" 2>&1)"
 # read elsewhere: another state folder (another session or machine) for the name consumes the reported mail, while
 # mail read here earlier (m1) is still held: that held mail wasn't reported, so it doesn't count
 echo m2 | as lh2 send lh1 m2 - >/dev/null 2>&1; m2=$(ls "$T/store/mailbox/inbox/lh1" | grep 'm2\.md$')
