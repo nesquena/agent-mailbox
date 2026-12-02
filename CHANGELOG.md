@@ -5,6 +5,7 @@
 - **With the git adapter, an `init` stopped before its first commit on a store with no branch yet no longer breaks
   later commands with staged leftovers.** The next command clears the staged files left in the local clone, so a later
   `init` starts cleanly and other commands no longer read the leftovers as an initialized mailbox.
+
 - **With the git adapter, a damaged local clone (such as an empty or missing `.git/HEAD`) now fails naming the clone to
   remove instead of letting git walk upward into a parent repository.** Git keeps its usual repository checks, and a
   damaged clone under a repository such as a `git init ~` dotfiles repo can no longer reset its working tree, empty its

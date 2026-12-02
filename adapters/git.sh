@@ -234,16 +234,20 @@ ad_open() {
   AD_ID=$STORE_ID; [ -z "${ME:-}" ] || ! matches "$NAME_RE" "$ME" || AD_ID="$STORE_ID-$ME"
   AD_DIR="$STATE/checkouts/$AD_ID"
   mkdir -p "$STATE/checkouts" || die "can't create $STATE/checkouts"
-  # stop git repository discovery at the checkouts parent folder, so git keeps its usual repository checks
+  # stop git repository discovery at the checkouts parent folder, so git keeps its usual repository checks. The check
+  # below already refuses a clone git doesn't find as its own; this covers one damaged after that check, while a
+  # command runs (a path with ':' can't be a ceiling: there only that check applies)
   if co_p=$(phys "$STATE/checkouts"); then
     case "$co_p" in (*:*) ;; (*) GIT_CEILING_DIRECTORIES=$co_p; export GIT_CEILING_DIRECTORIES ;; esac
   fi
   ad_lock
   ad_clear_locks
   if [ -d "$AD_DIR/.git" ]; then
-    gd=$(LC_ALL=C ad_git rev-parse --git-dir 2>&1) || {
-      case "$gd" in
-        (*"dubious ownership"*) die "$(printf '%s\n' "$gd" | ad_gist)" ;;
+    # (the answer is stdout only: git may print warnings or traces on stderr for a healthy clone)
+    gd=$(ad_git rev-parse --git-dir 2>/dev/null) || {
+      gerr=$(LC_ALL=C ad_git rev-parse --git-dir 2>&1 >/dev/null)
+      case "$gerr" in
+        (*"dubious ownership"*) die "$(printf '%s\n' "$gerr" | grep -v '^[[:space:]]*$' | ad_gist)" ;;
       esac
       die "the clone $AD_DIR is damaged: remove it and run again; anything it hadn't published goes with it, so check \`sent\` and send again what's missing"
     }

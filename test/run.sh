@@ -1536,6 +1536,17 @@ EOF
     ok "a damaged clone under a state path with ':' fails cleanly without touching the parent repo" ||
     no "a damaged clone under a ':' state path touched the parent repo or didn't report damaged (exit $rc)" \
       "out=[$out] diff=[$(git -C "$T/p3" diff --cached --name-only)] tag=[$(git -C "$T/p3" tag)]"
+  # case 3b: git printing warnings or a trace on stderr doesn't make a healthy clone look damaged
+  mkdir -p "$T/p5"
+  HOME="$T/p5" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+    "$SH" "$CLI" setup --store "$T/store.git" --name fi9 >/dev/null
+  HOME="$T/p5" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+    "$SH" "$CLI" agents >/dev/null 2>&1
+  out=$(HOME="$T/p5" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+    GIT_TRACE=1 "$SH" "$CLI" agents 2>&1); rc=$?
+  [ "$rc" = 0 ] && ! printf '%s\n' "$out" | grep -q "is damaged" &&
+    ok "a healthy clone works when git writes a trace to stderr" ||
+    no "a healthy clone failed under GIT_TRACE=1 (exit $rc)" "$(printf '%s\n' "$out" | grep -v '^[0-9:. ]*trace' | head -n 5)"
   # case 4: git keeps its usual repository-ownership check on clones owned by another account
   if [ "$(id -u)" = 0 ]; then
     mkdir -p "$T/p4"
@@ -1547,8 +1558,9 @@ EOF
     chown -R 1000:1000 "$cl4"
     out=$(HOME="$T/p4" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
       GIT_CONFIG_NOSYSTEM=1 "$SH" "$CLI" agents 2>&1); rc=$?
-    [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "dubious ownership" &&
-      ok "a clone owned by another account is refused by git's repository-ownership check" ||
+    [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "fatal: detected dubious ownership" &&
+      printf '%s\n' "$out" | grep -q "safe.directory" &&
+      ok "a clone owned by another account is refused by git's repository-ownership check, saying why" ||
       no "a clone owned by another account wasn't refused with dubious ownership (exit $rc)" "out=[$out]"
   else
     sk "a clone owned by another account is refused by git's repository-ownership check (not root)"
