@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Each release now ships an `agent-mailbox-<version>-claude-ai.zip` plugin archive for claude.ai ("My Uploads"), and
+  the Claude Code hooks now run the CLI from `cli/agent-mailbox` through `sh` when execute bits are missing.** Download
+  the zip from a GitHub release (or build it with `sh scripts/claude-ai-package.sh <ref> <out-dir>`), upload it under
+  My Uploads on claude.ai, and replace it with each new release's zip (account uploads don't update themselves). Both
+  hooks now also print `sh <path>` in their wake and guard notices when the CLI isn't executable.
 - **With the `dir` adapter, `watch` now polls only the agent's own inbox instead of walking the whole mailbox.** It
   wakes reliably when `mailbox/` or `mailbox/inbox/` is traversable-only (`chmod 111`/`711`) and never hashes a partial
   listing when a folder cannot be read.
