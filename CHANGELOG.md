@@ -6,12 +6,11 @@
   wakes reliably when `mailbox/` or `mailbox/inbox/` is traversable-only (`chmod 111`/`711`) and never hashes a partial
   listing when a folder cannot be read.
 - **`watch` now exits 1 with the store failure reason when its time limit expires without any poll or check succeeding
-  during the watch, instead of reporting `"no mail"` (exit 2).** If at least one poll or check succeeded (including the
-  initial check before the first wait), a late blip before the time limit still exits 2 as before.
-- **With the `dir` adapter, directory reads for `watch` and `holds` no longer depend on `find` `stat`ing every entry or
-  parsing `ls` output.** A message consumed mid-listing is skipped cleanly without aborting `holds` or leaking stderr,
-  `QUOTING_STYLE` / `CLICOLOR_FORCE` settings cannot hide files, and a real directory read error still fails loudly
-  rather than returning fewer rows.
+  during the watch, instead of reporting `"no mail"` (exit 2).** If any poll or check succeeded (including the initial
+  poll or check before the first wait), a late blip before the time limit still exits 2 as before.
+- **With the `dir` adapter, directory listings for `watch` and `holds` now retry once on failure and silence transient
+  stderr.** A message consumed concurrently mid-listing no longer aborts `holds` or leaks stderr, while a persistent
+  directory read error still fails loudly rather than returning fewer rows.
 
 ## 0.1.5 (2026-11-29)
 

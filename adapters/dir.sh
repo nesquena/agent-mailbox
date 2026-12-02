@@ -29,28 +29,21 @@ ad_commit() { :; }
 ad_poll() { [ -f "$AD_DIR/$ROOT/store.md" ] || return 1
   ap=$(ad_peek "$1") || return 1
   printf '%s\n' "$ap" | LC_ALL=C sort | cksum | cut -d' ' -f1-2 | tr ' ' '-'; }
-# (the peek checks readdir with ls -A >/dev/null so a real directory read error fails non-zero rather than silently
-# dropping rows, then reads names from shell globs in the same cd -P subshell so QUOTING_STYLE / CLICOLOR_FORCE /
-# locale never corrupts names and names with newlines stay single words; only plain non-symlink entries without newlines
-# are printed, so a file consumed concurrently drops out without failing the listing. It re-checks the folder and
-# store.md afterwards so a store or folder moved away mid-peek fails it)
+# (the peek lists with find, immune to shell glob and ls environment settings, retrying once on failure so a message
+# consumed between readdir and lstat doesn't abort holds or watch, while a real read error still fails closed; checks
+# store.md before and after listing so a store moved away mid-peek fails rather than reading as empty or fewer rows)
 # (a folder that isn't there is no files only when the folder above it can be searched: one that can't be hides it, and
 # the peek fails, rather than reading an inbox it can't see as empty)
 ad_peek() { [ -f "$AD_DIR/$ROOT/store.md" ] || return 1; pl=""
   if [ -d "$AD_DIR/$1" ] && [ ! -L "$AD_DIR/$1" ]; then
-    pl=$(CDPATH= cd -P -- "$AD_DIR/$1" 2>/dev/null && ls -A >/dev/null 2>&1 && {
-      for f in * .[!.]* ..?*; do
-        [ -e "$f" ] || [ -L "$f" ] || continue
-        case "$f" in (*"
-"*) continue ;; esac
-        [ -f "$f" ] && [ ! -L "$f" ] && printf '%s/%s\n' "$1" "$f"
-      done | LC_ALL=C sort -u
-    }) || return 1
-    [ -d "$AD_DIR/$1" ] && [ ! -L "$AD_DIR/$1" ] || return 1
+    pl=$(CDPATH= cd -P -- "$AD_DIR" 2>/dev/null && find "$1" -maxdepth 1 -type f ! -name "*${NL:-
+}*" 2>/dev/null) ||
+      pl=$(CDPATH= cd -P -- "$AD_DIR" 2>/dev/null && find "$1" -maxdepth 1 -type f ! -name "*${NL:-
+}*" 2>/dev/null) || return 1
   elif [ ! -e "$AD_DIR/$1" ] && [ ! -L "$AD_DIR/$1" ]; then
     ( CDPATH= cd -P -- "$AD_DIR/$(dirname -- "$1")" ) 2>/dev/null || [ ! -e "$AD_DIR/$(dirname -- "$1")" ] || return 1; fi
   [ -f "$AD_DIR/$ROOT/store.md" ] || return 1
-  [ -z "$pl" ] || printf '%s\n' "$pl"; }
+  [ -z "$pl" ] || printf '%s\n' "$pl" | LC_ALL=C sort; }
 # (a failed peek is the `! !` row, never fewer rows: holds then stops rather than read a gone store as an empty one)
 ad_history() { p=$(ad_peek "$1") || { echo '! !'; return 0; }
   [ -z "$p" ] || printf '%s\n' "$p" | while IFS= read -r l; do printf '%s %s\n' - "$l"; done; }
