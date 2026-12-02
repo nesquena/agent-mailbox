@@ -4973,6 +4973,26 @@ else
     (*) no "SessionStart wakes a two-store (--also) session for mail on its second store" "$rc $r" ;; esac
 fi
 rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid
+# multi-store claude-rewake.sh finish() globs "$each"/err.*: must work under BASHOPTS=failglob and SHELLOPTS=noglob
+G_BASH=$(command -v bash 2>/dev/null || :)
+if [ -n "$G_BASH" ]; then
+  if env BASHOPTS=failglob "$G_BASH" -c 'shopt -q failglob' >/dev/null 2>&1; then
+    echo hi | as rx send rw rx-gopt - >/dev/null 2>&1
+    r=$(RWMAX=10 rewake r-ss2 RSH="$G_BASH" BASHOPTS=failglob); rc=$?
+    [ "$rc" = 2 ] && printf '%s\n' "$r" | grep -q "new mail" && ! printf '%s\n' "$r" | grep -q "no match" &&
+      ok "multi-store claude-rewake.sh wakes cleanly under BASHOPTS=failglob" ||
+      no "multi-store claude-rewake.sh failed or printed failglob error (exit $rc)" "$r"
+  fi
+  for f in $(as rw list 2>/dev/null | sed 's#.*/##'); do as rw consume "$f" >/dev/null 2>&1; done
+  for f in $(am2 list 2>/dev/null | sed 's#.*/##'); do am2 consume "$f" >/dev/null 2>&1; done
+  mv "$T/store2/mailbox/store.md" "$T/store2/mailbox/store.md.off"
+  r=$(RWMAX=10 rewake r-ss2 RSH="$G_BASH" SHELLOPTS=noglob); rc=$?
+  mv "$T/store2/mailbox/store.md.off" "$T/store2/mailbox/store.md"
+  [ "$rc" = 2 ] && printf '%s\n' "$r" | grep -q "can't go on" &&
+    ok "multi-store claude-rewake.sh emits error notice under SHELLOPTS=noglob" ||
+    no "multi-store claude-rewake.sh dropped error notice under SHELLOPTS=noglob (exit $rc)" "$r"
+fi
+rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid
 # (a session that never ran watch starts nothing on SessionStart)
 expect "SessionStart does nothing for a session that never ran watch (startup)" 0 '^$' \
   rewakess '{"session_id":"never-watched","hook_event_name":"SessionStart","source":"startup"}'
@@ -6357,6 +6377,57 @@ if [ -n "$SSH" ]; then
   else sk "no script command to give signing a terminal"; fi
   : > "$T/asklog"; runner 10.2 pp4; "$T/r.sh" < /dev/null >/dev/null 2>&1
   [ "$(asked)" = unset ] && ok "with no terminal, signing leaves SSH_ASKPASS_REQUIRE alone" || no "no terminal, yet SSH_ASKPASS_REQUIRE was set" "$(cat "$T/asklog")"
+fi
+# exported bash glob options (BASHOPTS=failglob|nullglob, SHELLOPTS=noglob) must not break CLI or rewake hook glob loops
+T="$W/glob-opts"; mkdir -p "$T/s1" "$T/s2"
+BASH_BIN=$(command -v bash 2>/dev/null || :)
+if [ -n "$BASH_BIN" ]; then
+  have_bashopts=0; env BASHOPTS=failglob "$BASH_BIN" -c 'shopt -q failglob' >/dev/null 2>&1 && have_bashopts=1
+  as_b() { u=$1; shift; HOME="$W/home-$u" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$BASH_BIN" "$CLI" "$@"; }
+  as ga setup --store "$T/s1" --adapter dir --name ga >/dev/null
+  as gb setup --store "$T/s1" --adapter dir --name gb >/dev/null
+  as ga init >/dev/null
+  # empty agents/ folder (before any registration)
+  if [ "$have_bashopts" = 1 ]; then
+    expect "agents with empty agents/ works under BASHOPTS=failglob" 0 "^NAME " env BASHOPTS=failglob HOME="$W/home-ga" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$BASH_BIN" "$CLI" agents
+    expect "agents --names with empty agents/ works under BASHOPTS=failglob" 0 '^$' env BASHOPTS=failglob HOME="$W/home-ga" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$BASH_BIN" "$CLI" agents --names
+  else
+    sk "agents with empty agents/ under BASHOPTS=failglob (bash lacks BASHOPTS)"
+  fi
+  expect "agents with empty agents/ works under SHELLOPTS=noglob" 0 "^NAME " env SHELLOPTS=noglob HOME="$W/home-ga" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$BASH_BIN" "$CLI" agents
+  # register ga and gb, empty inbox for gb
+  as ga register --kind t --about t --no-key >/dev/null
+  as gb register --kind t --about t --no-key >/dev/null
+  if [ "$have_bashopts" = 1 ]; then
+    expect "list on empty inbox works under BASHOPTS=failglob" 3 "no mail for gb" env BASHOPTS=failglob HOME="$W/home-gb" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$BASH_BIN" "$CLI" list
+    expect "agents --names lists registered agents under BASHOPTS=failglob" 0 "^gb$" env BASHOPTS=failglob HOME="$W/home-ga" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$BASH_BIN" "$CLI" agents --names
+    expect "agents --names lists registered agents under BASHOPTS=nullglob" 0 "^gb$" env BASHOPTS=nullglob HOME="$W/home-ga" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$BASH_BIN" "$CLI" agents --names
+  fi
+  expect "list on empty inbox works under SHELLOPTS=noglob" 3 "no mail for gb" env SHELLOPTS=noglob HOME="$W/home-gb" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$BASH_BIN" "$CLI" list
+  expect "agents --names lists registered agents under SHELLOPTS=noglob" 0 "^gb$" env SHELLOPTS=noglob HOME="$W/home-ga" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$BASH_BIN" "$CLI" agents --names
+  # empty inbox/ folder for sent under BASHOPTS=failglob
+  mkdir -p "$T/s-empty"
+  as ge setup --store "$T/s-empty" --adapter dir --name ge >/dev/null
+  as ge init >/dev/null
+  as ge register --kind t --about t --no-key >/dev/null
+  rm -rf "$T/s-empty/mailbox/inbox/ge"
+  if [ "$have_bashopts" = 1 ]; then
+    out=$(env BASHOPTS=failglob HOME="$W/home-ge" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+      "$BASH_BIN" "$CLI" sent 2>&1); rc=$?
+    [ "$rc" = 3 ] && printf '%s\n' "$out" | grep -q "no mail from ge waiting" && ! printf '%s\n' "$out" | grep -q "no match" &&
+      ok "sent with empty inbox/ folder works under BASHOPTS=failglob" ||
+      no "sent with empty inbox/ folder failed under BASHOPTS=failglob (exit $rc)" "$out"
+  fi
+  # non-empty inbox: send a message from ga to gb
+  echo hi | as ga send gb gopt - >/dev/null
+  if [ "$have_bashopts" = 1 ]; then
+    expect "list on non-empty inbox works under BASHOPTS=failglob" 0 "gopt\.md$" env BASHOPTS=failglob HOME="$W/home-gb" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$BASH_BIN" "$CLI" list
+    expect "sent on non-empty inbox works under BASHOPTS=failglob" 0 "gopt\.md" env BASHOPTS=failglob HOME="$W/home-ga" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$BASH_BIN" "$CLI" sent
+  fi
+  expect "list on non-empty inbox works under SHELLOPTS=noglob" 0 "gopt\.md$" env SHELLOPTS=noglob HOME="$W/home-gb" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$BASH_BIN" "$CLI" list
+  expect "sent on non-empty inbox works under SHELLOPTS=noglob" 0 "gopt\.md" env SHELLOPTS=noglob HOME="$W/home-ga" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$BASH_BIN" "$CLI" sent
+else
+  sk "glob options tests (no bash)"
 fi
 }
 section cli-hardening sec_cli_hardening

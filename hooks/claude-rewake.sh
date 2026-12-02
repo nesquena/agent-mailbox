@@ -28,6 +28,8 @@
 # AGENT_MAILBOX_REWAKE_INTERVAL and AGENT_MAILBOX_REWAKE_MAX set watch's interval and limit in seconds (120 and 86100,
 # five minutes under the timeout). AGENT_MAILBOX_REWAKE_CHECK (1 to 15 s, default 15) is how often the hook checks that
 # its session is still there and its deadline not passed; the tests set it low.
+set +f
+[ -z "${BASH_VERSION:-}" ] || shopt -u failglob nullglob dotglob nocaseglob 2>/dev/null || :
 input=$(cat 2>/dev/null)
 if command -v jq >/dev/null 2>&1; then sid=$(printf '%s' "$input" | jq -r '.session_id // empty' 2>/dev/null)
 else sid=$(printf '%s' "$input" | sed -n 's/.*"session_id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1); fi

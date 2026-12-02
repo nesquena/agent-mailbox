@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Exported bash glob options (`BASHOPTS=failglob`, `BASHOPTS=nullglob`, `SHELLOPTS=noglob`) no longer break CLI
+  listings or multi-store Claude Code wake notices.** The CLI and wake hook now reset pathname-expansion options at
+  startup so `agents`, `sent`, `list`, and the wake hook behave consistently regardless of caller shell settings.
+
 - **With the git adapter, a stop signal (`INT`, `TERM` or `HUP`) arriving after a command has committed locally no
   longer exits 130 silently: if the push finished before the stop, the command updates its tracking ref and reports
   success; otherwise it stops at once with exit 4 (saying the change is saved locally and may or may not have reached
