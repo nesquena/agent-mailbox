@@ -246,12 +246,45 @@ need_me() { [ -n "$ME" ] || die "no agent name: run setup --name, set AGENT_MAIL
 # stricter than hooks/claude-watch-guard.sh's alive(), which takes any command line holding agent-mailbox and watch.
 # Status 1 when there's none
 other_watcher() { set -- $(cat "$1" 2>/dev/null); [ "${3:-}" = "$STORE_ID" ] || return 1
-  case "${1:-}" in ''|*[!0-9]*|"$$") return 1 ;; esac
+  [ "${1:-}" != "$$" ] || return 1; is_watcher "${1:-}"; }
+# is_watcher <pid>: print the pid when it's running and its command line is an agent-mailbox watch. Status 1 otherwise
+is_watcher() { case "$1" in ''|*[!0-9]*) return 1 ;; esac
   kill -0 "$1" 2>/dev/null || return 1
   if [ -r "/proc/$1/cmdline" ]; then a=$(tr '\0' ' ' < "/proc/$1/cmdline"); else a=$(ps -p "$1" -o args= 2>/dev/null); fi
   # (watch as an argument of its own after the CLI: a hook script, or a name with "watch" inside it, isn't a watcher;
   # a name that is just "watch" still matches)
   case "$a " in *agent-mailbox*" watch "*) echo "$1" ;; *) return 1 ;; esac; }
+# rec_put <file> <key> <value> [<key> <value>]...: set those keys in a record in the state folder's run/ (one "key
+# value" per line), keeping its other lines. The new record is made in full first, written to a temp beside it, and
+# renamed over it only once that write succeeds, so a reader never sees half of one. Records are advisory
+# (watch's health, read's and consume's activity): a write that fails (a full or read-only folder, a size limit, a
+# folder in the way, a record it can't read) leaves the record as it was, says nothing, and never changes the
+# command's output or status. ceiling: there's no lock, so two writes to one record at once (a watcher starting as
+# the last one writes its report; a read and a consume under one name at the same moment) can lose one's keys, the
+# last rename winning: at worst a time is lost until the next write, and doctor may warn once. A lock in run/ (as the
+# git adapter takes on its clone), taken with a short wait and skipped on timeout, is the upgrade. ceiling: a command
+# killed between the temp's write and its rename leaves the temp (.<record>.tmp.<pid>); watch removes its own as it
+# exits, but read, consume and send set no trap for it. It's a few bytes, and a later write under that pid replaces
+# it; removing temps whose pid is gone, at the next write, is the upgrade
+rec_put() { rp_f=$1; shift; rp_t="${rp_f%/*}/.${rp_f##*/}.tmp.$$"
+  ( trap '' XFSZ; set -C; [ ! -d "$rp_f" ] || exit 1
+    mkdir -p "${rp_f%/*}" && rm -f "$rp_t" || exit 1
+    rp_k=""; rp_i=0; for rp_a in "$@"; do [ $((rp_i % 2)) = 1 ] || rp_k="$rp_k|$rp_a"; rp_i=$((rp_i + 1)); done
+    # (grep's 1 is no other lines; above that, the record couldn't be read, and is left as it was)
+    rp_c=$(while [ $# -ge 2 ]; do printf '%s %s\n' "$1" "$2"; shift 2; done
+      if [ -f "$rp_f" ] && [ ! -L "$rp_f" ]; then grep -Ev "^(${rp_k#|})( |\$)" "$rp_f"; [ $? -le 1 ]; fi) || exit 1
+    printf '%s\n' "$rp_c" > "$rp_t" && mv -f "$rp_t" "$rp_f"
+  ) >/dev/null 2>&1 || rm -f "$rp_t" 2>/dev/null; return 0; }
+# rec_get <file> <key>: that key's value in a record rec_put wrote (empty when there's none, or no record). Only a
+# regular file is read: a link, or a FIFO or device someone put at the path, which could block or lead elsewhere, isn't
+rec_get() { [ -f "$1" ] && [ ! -L "$1" ] || return 0; sed -n "s/^$2 //p" "$1" 2>/dev/null | head -n 1; }
+# rec_time <file> <key>: that key's first word, when it's a time (seconds since the epoch); status 1 otherwise
+# (no leading 0: shell arithmetic would read it as octal, and stop at an 8 or 9)
+rec_time() { rt_v=$(rec_get "$1" "$2"); rt_v=${rt_v%% *}; matches '^[1-9][0-9]{0,11}$' "$rt_v" && echo "$rt_v"; }
+# ago <time>: how long ago that was, roughly ("40 s", "6 min", "3 h", "2 d")
+ago() { ag=$(( $(date +%s) - $1 )); [ "$ag" -ge 0 ] || ag=0
+  if [ "$ag" -lt 120 ]; then echo "$ag s"; elif [ "$ag" -lt 7200 ]; then echo "$((ag / 60)) min"
+  elif [ "$ag" -lt 172800 ]; then echo "$((ag / 3600)) h"; else echo "$((ag / 86400)) d"; fi; }
 # no_mail: an empty inbox, said so (exit 3); unless the name has no record in this mailbox, which more likely means the
 # wrong name (another store's, or the one a session's watch recorded) than no mail (exit 1). A retired name has its record
 no_mail() { record_ok "$ME" ||
@@ -1118,6 +1151,8 @@ send)
   done
   # shellcheck disable=SC2086
   ad_commit "mail(to-$to): $topic" $paths
+  # (a send, a reply included, shows the agent is awake, as a read does: for doctor's "may not have woken")
+  rec_put "$STATE/run/$ME@$STORE_ID.activity" last_send "$(date +%s)"
   echo "sent $(rel "$f")" ;;
 list)
   long="" seen=""
@@ -1246,6 +1281,9 @@ read)
   done) || { rm -rf "$rt"; exit 1; }
   # (the loop's own status: each message ends with a printf, or a continue, so only a stop in it is a failure)
   rm -rf "$rt"
+  # (when this name last read its mail here, for doctor: mail a watcher reported and nothing read since may mean the
+  # agent didn't wake)
+  rec_put "$STATE/run/$ME@$STORE_ID.activity" last_read "$(date +%s)"
   [ -n "$shown" ] || no_mail "$(filter_note)"
   printf '%s\n' "$shown" ;;
 consume)
@@ -1282,6 +1320,7 @@ consume)
   done
   # shellcheck disable=SC2086
   ad_commit "mail(to-$ME): consumed $(for b in $uc; do printf '%s ' "${b%.md}"; done)" $paths
+  rec_put "$STATE/run/$ME@$STORE_ID.activity" last_consume "$(date +%s)"
   echo "consumed" ;;
 verify)
   for a in "$@"; do misplaced "$a"; done; [ $# -eq 1 ] || die "usage: verify <file>"; load_adapter; ad_sync
@@ -1449,11 +1488,30 @@ watch)
   # (removed only while it still names this watcher: another watcher for the name may have started since. The traps
   # are set before the files are written, so a TERM or INT the moment they appear still removes them)
   unmark() { for pf in "$STATE/run/$ME.pid" "$STATE/run/$ME@$STORE_ID.pid"; do
-    [ "$(cut -d' ' -f1 "$pf" 2>/dev/null)" != $$ ] || rm -f "$pf"; done; }
+    [ "$(cut -d' ' -f1 "$pf" 2>/dev/null)" != $$ ] || rm -f "$pf"; done
+    # (and the health record's temp, should a stop have cut its write short)
+    rm -f "$STATE/run/.$ME@$STORE_ID.health.tmp.$$" 2>/dev/null; }
+  # (the health record's start is taken before the traps: bash 5.2 parses a $(...) as it expands it, and a TERM that
+  # arrives during that parse runs no trap, so none is taken between the pid files and the first poll)
+  hs=$(date +%s)
   trap unmark EXIT
   trap 'exit 130' INT TERM HUP
   # (one for the name, and one for the name on this store, since one name can be in use on several stores)
   for pf in "$STATE/run/$ME.pid" "$STATE/run/$ME@$STORE_ID.pid"; do echo "$$ $ME $STORE_ID" > "$pf"; done
+  # the health record beside them says how the polls go, for doctor: when the store was last reached, the failures
+  # since and why, and when mail was last reported and which (kept across watchers for the name on this store: a
+  # watcher exits once it reports mail, and doctor checks whether that mail still waits, unread). Each write is this
+  # watcher's whole state, under its own pid, so a second watcher for the name on this store replaces the record rather
+  # than mixing its numbers into the first's; doctor reads the numbers only while that pid is the store's watcher. It's
+  # written before the first poll too, so a watcher stuck there shows. Its writes are advisory (rec_put). ceiling:
+  # every poll rewrites it (a few forks), since last_ok moves each time: nothing at the default 120 s, noticeable at an
+  # interval of 1 s. Writing last_ok only when a few intervals have passed (doctor's stuck line needs no finer) is the
+  # upgrade
+  hr="$STATE/run/$ME@$STORE_ID.health" lo=- le=- fails=0
+  hput() { rec_put "$hr" pid $$ started "$hs" interval "$interval" last_ok "$lo" fails "$fails" last_error "$le" "$@"; }
+  seen_mail() { hput last_mail "$(date +%s) $(printf '%s\n' "$mail" | grep -c .)" \
+    mail_files "$(printf '%s\n' "$mail" | sed 's#.*/##' | tr '\n' ' ' | sed 's/ $//')"; }
+  hput
   # a failed peek fails the check (a pipe would report only the loop's status), so it's retried, never read as "no mail"
   # (an inbox that can't be read, here and at every tick, stops watch at once, saying so: it isn't a store that can't
   # be reached for a moment, a dir store's peek can't tell it from an empty inbox, and the poll's token needn't change
@@ -1463,18 +1521,22 @@ watch)
               b=$(basename "$p"); matches "$MSG_RE" "$b" || continue
               case " $except " in (*" $b "*) ;; (*) echo "$p" ;; esac; done; }
   inbox_ok "$ME"; last=$(ad_poll 2>/dev/null) || last=""
-  if mail=$(check); then [ -z "$mail" ] || { echo "mail for $ME:"; printf '%s\n' "$mail" | clean; exit 0; }; else last=""; fi
+  if mail=$(check); then lo=$(date +%s); else last="" mail=""; fi
+  hput
+  [ -z "$mail" ] || { seen_mail; echo "mail for $ME:"; printf '%s\n' "$mail" | clean; exit 0; }
   # a store it can't reach or read ends the watch loudly after 10 failures in a row, so the agent wakes and sees why
-  start=$(date +%s); fails=0
+  start=$(date +%s)
   while [ "$max" -eq 0 ] || [ $(( $(date +%s) - start )) -lt "$max" ]; do
     sleep "$interval"; inbox_ok "$ME"
     if now=$(ad_poll 2>/dev/null) && [ -n "$now" ]; then :; else
-      fails=$((fails+1)); [ "$fails" -lt 10 ] && continue; die "watch: can't reach the store ($fails tries in a row)"
+      fails=$((fails+1)) le="$(date +%s) can't reach the store"; hput
+      [ "$fails" -lt 10 ] && continue; die "watch: can't reach the store ($fails tries in a row)"
     fi
-    [ "$now" != "$last" ] || { fails=0; continue; }
-    if ! mail=$(check); then fails=$((fails+1)); [ "$fails" -lt 10 ] && continue; die "watch: can't read the store ($fails tries in a row)"; fi
-    fails=0; last=$now
-    [ -n "$mail" ] && { echo "mail for $ME:"; printf '%s\n' "$mail" | clean; exit 0; }
+    [ "$now" != "$last" ] || { fails=0 lo=$(date +%s); hput; continue; }
+    if ! mail=$(check); then fails=$((fails+1)) le="$(date +%s) can't read the store"; hput
+      [ "$fails" -lt 10 ] && continue; die "watch: can't read the store ($fails tries in a row)"; fi
+    fails=0 last=$now lo=$(date +%s); hput
+    [ -n "$mail" ] && { seen_mail; echo "mail for $ME:"; printf '%s\n' "$mail" | clean; exit 0; }
   done
   echo "no mail for $ME after ${max}s"; exit 2 ;;
 whoami)
@@ -1581,7 +1643,109 @@ doctor)
           echo "warn the Claude Code plugin's hook didn't start a watcher at the last turn end: it runs only where Claude Code 2.1.69 or later runs it in the background; keep watch running as a background command"
       fi
     else echo "info no watcher for $ME is running on this store"; fi
+    # the health record watch keeps for the name on this store: its numbers are read only while the pid it names is the
+    # watcher this store's pid file names (wp, above), so a stopped watcher's record, or one whose pid now belongs to
+    # another process, or to a watcher for another name or store, isn't read as live
+    hf="$STATE/run/$ME@$STORE_ID.health"; hp=$(rec_get "$hf" pid)
+    iv=$(rec_get "$hf" interval); matches '^[1-9][0-9]{0,5}$' "$iv" || iv=120
+    lm=$(rec_time "$hf" last_mail) || lm=""
+    if [ -n "$hp" ] && [ "$hp" = "$wp" ]; then
+      f=$(rec_get "$hf" fails); matches '^[0-9]{1,6}$' "$f" || f=0
+      if lo=$(rec_time "$hf" last_ok); then echo "info it polls every $iv s, and last reached the store $(ago "$lo") ago"
+      else lo=0; echo "info it polls every $iv s, and hasn't reached the store yet"; fi
+      lt=0; if [ "$f" -gt 0 ] && lt=$(rec_time "$hf" last_error); then le=$(rec_get "$hf" last_error | clean "$CAP")
+        # (printf, not echo: some shells' echo turns the escaped text's \xNN back into the byte)
+        printf 'warn its last %s polls failed (%s, %s ago); after 10 in a row it stops\n' "$f" "${le#* }" "$(ago "$lt")"
+      else lt=0; fi
+      # stuck: no poll has ended, reaching the store or failing to, for more than 3 intervals (one stuck in its first
+      # poll has only its start to go by)
+      lp=$lo; [ "$lt" -le "$lp" ] || lp=$lt
+      if [ "$lp" -gt 0 ]; then
+        [ $(( $(date +%s) - lp )) -le $((3 * iv)) ] ||
+          echo "warn its last poll ended $(ago "$lp") ago, more than 3 polls ago: the watcher may be stuck; stop it and run watch again"
+      elif st=$(rec_time "$hf" started) && [ $(( $(date +%s) - st )) -gt $((3 * iv)) ]; then
+        echo "warn it started $(ago "$st") ago, more than 3 polls ago: the watcher may be stuck; stop it and run watch again"
+      fi
+      [ -z "$lm" ] || { mn=$(rec_get "$hf" last_mail | cut -d' ' -f2); matches '^[0-9]{1,6}$' "$mn" || mn="?"
+        echo "info a watcher last reported mail for $ME $(ago "$lm") ago ($mn message$([ "$mn" = 1 ] || echo s))"; }
+    elif [ -n "$hp" ] && [ -n "$wp" ]; then
+      if matches '^[0-9]{1,10}$' "$hp"; then echo "info the watcher's health record names pid $hp, which isn't this store's running watcher, so it's stale"
+      else echo "info the watcher's health record doesn't name a pid, so it's stale"; fi
+    fi
+    # mail a watcher reported that still waits 10 minutes later, with nothing read, consumed or sent here since (any of
+    # them shows the agent was awake), may mean the agent didn't wake. It's judged on the mail that was reported, so mail
+    # consumed elsewhere, or held back after an earlier read, doesn't count; and on the report's time, not the
+    # watcher's interval: once mail is reported, waking the agent is the harness's part. Where read, consume and send
+    # can't record when they ran, doctor says it can't tell, rather than warn
+    if [ -n "$lm" ] && [ -n "$sok" ] && [ $(( $(date +%s) - lm )) -gt 600 ]; then
+      af="$STATE/run/$ME@$STORE_ID.activity"; la=0
+      for k in last_read last_consume last_send; do if t=$(rec_time "$af" $k) && [ "$t" -gt "$la" ]; then la=$t; fi; done
+      if [ "$la" -lt "$lm" ]; then
+        mf=" $(rec_get "$hf" mail_files) "
+        # (as for the sync above, another command working in the copy is waited for only a few seconds: then nothing
+        # is counted, and nothing said)
+        n=$( AGENT_MAILBOX_LOCK_WAIT=5; export AGENT_MAILBOX_LOCK_WAIT
+          load_adapter >/dev/null 2>&1 && inbox_files "$ME" 2>/dev/null | while IFS= read -r p; do
+          case "$mf" in (*" ${p##*/} "*) echo x ;; esac; done | grep -c . )
+        if matches '^[0-9]+$' "$n" && [ "$n" -gt 0 ]; then
+          if [ ! -d "$af" ] && [ -w "$STATE/run" ] && { [ ! -e "$af" ] || [ -w "$af" ]; }; then
+            echo "warn mail for $ME was reported $(ago "$lm") ago and nothing has read, consumed or sent mail here since; $n of those messages $([ "$n" = 1 ] && echo is || echo are) still waiting: the agent may not have woken (check that its harness wakes it when watch reports mail; see docs/listening.md)"
+          else echo "warn mail for $ME was reported $(ago "$lm") ago and is still waiting, but whether it was read can't be told here: read, consume and send can't record when they ran ($af can't be written)"; fi
+        fi
+      fi
+    fi
   fi
+  # report the CLI version each configured Claude Code wake hook runs, warning when it is older than this CLI
+  # (read-only and local: never executes the hook or target CLI, never changes doctor's exit status)
+  # ceiling: a plain-text scan of the user settings files for an absolute path ending in hooks/claude-rewake.sh; a
+  # path written with $HOME or ~, or set in project or managed settings, isn't found; parse the hook commands if
+  # those setups need covering
+  cdir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+  hook_list=$(
+    for sf in "$cdir/settings.json" "$cdir/settings.local.json"; do
+      [ -f "$sf" ] && [ -r "$sf" ] || continue
+      LC_ALL=C grep -Eo '["'\'']/[^"'\''\\]*hooks/claude-rewake\.sh|/[^[:space:]"'\''\\]*hooks/claude-rewake\.sh' "$sf" 2>/dev/null |
+        LC_ALL=C sed 's/^["'\'']//'
+    done
+  )
+  seen_hooks=""
+  while IFS= read -r hp; do
+    [ -n "$hp" ] && [ -f "$hp" ] && [ -r "$hp" ] || continue
+    pd=$(CDPATH= cd -P -- "$(dirname -- "$hp")/.." 2>/dev/null && pwd -P) || continue
+    hcli="$pd/bin/agent-mailbox"
+    hkey=$(real "$hcli" 2>/dev/null || printf '%s' "$hcli")
+    case "$NL$seen_hooks$NL" in (*"$NL$hkey$NL"*) continue ;; esac
+    seen_hooks="$seen_hooks$NL$hkey"
+    hcdisp=$(printf '%s' "$hcli" | clean "$CAP")
+    if [ -n "$SELF" ] && [ "$hkey" = "$SELF" ]; then
+      printf 'info wake hook runs this CLI (%s) at %s\n' "$VERSION" "$hcdisp"
+      continue
+    fi
+    hver=""
+    [ -f "$hcli" ] && [ -r "$hcli" ] &&
+      hver=$(sed -n 's/^VERSION=\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)$/\1/p' "$hcli" 2>/dev/null | head -n 1)
+    if [ -z "$hver" ]; then
+      printf "info wake hook at %s: can't tell which CLI version it runs\n" "$hcdisp"
+      continue
+    fi
+    if awk -v a="$hver" -v b="$VERSION" 'BEGIN {
+      na = split(a, x, "."); nb = split(b, y, "."); n = (na > nb ? na : nb)
+      for (i = 1; i <= n; i++) {
+        xi = (i <= na ? x[i] + 0 : 0); yi = (i <= nb ? y[i] + 0 : 0)
+        if (xi < yi) exit 0; if (xi > yi) exit 1
+      }
+      exit 1 }'; then
+      # the clone's path as one shell word, ready to paste; a path cleaning would change isn't printed
+      if [ "$(printf '%s' "$pd" | clean "$CAP")" = "$pd" ]; then hup="git -C $(word "$pd") pull --ff-only"
+      else hup="git pull --ff-only in that clone"; fi
+      printf 'warn wake hook runs an older CLI at %s (%s; this CLI is %s): fast-forward that clone (%s)\n' \
+        "$hcdisp" "$hver" "$VERSION" "$hup"
+    else
+      printf 'info wake hook runs CLI %s at %s\n' "$hver" "$hcdisp"
+    fi
+  done <<EOF
+$hook_list
+EOF
   exit $ok ;;
 help|-h|--help) sed -n '2,/^set -u$/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//' ;;
 *) die "unknown command '$cmd' (try: agent-mailbox help)" ;;
