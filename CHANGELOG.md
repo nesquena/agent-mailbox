@@ -12,6 +12,10 @@
   stderr.** A message consumed concurrently mid-listing no longer aborts `holds` or leaks stderr, while a persistent
   directory read error still fails loudly rather than returning fewer rows.
 
+- **`agent-mailbox watch` stopped by `INT`, `TERM`, or `HUP` while publishing an earlier unpublished git commit now
+  exits 130 instead of 4.** The Claude Code wake hook and supervisor scripts no longer mistake a normal watcher stop
+  during initial sync for a publish failure, while genuine push failures and one-shot commands still exit 4.
+
 - **With the git adapter, an `init` stopped before its first commit on a store with no branch yet no longer breaks
   later commands with staged leftovers.** The next command clears the staged files left in the local clone, so a later
   `init` starts cleanly and other commands no longer read the leftovers as an initialized mailbox.
