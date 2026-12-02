@@ -305,6 +305,26 @@ EOF
   has "^warn wake hook runs an older CLI at .*copy-oldver/bin/agent-mailbox \(0\.1\.4; this CLI is $curver\): fast-forward that clone \(git -C .*copy-oldver pull --ff-only\)$"
 }
 
+@test "wake hook at a newer CLI is info; an older clone's update command is pasteable or left out" {
+  local cc="$T/cc-paths" ndir="$T/copy-newer" sdir="$T/my copy" edir="$T/esc$(printf '\033')copy"
+  mkdir -p "$cc"
+  for d in "$ndir" "$sdir" "$edir"; do mkdir -p "$d/hooks" "$d/bin"; : > "$d/hooks/claude-rewake.sh"; done
+  printf '#!/bin/sh\nVERSION=99.0.10\n' > "$ndir/bin/agent-mailbox"
+  printf '#!/bin/sh\nVERSION=0.0.9\n' > "$sdir/bin/agent-mailbox"
+  printf '#!/bin/sh\nVERSION=0.0.8\n' > "$edir/bin/agent-mailbox"
+  cat > "$cc/settings.json" <<EOF
+{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"sh '$ndir/hooks/claude-rewake.sh'"},
+  {"type":"command","command":"sh '$sdir/hooks/claude-rewake.sh'"},
+  {"type":"command","command":"sh '$edir/hooks/claude-rewake.sh'"}]}]}}
+EOF
+  doctor CLAUDE_CONFIG_DIR="$cc"
+  passes
+  has "^info wake hook runs CLI 99\.0\.10 at .*copy-newer/bin/agent-mailbox$"
+  has "\(0\.0\.9; this CLI is .*\): fast-forward that clone \(git -C '.*/my copy' pull --ff-only\)$"
+  has "\(0\.0\.8; this CLI is .*\): fast-forward that clone \(git pull --ff-only in that clone\)$"
+  case "$output" in (*"$(printf '\033')"*) false ;; esac
+}
+
 @test "wake hook whose CLI is missing or unreadable reports can't tell as info, no warning" {
   local cc="$T/cc-unread" udir="$T/copy-unread" mdir="$T/copy-missing"
   mkdir -p "$cc" "$udir/hooks" "$udir/bin" "$mdir/hooks"

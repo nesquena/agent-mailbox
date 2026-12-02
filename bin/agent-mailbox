@@ -1551,12 +1551,15 @@ doctor)
   fi
   # report the CLI version each configured Claude Code wake hook runs, warning when it is older than this CLI
   # (read-only and local: never executes the hook or target CLI, never changes doctor's exit status)
+  # ceiling: a plain-text scan of the user settings files for an absolute path ending in hooks/claude-rewake.sh; a
+  # path written with $HOME or ~, or set in project or managed settings, isn't found; parse the hook commands if
+  # those setups need covering
   cdir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
   hook_list=$(
     for sf in "$cdir/settings.json" "$cdir/settings.local.json"; do
       [ -f "$sf" ] && [ -r "$sf" ] || continue
-      grep -Eo '["'\'']/[^"'\''\\]*hooks/claude-rewake\.sh|/[^[:space:]"'\''\\]*hooks/claude-rewake\.sh' "$sf" 2>/dev/null |
-        sed 's/^["'\'']//'
+      LC_ALL=C grep -Eo '["'\'']/[^"'\''\\]*hooks/claude-rewake\.sh|/[^[:space:]"'\''\\]*hooks/claude-rewake\.sh' "$sf" 2>/dev/null |
+        LC_ALL=C sed 's/^["'\'']//'
     done
   )
   seen_hooks=""
@@ -1586,8 +1589,11 @@ doctor)
         if (xi < yi) exit 0; if (xi > yi) exit 1
       }
       exit 1 }'; then
-      printf 'warn wake hook runs an older CLI at %s (%s; this CLI is %s): fast-forward that clone (git -C %s pull --ff-only)\n' \
-        "$hcdisp" "$hver" "$VERSION" "$(printf '%s' "$pd" | clean "$CAP")"
+      # the clone's path as one shell word, ready to paste; a path cleaning would change isn't printed
+      if [ "$(printf '%s' "$pd" | clean "$CAP")" = "$pd" ]; then hup="git -C $(word "$pd") pull --ff-only"
+      else hup="git pull --ff-only in that clone"; fi
+      printf 'warn wake hook runs an older CLI at %s (%s; this CLI is %s): fast-forward that clone (%s)\n' \
+        "$hcdisp" "$hver" "$VERSION" "$hup"
     else
       printf 'info wake hook runs CLI %s at %s\n' "$hver" "$hcdisp"
     fi
