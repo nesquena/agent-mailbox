@@ -7,6 +7,16 @@
   so it isn't silently lost.** Set-aside commits from before upgrading aren't announced again, and one whose change was
   replayed cleanly and published isn't announced as unpublished.
 
+- **With the `dir` adapter, `watch` now polls only the agent's own inbox instead of walking the whole mailbox.** It
+  wakes reliably when `mailbox/` or `mailbox/inbox/` is traversable-only (`chmod 111`/`711`) and never hashes a partial
+  listing when a folder cannot be read.
+- **`watch` now exits 1 with the store failure reason when its time limit expires without any poll or check succeeding
+  during the watch, instead of reporting `"no mail"` (exit 2).** If any poll or check succeeded (including the initial
+  poll or check before the first wait), a late blip before the time limit still exits 2 as before.
+- **With the `dir` adapter, directory listings for `watch` and `holds` now retry once on failure and silence transient
+  stderr.** A message consumed concurrently mid-listing no longer aborts `holds` or leaks stderr, while a persistent
+  directory read error still fails loudly rather than returning fewer rows.
+
 - **`agent-mailbox watch` stopped by `INT`, `TERM`, or `HUP` while publishing an earlier unpublished git commit now
   exits 130 instead of 4.** The Claude Code wake hook and supervisor scripts no longer mistake a normal watcher stop
   during initial sync for a publish failure, while genuine push failures and one-shot commands still exit 4.
