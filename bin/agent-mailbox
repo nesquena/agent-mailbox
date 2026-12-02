@@ -1356,10 +1356,13 @@ verify)
   f=$1 inb=""; [ -f "$f" ] || f="$AD_DIR/$1"
   if [ ! -f "$f" ]; then f=""; msg_name_soft "$1" && { need_me; f="$M/inbox/$ME/$MSG_NAME" inb=$ME; }; fi
   # (a symlink in the store anywhere along the path, followed as the system follows it, refuses the read however the
-  # path is spelled: relative, through .., through another name for the store such as a bind mount, or through a link
-  # outside the store that leads into it. A link is in the store when a folder above it is the store's folder itself.
-  # Where the store's own path can't be read back, its links are checked as the path names them, and a path that
-  # doesn't name the store's folder is refused)
+  # path is spelled: relative, through .., through another name for the store's folder (a link to it, or a bind mount
+  # of the whole store), or through a link outside the store that leads into it. A link is in the store when a folder
+  # above it is the store's folder itself. Where the store's own path can't be read back, its links are checked as the
+  # path names them, and a path that doesn't start with the store's folder as configured is refused)
+  # ceiling: a second name for a folder inside the store that isn't a link (a bind mount of mailbox/ or of an inbox)
+  # isn't recognised as the store, so a link under it is followed; checking it means comparing with every folder in
+  # the store
   # ceiling: the check and the read are two steps, so a link swapped in between them is followed (sh can't open a
   # folder without following links); a signature still shows forged content as unsigned
   if [ -n "$f" ] && there "$f"; then
@@ -1369,7 +1372,7 @@ verify)
         vd=${vl%/*}; while [ -n "$vd" ]; do
           [ ! "$vd" -ef "$AD_DIR" ] || { printf '%s\n' "${vl#"$vd"/}"; break 2; }; vd=${vd%/*}; done; done)
       [ -z "$vs" ] || die "refusing to read through a symlink in the store: $vs"
-    else case "$f" in ("$AD_DIR"/*) no_link "$f" read ;; (*) die "can't check the path of $1: name the message by its path in the store" ;; esac; fi
+    else case "$f" in ("$AD_DIR"/*) no_link "$f" read ;; (*) die "can't check the path of $1: name the message by name, or by a path that starts with the store's folder as configured" ;; esac; fi
   fi
   [ -n "$f" ] && [ -f "$f" ] || { [ -z "$inb" ] || inbox_ok "$ME"; die "no such message $1"; }
   # by path, a message sitting in an inbox is checked against that inbox, so a misrouted copy reads misrouted there too

@@ -8217,6 +8217,31 @@ if [ "$(id -u)" = 0 ] && mount --bind "$T/store" "$T/store-bind" 2>/dev/null; th
 else
   sk "verify through a bind mount of the store (needs root and mount --bind)"
 fi
+# where the store's own path can't be read back (Linux, not as root: a store past PATH_MAX, reached by links, under a
+# folder of the test's own that's write-and-search only, as for ~/.ssh in the security section), verify takes a
+# message by a path through the store's folder as configured and refuses any other path, which it can't check
+DB="$T/deep"; mkdir -p "$DB/d"; seg=$(printf '%0200d' 0); DL=""
+if [ "$(id -u)" != 0 ] &&
+   ( cd "$DB/d" && i=0 && while [ $i -lt 23 ]; do i=$((i+1)); mkdir "$seg$i" && cd -P "$seg$i" || exit 1; done ) 2>/dev/null; then
+  t1="$DB/d" t2="$DB/l1" t3="$DB/l2" i=0
+  while [ $i -lt 23 ]; do i=$((i+1)); if [ $i -le 10 ]; then t1="$t1/$seg$i"; elif [ $i -le 20 ]; then t2="$t2/$seg$i"; else t3="$t3/$seg$i"; fi; done
+  ln -s "$t1" "$DB/l1" 2>/dev/null && ln -s "$t2" "$DB/l2" 2>/dev/null && ln -s "$t3" "$DB/l3" 2>/dev/null && DL="$DB/l3"
+fi
+if [ -n "$DL" ] && mkdir "$DL/st" 2>/dev/null && ln -s "$DL/st" "$T/dstore" &&
+   as dd1 setup --store "$T/dstore" --adapter dir --name dd1 >/dev/null 2>&1 && as dd2 setup --store "$T/dstore" --adapter dir --name dd2 >/dev/null 2>&1 &&
+   as dd1 init >/dev/null 2>&1 && as dd1 register --kind t --about t >/dev/null 2>&1 && as dd2 register --kind t --about t >/dev/null 2>&1 &&
+   echo "deep body" | as dd2 send dd1 deep - >/dev/null 2>&1 && dm=$(as dd1 list 2>/dev/null | sed -n 's#.*/##p' | head -n 1) && [ -n "$dm" ] &&
+   cp "$T/dstore/mailbox/inbox/dd1/$dm" "$T/deep-outside.md" && chmod 300 "$DB" && [ -z "$( (cd -P -- "$DL" && /bin/pwd -P) 2>/dev/null)" ]; then
+  expect "with the store's path unreadable, verify by a path through the store's folder still verifies" 0 "^verified" \
+    as dd1 verify "$T/dstore/mailbox/inbox/dd1/$dm"
+  expect "and by name" 0 "^verified" as dd1 verify "$dm"
+  expect "and a path elsewhere, which it can't check, is refused" 1 "can't check the path of .*deep-outside\.md" \
+    as dd1 verify "$T/deep-outside.md"
+  chmod 700 "$DB"
+else
+  [ ! -d "$DB" ] || chmod 700 "$DB"
+  sk "verify with the store's path unreadable (can't build such a folder here, getcwd works, or this is root)"
+fi
 # and a message in an inbox that isn't a symlink still verifies when named through .. or the store's other name
 echo "plain body" | as dc3 send dc1 vp - >/dev/null 2>&1
 pm=$(as dc1 list 2>/dev/null | sed -n 's#.*/##p' | head -n 1)
