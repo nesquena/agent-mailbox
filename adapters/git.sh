@@ -234,9 +234,27 @@ ad_open() {
   AD_ID=$STORE_ID; [ -z "${ME:-}" ] || ! matches "$NAME_RE" "$ME" || AD_ID="$STORE_ID-$ME"
   AD_DIR="$STATE/checkouts/$AD_ID"
   mkdir -p "$STATE/checkouts" || die "can't create $STATE/checkouts"
+  # stop git repository discovery at the checkouts parent folder, so git keeps its usual repository checks. The check
+  # below already refuses a clone git doesn't find as its own; this covers one damaged after that check, while a
+  # command runs (a path with ':' can't be a ceiling: there only that check applies)
+  if co_p=$(phys "$STATE/checkouts"); then
+    case "$co_p" in (*:*) ;; (*) GIT_CEILING_DIRECTORIES=$co_p; export GIT_CEILING_DIRECTORIES ;; esac
+  fi
   ad_lock
   ad_clear_locks
   if [ -d "$AD_DIR/.git" ]; then
+    # (the answer is stdout only: git may print warnings or traces on stderr for a healthy clone). The clone is damaged
+    # only when git finds no repository there, or finds another one; any other refusal (ownership, a config error, a
+    # repository format this git doesn't know) is git's to explain, and its message is passed on
+    gd=$(ad_git rev-parse --git-dir 2>/dev/null) || {
+      gerr=$(LC_ALL=C ad_git rev-parse --git-dir 2>&1 >/dev/null)
+      case "$(printf '%s\n' "$gerr" | tr 'A-Z' 'a-z')" in
+        (*"not a git repository"*) ;;
+        (*) die "$(printf '%s\n' "$gerr" | grep -v '^[[:space:]]*$' | ad_gist)" ;;
+      esac
+      die "the clone $AD_DIR is damaged: remove it and run again; anything it hadn't published goes with it, so check \`sent\` and send again what's missing"
+    }
+    [ "$gd" = .git ] || die "the clone $AD_DIR is damaged: remove it and run again; anything it hadn't published goes with it, so check \`sent\` and send again what's missing"
     ad_clean_refs
   fi
   if [ ! -d "$AD_DIR/.git" ]; then
@@ -697,10 +715,12 @@ ad_clear_locks() { [ -d "$AD_DIR/.git" ] || return 0
 ad_sync() {
   # under the lock, nothing else works in this clone, so what a command cut off part-way left is debris (ad_open already
   # cleared stale git lock files): a rebase it was in, and changes it never committed (a message written but not added,
-  # a consumed one removed but not committed). Commits it made but couldn't push are kept, and published below
+  # a consumed one removed but not committed, or an init's files staged on an unborn branch). Commits it made but
+  # couldn't push are kept, and published below
   if [ -d "$AD_DIR/.git/rebase-merge" ] || [ -d "$AD_DIR/.git/rebase-apply" ]; then
     ad_git rebase --abort >/dev/null 2>&1 || rm -rf "$AD_DIR/.git/rebase-merge" "$AD_DIR/.git/rebase-apply"; fi
-  if as_h=$(ad_head_oid); then ad_git reset -q --hard "$as_h" 2>/dev/null; fi
+  if as_h=$(ad_head_oid); then ad_git reset -q --hard "$as_h" 2>/dev/null
+  else ad_git read-tree --empty 2>/dev/null || rm -f "$AD_DIR/.git/index"; fi
   # (-x: files the store's own .gitignore names are debris too)
   ad_git clean -fdqx -- "$ROOT" 2>/dev/null
   err=$(AD_UNSTICK=1; ad_pull); sr=$?
