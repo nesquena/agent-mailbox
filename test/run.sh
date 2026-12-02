@@ -6146,6 +6146,12 @@ if [ -n "$p1" ] && hfor "$p1" pid 10; then
   has "doctor says how a running watcher polls, and when it last reached the store" "^info it polls every 1 s, and last reached the store [0-9]+ s ago\$"
   [ "$(ls -l "$H" | cut -c1-10)" = "$(ls -l "$R/lh1.pid" | cut -c1-10)" ] && ok "the record has the pid files' permissions" ||
     no "the record's permissions aren't the pid files'" "$(ls -l "$R")"
+  # every write names its writer: another watcher's record (here a dead pid's, with failures) is replaced at this
+  # watcher's next poll, not left with this one's numbers under the other's pid
+  sh -c 'exit 0' & dead=$!; wait "$dead"
+  printf 'pid %s\nstarted 1\ninterval 1\nlast_ok 1\nfails 5\nlast_error 1 can'"'"'t reach the store\n' "$dead" > "$T/h" && mv "$T/h" "$H"
+  hfor "$p1" pid 10 && [ "$(hval fails)" = 0 ] && [ "$(hval interval)" = 1 ] && [ "$(hval last_error)" = - ] &&
+    ok "each poll's write names its watcher, replacing another's numbers" || no "a poll's write left another watcher's pid or numbers" "$(cat "$H")"
   # stage 2: the store stops answering (its store.md is moved away), and the failures show while watch still retries
   mv "$T/store/mailbox/store.md" "$T/store.md.away"
   if hfor 3 fails 20; then
@@ -6219,6 +6225,19 @@ else chmod 555 "$R"
   chmod 755 "$R"
   [ ! -e "$A" ] && [ -z "$(ls -A "$R" | grep tmp)" ] && ok "(and they leave no record or temp)" || no "read or consume left a record or temp" "$(ls -lA "$R")"
 fi
+# a write cut short (here by a size limit of 0) leaves the record as it was, rather than replacing it with what it got
+printf 'last_read 100\nlast_consume 200\n' > "$A"
+out=$(HOME="$W/home-lh1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+  sh -c 'ulimit -f 0; exec "$@"' sh "$SH" "$CLI" read 2>&1); rc=$?
+[ "$rc" = 3 ] && [ "$out" = "no mail for lh1" ] && [ "$(cat "$A")" = "last_read 100${NL}last_consume 200" ] &&
+  [ -z "$(ls -A "$R" | grep tmp)" ] && ok "a record write cut short leaves the record as it was" || no "a write cut short changed the record, or read (exit $rc)" "$out$NL$(cat "$A"; ls -lA "$R")"
+# and so does one whose record can't be read (its other lines would be lost)
+if [ "$(id -u)" = 0 ]; then sk "a record that can't be read is left as it was (root reads it anyway)"
+else chmod 000 "$A"; out=$(as lh1 read 2>&1); rc=$?; chmod 644 "$A"
+  [ "$rc" = 3 ] && [ "$out" = "no mail for lh1" ] && [ "$(cat "$A")" = "last_read 100${NL}last_consume 200" ] &&
+    ok "a record that can't be read is left as it was" || no "an unreadable record was replaced, or read changed (exit $rc)" "$out$NL$(cat "$A"; ls -lA "$R")"
+fi
+rm -f "$A"
 for j in $jobs_; do kill -TERM $(tree "$j") 2>/dev/null; done; wait $jobs_ 2>/dev/null
 }
 section listener-health sec_listener_health

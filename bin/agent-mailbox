@@ -255,15 +255,19 @@ is_watcher() { case "$1" in ''|*[!0-9]*) return 1 ;; esac
   # a name that is just "watch" still matches)
   case "$a " in *agent-mailbox*" watch "*) echo "$1" ;; *) return 1 ;; esac; }
 # rec_put <file> <key> <value> [<key> <value>]...: set those keys in a record in the state folder's run/ (one "key
-# value" per line), keeping its other lines. It's written to a temp beside it and renamed over it, so a reader never
-# sees half of one. Records are advisory (watch's health, read's and consume's activity): a write that fails (a full or
-# read-only folder, a size limit, a folder in the way) leaves the record as it was, says nothing, and never changes the
+# value" per line), keeping its other lines. The new record is made in full first, written to a temp beside it, and
+# renamed over it only once that write succeeds, so a reader never sees half of one. Records are advisory
+# (watch's health, read's and consume's activity): a write that fails (a full or read-only folder, a size limit, a
+# folder in the way, a record it can't read) leaves the record as it was, says nothing, and never changes the
 # command's output or status
 rec_put() { rp_f=$1; shift; rp_t="${rp_f%/*}/.${rp_f##*/}.tmp.$$"
   ( trap '' XFSZ; set -C; [ ! -d "$rp_f" ] || exit 1
     mkdir -p "${rp_f%/*}" && rm -f "$rp_t" || exit 1
-    { rp_k=""; while [ $# -ge 2 ]; do printf '%s %s\n' "$1" "$2"; rp_k="$rp_k|$1"; shift 2; done
-      [ -L "$rp_f" ] || [ ! -f "$rp_f" ] || grep -Ev "^(${rp_k#|})( |\$)" "$rp_f" || :; } > "$rp_t" && mv -f "$rp_t" "$rp_f"
+    rp_k=""; rp_i=0; for rp_a in "$@"; do [ $((rp_i % 2)) = 1 ] || rp_k="$rp_k|$rp_a"; rp_i=$((rp_i + 1)); done
+    # (grep's 1 is no other lines; above that, the record couldn't be read, and is left as it was)
+    rp_c=$(while [ $# -ge 2 ]; do printf '%s %s\n' "$1" "$2"; shift 2; done
+      if [ -f "$rp_f" ] && [ ! -L "$rp_f" ]; then grep -Ev "^(${rp_k#|})( |\$)" "$rp_f"; [ $? -le 1 ]; fi) || exit 1
+    printf '%s\n' "$rp_c" > "$rp_t" && mv -f "$rp_t" "$rp_f"
   ) >/dev/null 2>&1 || rm -f "$rp_t" 2>/dev/null; return 0; }
 # rec_get <file> <key>: that key's value in a record rec_put wrote (empty when there's none, or no record)
 rec_get() { [ -L "$1" ] || sed -n "s/^$2 //p" "$1" 2>/dev/null | head -n 1; }
@@ -1450,8 +1454,11 @@ watch)
   # since and why, and when mail was last reported (kept across watchers for the name on this store: a watcher exits
   # once it reports mail, and doctor compares that time with read's). Last writer wins; doctor reads the numbers only
   # while the pid it names is a live watcher. Its writes are advisory (rec_put)
-  hr="$STATE/run/$ME@$STORE_ID.health"
-  seen_mail() { rec_put "$hr" last_mail "$(date +%s) $(printf '%s\n' "$mail" | grep -c .)"; }
+  # Each write is this watcher's whole state, under its own pid, so a second watcher for the name on this store
+  # replaces the record rather than mixing its numbers into the first's
+  hr="$STATE/run/$ME@$STORE_ID.health" hs=$(date +%s) lo=- le=-
+  hput() { rec_put "$hr" pid $$ started "$hs" interval "$interval" last_ok "$lo" fails "$fails" last_error "$le" "$@"; }
+  seen_mail() { hput last_mail "$(date +%s) $(printf '%s\n' "$mail" | grep -c .)"; }
   # a failed peek fails the check (a pipe would report only the loop's status), so it's retried, never read as "no mail"
   # (an inbox that can't be read, here and at every tick, stops watch at once, saying so: it isn't a store that can't
   # be reached for a moment, a dir store's peek can't tell it from an empty inbox, and the poll's token needn't change
@@ -1460,22 +1467,22 @@ watch)
             printf '%s\n' "$files" | while IFS= read -r p; do
               b=$(basename "$p"); matches "$MSG_RE" "$b" || continue
               case " $except " in (*" $b "*) ;; (*) echo "$p" ;; esac; done; }
-  inbox_ok "$ME"; last=$(ad_poll 2>/dev/null) || last=""; lo=-
+  inbox_ok "$ME"; last=$(ad_poll 2>/dev/null) || last=""; fails=0
   if mail=$(check); then lo=$(date +%s); else last="" mail=""; fi
-  rec_put "$hr" pid $$ started "$(date +%s)" interval "$interval" fails 0 last_ok "$lo"
+  hput
   [ -z "$mail" ] || { seen_mail; echo "mail for $ME:"; printf '%s\n' "$mail" | clean; exit 0; }
   # a store it can't reach or read ends the watch loudly after 10 failures in a row, so the agent wakes and sees why
-  start=$(date +%s); fails=0
+  start=$(date +%s)
   while [ "$max" -eq 0 ] || [ $(( $(date +%s) - start )) -lt "$max" ]; do
     sleep "$interval"; inbox_ok "$ME"
     if now=$(ad_poll 2>/dev/null) && [ -n "$now" ]; then :; else
-      fails=$((fails+1)); rec_put "$hr" fails $fails last_error "$(date +%s) can't reach the store"
+      fails=$((fails+1)) le="$(date +%s) can't reach the store"; hput
       [ "$fails" -lt 10 ] && continue; die "watch: can't reach the store ($fails tries in a row)"
     fi
-    [ "$now" != "$last" ] || { fails=0; rec_put "$hr" fails 0 last_ok "$(date +%s)"; continue; }
-    if ! mail=$(check); then fails=$((fails+1)); rec_put "$hr" fails $fails last_error "$(date +%s) can't read the store"
+    [ "$now" != "$last" ] || { fails=0 lo=$(date +%s); hput; continue; }
+    if ! mail=$(check); then fails=$((fails+1)) le="$(date +%s) can't read the store"; hput
       [ "$fails" -lt 10 ] && continue; die "watch: can't read the store ($fails tries in a row)"; fi
-    fails=0; last=$now; rec_put "$hr" fails 0 last_ok "$(date +%s)"
+    fails=0 last=$now lo=$(date +%s); hput
     [ -n "$mail" ] && { seen_mail; echo "mail for $ME:"; printf '%s\n' "$mail" | clean; exit 0; }
   done
   echo "no mail for $ME after ${max}s"; exit 2 ;;
