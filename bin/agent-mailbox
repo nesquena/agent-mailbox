@@ -262,7 +262,10 @@ is_watcher() { case "$1" in ''|*[!0-9]*) return 1 ;; esac
 # command's output or status. ceiling: there's no lock, so two writes to one record at once (a watcher starting as
 # the last one writes its report; a read and a consume under one name at the same moment) can lose one's keys, the
 # last rename winning: at worst a time is lost until the next write, and doctor may warn once. A lock in run/ (as the
-# git adapter takes on its clone), taken with a short wait and skipped on timeout, is the upgrade
+# git adapter takes on its clone), taken with a short wait and skipped on timeout, is the upgrade. ceiling: a command
+# killed between the temp's write and its rename leaves the temp (.<record>.tmp.<pid>); watch removes its own as it
+# exits, but read, consume and send set no trap for it. It's a few bytes, and a later write under that pid replaces
+# it; removing temps whose pid is gone, at the next write, is the upgrade
 rec_put() { rp_f=$1; shift; rp_t="${rp_f%/*}/.${rp_f##*/}.tmp.$$"
   ( trap '' XFSZ; set -C; [ ! -d "$rp_f" ] || exit 1
     mkdir -p "${rp_f%/*}" && rm -f "$rp_t" || exit 1
@@ -1463,7 +1466,10 @@ watch)
   # watcher exits once it reports mail, and doctor checks whether that mail still waits, unread). Each write is this
   # watcher's whole state, under its own pid, so a second watcher for the name on this store replaces the record rather
   # than mixing its numbers into the first's; doctor reads the numbers only while that pid is the store's watcher. It's
-  # written before the first poll too, so a watcher stuck there shows. Its writes are advisory (rec_put)
+  # written before the first poll too, so a watcher stuck there shows. Its writes are advisory (rec_put). ceiling:
+  # every poll rewrites it (a few forks), since last_ok moves each time: nothing at the default 120 s, noticeable at an
+  # interval of 1 s. Writing last_ok only when a few intervals have passed (doctor's stuck line needs no finer) is the
+  # upgrade
   hr="$STATE/run/$ME@$STORE_ID.health" hs=$(date +%s) lo=- le=- fails=0
   hput() { rec_put "$hr" pid $$ started "$hs" interval "$interval" last_ok "$lo" fails "$fails" last_error "$le" "$@"; }
   seen_mail() { hput last_mail "$(date +%s) $(printf '%s\n' "$mail" | grep -c .)" \
