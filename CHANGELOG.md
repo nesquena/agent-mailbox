@@ -9,6 +9,14 @@
   again after its first run (`noclobber`); the Stop guard blocked every stop with no reason (`errexit`) or kept a
   stale note that stopped the wake hook (`noclobber`). Every script now resets these options at startup.
 
+- **Git rewind recovery now survives a kill mid-sync, lists dropped commit subjects, and gives consistent advice when
+  a store branch is deleted mid-send.** A command killed partway through updating a local clone no longer loses track
+  of what the store held and republishes dropped commits when the store branch is rewound. The rewind warning now
+  lists the dropped commits' subjects and notes when any of them were made under this agent's name so you can re-run
+  what they held. When the store's mailbox branch is deleted between sync and push, the exit-4 warning separates
+  restoring the branch (keep the clone and re-run) from a re-created branch (delete the clone and send again), instead
+  of pairing `"delete <clone>"` with `"don't resend"`.
+
 - **Claude Code plugin: once any store's run in the multi-store rewake hook reaches a wake, a stop signal (`TERM`,
   `INT` or `HUP`) arriving in the parent before it exits no longer exits 0 and drops the wake.** Only a run that
   actually reached a wake counts (a run exiting 2 some other way, such as a shell error, no longer does), and if the
