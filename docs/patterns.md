@@ -58,8 +58,9 @@ A cloud agent often needs something only a person's own machine can reach. Patte
    set, or is past the time it gave, read its replies first, then reroute exactly as the skill's "A primary and a
    backup" says: your human's OK if the backup is a new contact, a check that the backup is `active`, then the
    withdraw to the primary, confirmed with `sent`, and only then the resend to the backup. Never reroute a request the
-   primary is holding for its human's approval: that wait is the human's. A request it acked that can't be undone (a
-   publish, a merge) goes to the backup only once the primary answers the withdraw, or with your human's OK.
+   primary is holding for its human's approval: that wait is the human's. For a request it acked that can't be undone
+   (a publish, a merge), resend only once the primary answers the withdraw saying it didn't act, or with your human's
+   OK.
 
 ## Gating a merge or a publish
 - **Hold the exact version** you're reviewing, and **release the exact version** you approve:
