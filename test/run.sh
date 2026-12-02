@@ -2954,24 +2954,26 @@ exec "%s" "$@"
   fi
   # explicit self-loop symref (works on case-sensitive filesystems such as Linux too): plain symbolic-ref -q exits 128,
   # while ad_clean_refs uses --no-recurse to detect and remove it
-  if git_ge 2 38; then
+  if git_ge 2 39; then
     HSL="$T/hb-selfloop"; git init -q "$HSL"
     mkdir -p "$HSL/.git/refs/remotes/origin"
     printf 'ref: refs/remotes/origin/HEAD\n' > "$HSL/.git/refs/remotes/origin/HEAD"
     git -C "$HSL" symbolic-ref -q refs/remotes/origin/HEAD >/dev/null 2>&1; hsl_rc=$?
-    [ "$hsl_rc" = 128 ] &&
-      ok "(plain symbolic-ref -q exits 128 on a self-loop refs/remotes/origin/HEAD)" ||
-      no "expected symbolic-ref -q exit 128 on self-loop symref (got $hsl_rc)" ""
-    (AD_DIR=$HSL BRANCH=main ME=hb1; die() { exit 1; }; warn() { :; }; . "$ROOTDIR/adapters/git.sh"; ad_clean_refs) 2>/dev/null
-    if ! git -C "$HSL" symbolic-ref --no-recurse -q refs/remotes/origin/HEAD >/dev/null 2>&1 &&
-       ! git -C "$HSL" symbolic-ref -q refs/remotes/origin/HEAD >/dev/null 2>&1 &&
-       [ ! -e "$HSL/.git/refs/remotes/origin/HEAD" ]; then
-      ok "ad_clean_refs removes a self-loop refs/remotes/origin/HEAD symref"
+    # (the planted loop is the case only when this git reads it as one: plain symbolic-ref -q stops on it with 128)
+    if [ "$hsl_rc" != 128 ]; then
+      sk "self-loop refs/remotes/origin/HEAD removal (this git doesn't read the planted loop as one: exit $hsl_rc)"
     else
-      no "self-loop refs/remotes/origin/HEAD symref survived ad_clean_refs" "$(ls -la "$HSL/.git/refs/remotes/origin" 2>&1)"
+      (AD_DIR=$HSL BRANCH=main ME=hb1; die() { exit 1; }; warn() { :; }; . "$ROOTDIR/adapters/git.sh"; ad_clean_refs) 2>/dev/null
+      if ! git -C "$HSL" symbolic-ref --no-recurse -q refs/remotes/origin/HEAD >/dev/null 2>&1 &&
+         ! git -C "$HSL" symbolic-ref -q refs/remotes/origin/HEAD >/dev/null 2>&1 &&
+         [ ! -e "$HSL/.git/refs/remotes/origin/HEAD" ]; then
+        ok "ad_clean_refs removes a self-loop refs/remotes/origin/HEAD symref"
+      else
+        no "self-loop refs/remotes/origin/HEAD symref survived ad_clean_refs" "$(ls -la "$HSL/.git/refs/remotes/origin" 2>&1)"
+      fi
     fi
   else
-    sk "self-loop refs/remotes/origin/HEAD removal (requires git 2.38+ for symbolic-ref --no-recurse)"
+    sk "self-loop refs/remotes/origin/HEAD removal (requires git 2.39+ for symbolic-ref --no-recurse)"
   fi
   # (f) ad_pull passes -- after revisions so a store file named refs/remotes/origin/<branch> does not break rev-list/reset
   PCOLL="$T/path-coll.git"; git init -q --bare "$PCOLL"; git --git-dir="$PCOLL" symbolic-ref HEAD refs/heads/main
