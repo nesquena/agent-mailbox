@@ -601,10 +601,12 @@ ad_clear_locks() { [ -d "$AD_DIR/.git" ] || return 0
 ad_sync() {
   # under the lock, nothing else works in this clone, so what a command cut off part-way left is debris (ad_open already
   # cleared stale git lock files): a rebase it was in, and changes it never committed (a message written but not added,
-  # a consumed one removed but not committed). Commits it made but couldn't push are kept, and published below
+  # a consumed one removed but not committed, or an init's files staged on an unborn branch). Commits it made but
+  # couldn't push are kept, and published below
   if [ -d "$AD_DIR/.git/rebase-merge" ] || [ -d "$AD_DIR/.git/rebase-apply" ]; then
     ad_git rebase --abort >/dev/null 2>&1 || rm -rf "$AD_DIR/.git/rebase-merge" "$AD_DIR/.git/rebase-apply"; fi
-  if as_h=$(ad_head_oid); then ad_git reset -q --hard "$as_h" 2>/dev/null; fi
+  if as_h=$(ad_head_oid); then ad_git reset -q --hard "$as_h" 2>/dev/null
+  else ad_git read-tree --empty 2>/dev/null || rm -f "$AD_DIR/.git/index"; fi
   # (-x: files the store's own .gitignore names are debris too)
   ad_git clean -fdqx -- "$ROOT" 2>/dev/null
   err=$(AD_UNSTICK=1; ad_pull) || die "can't update from the store: $(printf '%s\n' "$err" | ad_gist)"

@@ -1421,6 +1421,50 @@ for AD in $ADAPTERS; do section "adapter-$AD" sec_adapter "$AD"; done
   git --git-dir="$T/store.git" update-ref -d refs/heads/main
   expect "a published init whose branch was deleted isn't published again" 1 "no longer has the branch main" as fi2 agents
   [ -z "$(git --git-dir="$T/store.git" for-each-ref)" ] && ok "and the store still has no branch" || no "the deleted branch was published again"
+  # an init stopped by a group signal right as git commit starts on an unborn clone (no commits yet) must not leave
+  # store.md and the .keep files staged and blocking every later command or init
+  T="$W/firstinit-sig"; mkdir -p "$T/gbin"
+  git init -q --bare "$T/store.git"; git --git-dir="$T/store.git" symbolic-ref HEAD refs/heads/main
+  as fi3 setup --store "$T/store.git" --name fi3 >/dev/null
+  REAL_GIT=$(command -v git); REAL_RM=$(command -v rm)
+  cat > "$T/gbin/git" <<EOF
+#!/bin/sh
+case " \$* " in
+  (*" commit "*)
+    if [ -f "\$KILL_PID_FILE" ]; then
+      pg=\$(cat "\$KILL_PID_FILE"); '$REAL_RM' -f "\$KILL_PID_FILE"
+      kill -INT -"\$pg" 2>/dev/null || :
+      exit 130
+    fi ;;
+esac
+exec '$REAL_GIT' "\$@"
+EOF
+  chmod +x "$T/gbin/git"
+  if command -v perl >/dev/null 2>&1; then
+    out=$(HOME="$W/home-fi3" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+      AGENT_MAILBOX_NAME= KILL_PID_FILE="$T/pg" PATH="$T/gbin:$PATH" \
+      perl -e '$p = fork; defined $p or exit 127; if (!$p) { setpgrp(0, 0); exec @ARGV or exit 127 }
+        waitpid $p, 0; exit($? & 127 ? 128 + ($? & 127) : $? >> 8)' \
+      "$SH" -c 'echo $$ > "$KILL_PID_FILE"; exec "$@"' sh "$SH" "$CLI" init --title first 2>&1); rc=$?
+    cl=$(find "$W/home-fi3/.local/state/agent-mailbox/checkouts" -maxdepth 1 -mindepth 1 -type d | head -n 1)
+    staged=$(git -C "$cl" ls-files 2>/dev/null | tr '\n' ' ')
+    [ "$rc" = 130 ] && printf '%s\n' "$staged" | grep -q 'mailbox/store\.md' &&
+      ok "(init stopped as commit starts on an unborn clone leaves store.md staged)" ||
+      no "init-commit interrupt setup didn't produce expected staged unborn state (rc=$rc)" "staged=[$staged] out=[$out]"
+    expect "init after an interrupted unborn init starts the mailbox cleanly" 0 "initialized a mailbox at 'mailbox/'" as fi3 init --title second
+    expect "and the store has the second init's settings" 0 "^title: second$" git --git-dir="$T/store.git" show main:mailbox/store.md
+    # and a non-init command (agents) after an interrupted unborn init clears the staged debris too
+    git init -q --bare "$T/store2.git"; git --git-dir="$T/store2.git" symbolic-ref HEAD refs/heads/main
+    as fi4 setup --store "$T/store2.git" --name fi4 >/dev/null
+    HOME="$W/home-fi4" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+      AGENT_MAILBOX_NAME= KILL_PID_FILE="$T/pg2" PATH="$T/gbin:$PATH" \
+      perl -e '$p = fork; defined $p or exit 127; if (!$p) { setpgrp(0, 0); exec @ARGV or exit 127 }
+        waitpid $p, 0; exit($? & 127 ? 128 + ($? & 127) : $? >> 8)' \
+      "$SH" -c 'echo $$ > "$KILL_PID_FILE"; exec "$@"' sh "$SH" "$CLI" init --title first >/dev/null 2>&1
+    expect "agents after an interrupted unborn init doesn't mistake staged debris for a mailbox" 1 "no mailbox at 'mailbox/' yet" as fi4 agents
+  else
+    sk "init stopped as commit starts on an unborn clone (no perl)"
+  fi
   }
   section git-first-init sec_git_first_init git
   sec_git_foreign_history() {

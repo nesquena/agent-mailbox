@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **With the git adapter, an `init` stopped before its first commit on a store with no branch yet no longer leaves
+  staged `store.md` and `.keep` files in the local clone that make every later `init` fail saying a mailbox already
+  exists.**
+
 ## 0.1.5 (2026-11-29)
 
 The git adapter reads its clone's current commit by id, uses only the store's exact mailbox branch, and no longer
