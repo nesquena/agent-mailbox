@@ -121,6 +121,7 @@ if [ "$n" -ge 2 ]; then
   # so finish always exits 2 and promotes that store's pending mail or error even if a stop signal hit the parent first
   # — except when the shell Claude Code started this hook through is gone, where exiting 2 goes to no one and pending
   # must stay unpromoted so the next run wakes)
+  since() { [ -e "$1" ] && ! [ "$1" -ot "$2" ]; }
   finish() { trap '' TERM INT HUP; fr=$1
     for k in $kids; do kill "${k%%:*}" 2>/dev/null; done
     for k in $kids; do wait "${k%%:*}" 2>/dev/null; done
@@ -132,7 +133,11 @@ if [ "$n" -ge 2 ]; then
           fr=2
           d=$(sed -n "${j}p" "$each/dirs")
           [ ! -f "$each/wake.$j.pending" ] || cat "$each/wake.$j.pending" >> "$d/woke"
-          [ ! -f "$each/wake.$j.err" ] || { cat "$each/wake.$j.err" > "$d/error.new.$$" && mv -f "$d/error.new.$$" "$d/error" || rm -f "$d/error.new.$$"; }
+          # (a staged error is recorded only if the store's error state hasn't changed since: a newer hook that cleared
+          # it with a wake, or recorded another, wins; a tie in their times records nothing, so the error is announced
+          # again rather than never)
+          [ ! -f "$each/wake.$j.err" ] || since "$d/error" "$each/wake.$j.err" || since "$d/error.cleared" "$each/wake.$j.err" ||
+            { cat "$each/wake.$j.err" > "$d/error.new.$$" && mv -f "$d/error.new.$$" "$d/error" || rm -f "$d/error.new.$$"; }
         fi
         j=$((j+1))
       done
@@ -399,7 +404,7 @@ while :; do
       # first, then recorded as woken for: KILL can't be ignored, so recording first would drop mail if killed then)
       commit_wake
       note last
-      rm -f "$run/error"
+      rm -f "$run/error"; : > "$run/error.cleared"
       printf '%s\n' "agent-mailbox: new mail for $name ($m). Read it: $(cmd) read" >&2
       # (a run for one of several stores stages its list beside its wake marker in the parent's temp folder, so hooks
       # never step on each other's pending mail and the parent records it only after passing the wake on)
@@ -408,7 +413,7 @@ while :; do
     2)
       commit_wake
       note last
-      rm -f "$run/error"
+      rm -f "$run/error"; : > "$run/error.cleared"
       printf '%s\n' "agent-mailbox: the watcher for $name reached its daily limit with no new mail; it starts again at this turn's end." >&2
       exit 2 ;;
   esac

@@ -3,8 +3,9 @@
 ## Unreleased
 
 - **With several stores, the Claude Code plugin's rewake hook now records a watcher error or new mail as delivered only
-  after its wake notice is printed.** A hook killed before printing leaves the error or mail for the next run, and
-  concurrent hooks can no longer overwrite or drop each other's pending mail or errors.
+  after its wake notice is printed.** A hook killed before printing leaves the error or mail for the next run. When
+  hooks overlap, one no longer records another's pending mail or error, and an older hook's error never overwrites a
+  newer hook's wake for that store; at worst a notice is repeated, never dropped.
 
 - **With the `dir` adapter, `watch` now polls only the agent's own inbox instead of walking the whole mailbox.** It
   wakes reliably when `mailbox/` or `mailbox/inbox/` is traversable-only (`chmod 111`/`711`) and never hashes a partial
