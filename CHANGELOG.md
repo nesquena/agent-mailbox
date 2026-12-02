@@ -4,9 +4,8 @@
 
 - **With several stores, the Claude Code plugin's rewake hook now records a watcher error or new mail as delivered only
   after its wake notice is printed.** A hook killed before printing leaves the error or mail for the next run. When
-  hooks overlap, one no longer records another's pending mail or error, and an older hook's error never overwrites a
-  newer hook's wake for that store; at worst a notice is repeated, never dropped.
-
+  hooks overlap, one no longer records another's pending mail or error, and the store keeps the newer hook's wake or
+  error rather than an older hook's error.
 - **With the git adapter, if a command is killed right after setting aside a conflicting unpublished commit under
   `refs/agent-mailbox/stuck/<n>` and before printing its warning, the next command now announces that set-aside commit
   so it isn't silently lost.** Set-aside commits from before upgrading aren't announced again, and one whose change was

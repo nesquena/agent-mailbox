@@ -5598,7 +5598,7 @@ else no "and the other store's mail still wakes it" "it didn't start"; kill "$bg
 # - killing right before printing leaves neither error nor mail promoted so the next run announces it
 # - concurrent hooks can't overwrite or delete each other's pending error
 mkdir -p "$T/plug-ms/hooks"; [ -e "$T/plug-ms/bin" ] || ln -s "$P/bin" "$T/plug-ms/bin"
-[ -e "$T/plug-ms/adapters" ] || ln -s "$P/adapters" "$T/plug-ms/adapters"
+[ -L "$T/plug-ms/adapters" ] || ln -s "$P/adapters" "$T/plug-ms/adapters"
 PH_K="$T/plug-ms/hooks/claude-rewake-kill.sh"
 PH_A="$T/plug-ms/hooks/claude-rewake-pause.sh"
 awk '/for f in "\$each"\/err\.\*;/ { print "      kill -KILL $$"; print; next } { print }' \
@@ -5720,12 +5720,54 @@ else
     no "paused hook A reached finish checkpoint (error after a newer wake)" "$(cat "$T/ga.out" 2>/dev/null)"
     kill_tree "$pA"; wait "$pA" 2>/dev/null; mv "$C2.off" "$C2"
   fi
+  # (h) of two overlapping hooks' different errors, the newer one stays recorded even when the older hook finishes
+  #     last: hook A stages E1 (no config), hook B then stages E2 (an adapter that doesn't exist); A records, then B;
+  #     when the store fails with E1 again, that's announced
+  for f in $(as rw list 2>/dev/null | sed 's#.*/##'); do echo "$f" >> "$RS/rewake/rw/r9@$S1/woke"; done
+  for f in $(am2 list 2>/dev/null | sed 's#.*/##'); do echo "$f" >> "$RS/rewake/rw/r9@$S2/woke"; done
+  mv "$C2" "$C2.off"
+  rm -f "$RS/rewake/rw/r9@$S1/pid" "$RS/rewake/rw/r9@$S2/pid" "$RS/rewake/rw/r9@$S2/error" "$RS/rewake/rw/r9@$S2/error.cleared" \
+    "$T/ha.ready" "$T/ha.go" "$T/hb.ready" "$T/hb.go" "$T/ha.out" "$T/hb.out"
+  rewake r9 RHOOK="$PH_A" PA_READY="$T/ha.ready" PA_GO="$T/ha.go" AGENT_MAILBOX_REWAKE_MAX=60 CCOUT="$T/ha.out" >/dev/null 2>&1 & pA=$!
+  n=0; while [ $n -lt 150 ] && [ ! -f "$T/ha.ready" ]; do sleep 0.1; n=$((n+1)); done
+  printf 'adapter=nosuchadapter\nstore=%s\nname=rw\n' "$T/store2" > "$C2"
+  rewake r9 RHOOK="$PH_A" PA_READY="$T/hb.ready" PA_GO="$T/hb.go" AGENT_MAILBOX_REWAKE_MAX=60 CCOUT="$T/hb.out" >/dev/null 2>&1 & pB=$!
+  n=0; while [ $n -lt 150 ] && [ ! -f "$T/hb.ready" ]; do sleep 0.1; n=$((n+1)); done
+  if [ -f "$T/ha.ready" ] && [ -f "$T/hb.ready" ]; then
+    : > "$T/ha.go"; wait "$pA"; : > "$T/hb.go"; wait "$pB"
+    grep -q nosuchadapter "$RS/rewake/rw/r9@$S2/error" 2>/dev/null &&
+      ok "of two overlapping hooks' errors the newer stays recorded when the older hook finishes first" ||
+      no "the older hook's error stayed recorded over the newer one" "$(cat "$RS/rewake/rw/r9@$S2/error" 2>&1)"
+    rm -f "$C2"
+    expect "so the older error recurring is announced" 2 "can't go on" rewake r9 AGENT_MAILBOX_REWAKE_MAX=5
+  else
+    no "paused hooks A and B reached their finish checkpoints (two errors)" "$(cat "$T/ha.out" "$T/hb.out" 2>/dev/null)"
+    kill_tree "$pA"; kill_tree "$pB"; wait "$pA" "$pB" 2>/dev/null; rm -f "$C2"
+  fi
+  mv "$C2.off" "$C2"
+  # (i) a record dated in the future (a clock that was ahead, then set back) doesn't silence errors: the error is
+  #     recorded once and not announced at every run after
+  mv "$C2" "$C2.off"
+  rm -f "$RS/rewake/rw/r9@$S1/pid" "$RS/rewake/rw/r9@$S2/pid" "$RS/rewake/rw/r9@$S2/error"
+  : > "$T/now"; fut=$(date -d '+1 hour' +%Y%m%d%H%M.%S 2>/dev/null || date -v+1H +%Y%m%d%H%M.%S)
+  touch -t "$fut" "$RS/rewake/rw/r9@$S2/error.cleared"
+  if [ "$RS/rewake/rw/r9@$S2/error.cleared" -nt "$T/now" ]; then
+    expect "an error is announced while a record is dated in the future" 2 "can't go on" rewake r9 AGENT_MAILBOX_REWAKE_MAX=5
+    out=$(RWMAX=5 rewake r9 AGENT_MAILBOX_REWAKE_MAX=5 2>&1)
+    printf '%s\n' "$out" | grep -q "can't go on" &&
+      no "the same error was announced again at the next run (a future-dated record silenced its recording)" "$out" ||
+      ok "and recorded, so the next run doesn't announce it again"
+  else
+    sk "a record dated in the future (touch -t can't set one here)"
+  fi
+  rm -f "$RS/rewake/rw/r9@$S2/error.cleared"
+  mv "$C2.off" "$C2"
 fi
 [ ! -e "$C2.off" ] || mv "$C2.off" "$C2"
 # a TERM landing in the multi-store parent after a store's run has committed its wake, before finish 2 runs, still
 # exits 2 with the error notice (otherwise finish 0 exits 0 with nothing printed, so the error is never announced)
 mkdir -p "$T/plug-ms/hooks"; [ -e "$T/plug-ms/bin" ] || ln -s "$P/bin" "$T/plug-ms/bin"
-[ -e "$T/plug-ms/adapters" ] || ln -s "$P/adapters" "$T/plug-ms/adapters"
+[ -L "$T/plug-ms/adapters" ] || ln -s "$P/adapters" "$T/plug-ms/adapters"
 PH_P="$T/plug-ms/hooks/claude-rewake.sh"
 awk '/\|\| finish 2;/ { sub(/\|\| finish 2;/, "|| { kill -TERM $$; finish 2; };") } { print }' \
   "$P/hooks/claude-rewake.sh" > "$PH_P"
