@@ -6,7 +6,8 @@
   longer exits 130 silently: if the push finished before the stop, the command updates its tracking ref and reports
   success; otherwise it stops at once with exit 4 (saying the change is saved locally and may or may not have reached
   the store, and not to resend), so a cancelled send isn't duplicated on retry or published silently on the next
-  command.**
+  command; a stop while publishing an earlier command's leftover likewise exits 4 saying this command wrote nothing, or
+  exits 130 once that leftover push finished before writing this command's own change.**
 
 ## 0.1.5 (2026-11-29)
 

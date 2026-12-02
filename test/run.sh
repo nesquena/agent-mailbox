@@ -2069,16 +2069,19 @@ EOF
   [ "$rc" = 0 ] && printf '%s\n' "$out" | grep -qx "consumed" &&
     ok "consume TERMed in post-receive exits 0 and prints consumed" ||
     no "consume TERMed in post-receive did not exit 0 (exit $rc)" "$out"
-  # 5. waiting on ad_lock and TERMed still exits 130 silently (poll for the lock-wait sleep child instead of a fixed sleep)
+  # 5. waiting on ad_lock and TERMed still exits 130 silently (wait on a deterministic sleep-wrapper marker, not pgrep,
+  #    so CPU load can't make TERM land on a startup subshell before ad_lock sets its trap)
   ld=$(find "$W/home-sp1/.local/state/agent-mailbox/locks" -maxdepth 1 -mindepth 1 -type d | head -n 1)
   printf '999999 %s other-host-sigtest\n' "$(date +%s)" > "$ld/lock"
-  rm -f "$T/p6"
+  mkdir -p "$T/slpbin"; REAL_SLEEP=$(command -v sleep)
+  printf '#!/bin/sh\n: > "%s"\nexec "%s" "$@"\n' "$T/in-lock-wait" "$REAL_SLEEP" > "$T/slpbin/sleep"
+  chmod +x "$T/slpbin/sleep"
+  rm -f "$T/p6" "$T/in-lock-wait"
   HOME="$W/home-sp1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
-    AGENT_MAILBOX_NAME= KILL_PID_FILE="$T/p6" \
+    AGENT_MAILBOX_NAME= KILL_PID_FILE="$T/p6" PATH="$T/slpbin:$PATH" \
     "$SH" -c 'echo $$ > "$KILL_PID_FILE"; exec "$@"' sh "$SH" "$CLI" list > "$T/lout" 2>&1 & wp=$!
-  i=0; while [ ! -s "$T/p6" ] && kill -0 "$wp" 2>/dev/null && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done
+  i=0; while [ ! -f "$T/in-lock-wait" ] && kill -0 "$wp" 2>/dev/null && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done
   lpid=$(cat "$T/p6" 2>/dev/null)
-  i=0; while [ -n "$lpid" ] && ! pgrep -P "$lpid" >/dev/null 2>&1 && kill -0 "$lpid" 2>/dev/null && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done
   kill -TERM "$lpid" 2>/dev/null; wait "$wp"; rc=$?
   rm -f "$ld/lock"
   [ "$rc" = 130 ] && [ ! -s "$T/lout" ] &&
@@ -2146,6 +2149,28 @@ EOF
       ok "group INT killing git commit after HEAD moved exits 4 with unpublished notice" ||
       no "group INT after git commit moved HEAD did not exit 4 (exit $rc)" "$out"
     as sp1 agents >/dev/null 2>&1
+    # 7b. group INT killing git commit BEFORE HEAD moves (guards ac_pre == ac_post check) -> exits 130, no unpublished commit
+    mkdir -p "$T/gprecmt"
+    cat > "$T/gprecmt/git" <<EOF
+#!/bin/sh
+case " \$* " in
+  (*" commit "*)
+    if [ -f "\$KILL_PID_FILE" ]; then
+      pg=\$(cat "\$KILL_PID_FILE")
+      rm -f "\$KILL_PID_FILE"
+      kill -INT -"\$pg" 2>/dev/null || :
+      exit 130
+    fi ;;
+esac
+exec '$REAL_GIT' "\$@"
+EOF
+    chmod +x "$T/gprecmt/git"
+    out=$(run_pg sp1 "$T/p8b" "$T/gprecmt" send sp2 sigprecmt "$T/m" 2>&1); rc=$?
+    aft=$(as sp1 agents 2>&1)
+    [ "$rc" = 130 ] && ! printf '%s\n' "$aft" | grep -q "publishing" &&
+      ! as sp2 list 2>/dev/null | grep -q -- '-sp1-sigprecmt\.md$' &&
+      ok "group INT killing git commit before HEAD moves exits 130 with no unpublished commit" ||
+      no "group INT before git commit moved HEAD misbehaved (exit $rc)" "out=[$out] aft=[$aft]"
     # 8. group TERM during update-ref after push landed (guards trap '' INT TERM HUP / M4): child inherits SIG_IGN so update-ref completes
     mkdir -p "$T/gupref"
     cat > "$T/gupref/git" <<EOF
@@ -2218,6 +2243,24 @@ EOF
     ! printf '%s\n' "$sp2l" | grep -q -- '-sp1-sigafterleft\.md$' &&
     ok "TERM during leftover push stops with 130 after publishing leftover, without sending the new command" ||
     no "TERM during leftover push did not stop before writing new command (exit $rc)" "out=[$out] sp2=[$sp2l]"
+  # 10b. group TERM during update-ref of a finished leftover push updates tracking ref AND stops with 130 before writing new command
+  if [ -n "$HAVE_PG" ]; then
+    printf '#!/bin/sh\nexit 1\n' > "$T/store.git/hooks/pre-receive"; chmod +x "$T/store.git/hooks/pre-receive"
+    fast sp1 send sp2 sigleft3 "$T/m" >/dev/null 2>&1 || :
+    rm -f "$T/store.git/hooks/pre-receive"
+    out=$(run_pg sp1 "$T/p12" "$T/gupref" send sp2 sigleftref "$T/m" 2>&1); rc=$?
+    cl1=$(find "$W/home-sp1/.local/state/agent-mailbox/checkouts" -maxdepth 1 -mindepth 1 -type d | head -n 1)
+    h_loc=$(git -C "$cl1" rev-parse HEAD 2>/dev/null)
+    h_trk=$(git -C "$cl1" rev-parse refs/remotes/origin/main 2>/dev/null)
+    sp2l=$(as sp2 list 2>&1)
+    [ "$rc" = 130 ] && [ -n "$h_loc" ] && [ "$h_loc" = "$h_trk" ] &&
+      printf '%s\n' "$sp2l" | grep -q -- '-sp1-sigleft3\.md$' &&
+      ! printf '%s\n' "$sp2l" | grep -q -- '-sp1-sigleftref\.md$' &&
+      ok "group TERM during leftover update-ref updates tracking ref and exits 130 without writing new command" ||
+      no "group TERM during leftover update-ref misbehaved (rc=$rc head=$h_loc trk=$h_trk)" "out=[$out] sp2=[$sp2l]"
+  else
+    sk "group TERM during leftover update-ref (neither perl POSIX::setsid nor setsid available)"
+  fi
   }
   section git-signal-push sec_git_signal_push git
 

@@ -498,17 +498,19 @@ ad_push() {
     [ -z "${ap_sig:-}" ] || { ad_sig_unpublished; exit 4; }
     [ "$pr" = 0 ] || { ad_unpublished "$(printf '%s\n' "$rerr" | ad_gist)"; exit 4; }
   done
-  # the push finished: ignore stop signals while updating the tracking ref and letting the caller report success (for a
-  # leftover push in ad_sync, restore the lock's 130 trap afterward and stop if a signal arrived, before the caller
-  # writes anything of its own)
-  trap '' INT TERM HUP
-  # what was pushed is now the store's branch, as far as this clone knows: recorded here, since a clone made from a
-  # store with no branch yet fetches it only on its next command. Then a branch deleted from the store before that is
-  # seen as deleted, not as one this clone has yet to publish
-  ad_git update-ref "refs/remotes/origin/$BRANCH" "$ap_h" 2>/dev/null || :
+  # the push finished: update the tracking ref with stop signals ignored in that child so a group signal cannot leave
+  # refs/remotes/origin/$BRANCH stale (a clone made from a store with no branch yet fetches it only on its next command,
+  # so a branch deleted from the store before that is seen as deleted, not as one this clone has yet to publish). For a
+  # leftover push in ad_sync, keep ap_sig trapping in the shell so a signal during update-ref still stops this command
+  # with exit 130 before it writes anything of its own; otherwise ignore signals in the shell too while the caller
+  # reports success
   if [ -n "${AD_LEFTOVER:-}" ]; then
+    ( trap '' INT TERM HUP; ad_git update-ref "refs/remotes/origin/$BRANCH" "$ap_h" 2>/dev/null || : )
     ad_sig_trap
     [ -z "${ap_sig:-}" ] || exit 130
+  else
+    trap '' INT TERM HUP
+    ad_git update-ref "refs/remotes/origin/$BRANCH" "$ap_h" 2>/dev/null || :
   fi
 }
 
