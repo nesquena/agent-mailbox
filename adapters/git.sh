@@ -442,11 +442,27 @@ ad_unpublished() {
     warn "this command wrote nothing: an earlier command's change is saved locally but not published ($1); re-run a command with the same name to publish it, then run this one again"
   else warn "written locally, not published ($1); re-run a command with the same name to publish it, don't resend"; fi
 }
+# ad_sig_unpublished: exit-4 notice when a stop signal interrupted commit or push. A group signal (Ctrl-C, timeout) can
+# kill git push after the store accepted the commit, so say the push may or may not have reached the store without
+# making another network call
+ad_sig_unpublished() {
+  if [ -n "${AD_LEFTOVER:-}" ]; then
+    warn "this command wrote nothing: an earlier command's change is saved locally and may or may not have reached the store (stopped by a signal); re-run a command with the same name to publish it if it didn't, then run this one again"
+  else warn "written locally, and the push may or may not have reached the store (stopped by a signal); re-run a command with the same name to publish it if it didn't, don't resend"; fi
+}
+# ad_sig_trap: stop-signal trap while holding or waiting on the clone lock
+ad_sig_trap() { trap 'exit 130' INT TERM HUP; }
 
 ad_push() {
+  # once a commit is saved locally, a stop signal during push must not exit 130 silently: catch it so a push that
+  # finished before the stop still updates the tracking ref and reports success, while an interrupted/failed push stops
+  # at once with exit 4 (don't resend) without retrying further
+  trap 'ap_sig=1' INT TERM HUP
+  [ -z "${ap_sig:-}" ] || { ad_sig_unpublished; exit 4; }
   # before creating a new branch on a store without one yet, check for refs that git's push refspec rules match in its place
   if ! ad_remote_has_branch; then
     ap_amb=$(ad_ambiguous_refs | awk '{ s = (s ? s ", " : "") $0 } END { print s }' | clean "$CAP")
+    [ -z "${ap_sig:-}" ] || { ad_sig_unpublished; exit 4; }
     [ -z "$ap_amb" ] || { ad_unpublished "store ref collides with refs/heads/$BRANCH ($ap_amb); remove $ap_amb from the store and try again"; exit 4; }
   fi
   n=0
@@ -464,6 +480,7 @@ ad_push() {
     if perr=$( ( LC_ALL=C && export LC_ALL && ad_git push -q ${ap_lease:+"$ap_lease"} origin "${ap_h}^{commit}:refs/heads/$BRANCH" ) 2>&1 ); then
       break
     fi
+    [ -z "${ap_sig:-}" ] || { ad_sig_unpublished; exit 4; }
     case $perr in
       (*"matches more than one"*)
         ap_amb=$(ad_ambiguous_refs | awk '{ s = (s ? s ", " : "") $0 } END { print s }' | clean "$CAP")
@@ -477,15 +494,27 @@ ad_push() {
     n=$((n+1))
     [ $n -lt 10 ] || { ad_unpublished "push failed 10 times: $(printf '%s\n' "$perr" | ad_gist)"; exit 4; }
     ad_jitter
+    [ -z "${ap_sig:-}" ] || { ad_sig_unpublished; exit 4; }
     rerr=$(ad_pull); pr=$?
     # (a clone whose history the store doesn't share: its own message says what to do, and what goes with the clone)
     [ "$pr" != 3 ] || die "$(printf '%s\n' "$rerr" | ad_gist)"
+    [ -z "${ap_sig:-}" ] || { ad_sig_unpublished; exit 4; }
     [ "$pr" = 0 ] || { ad_unpublished "$(printf '%s\n' "$rerr" | ad_gist)"; exit 4; }
   done
-  # what was pushed is now the store's branch, as far as this clone knows: recorded here, since a clone made from a
-  # store with no branch yet fetches it only on its next command. Then a branch deleted from the store before that is
-  # seen as deleted, not as one this clone has yet to publish
-  ad_git update-ref "refs/remotes/origin/$BRANCH" "$ap_h" 2>/dev/null || :
+  # the push finished: update the tracking ref with stop signals ignored in that child so a group signal cannot leave
+  # refs/remotes/origin/$BRANCH stale (a clone made from a store with no branch yet fetches it only on its next command,
+  # so a branch deleted from the store before that is seen as deleted, not as one this clone has yet to publish). For a
+  # leftover push in ad_sync, keep ap_sig trapping in the shell so a signal during update-ref still stops this command
+  # with exit 130 before it writes anything of its own; otherwise ignore signals in the shell too while the caller
+  # reports success
+  if [ -n "${AD_LEFTOVER:-}" ]; then
+    ( trap '' INT TERM HUP; ad_git update-ref "refs/remotes/origin/$BRANCH" "$ap_h" 2>/dev/null || : )
+    ad_sig_trap
+    [ -z "${ap_sig:-}" ] || exit 130
+  else
+    trap '' INT TERM HUP
+    ad_git update-ref "refs/remotes/origin/$BRANCH" "$ap_h" 2>/dev/null || :
+  fi
 }
 
 # ad_lock: take this clone's lock, held until the command exits (or ad_unlock), so commands under one name take turns
@@ -544,7 +573,7 @@ ad_lock() {
   # (the traps, and what they release, are set before the lock is taken, so a TERM the moment it's written still removes
   # it; ad_unlock removes it only while it holds this command's own line, so one another command holds is left alone)
   AD_LOCK=$lk AD_LOCKED=$mine
-  trap ad_unlock EXIT; trap 'exit 130' INT TERM HUP
+  trap ad_unlock EXIT; ad_sig_trap
   while :; do
     stale=""
     ad_take && break
@@ -621,7 +650,7 @@ ad_sync() {
     [ -n "$as_h" ] || return 0
     warn "publishing $(ad_git rev-list --count "$as_h") commit(s) left from an earlier command, to a store with no $BRANCH yet"
   fi
-  AD_LEFTOVER=1; ad_push; AD_LEFTOVER= AD_PUBLISHED=1
+  AD_LEFTOVER=1 ap_sig=""; ad_push; AD_LEFTOVER= AD_PUBLISHED=1 ap_sig=""
 }
 
 # ad_commit <message> <path>...: publish exactly these paths (added, changed or removed), nothing else
@@ -637,8 +666,19 @@ ad_commit() {
   # nothing to publish, not a failure; AD_UNCHANGED tells the caller
   # shellcheck disable=SC2086
   if ad_git diff --cached --quiet -- $keep; then AD_UNCHANGED=1; return 0; fi
+  # (catch stop signals around git commit too: a signal right as commit succeeds, or a group signal that kills git commit
+  # during foreground gc --auto after HEAD already moved, enters ad_push's exit-4 path instead of exiting 130 silently)
+  ac_pre=$(ad_head_oid) || ac_pre=""
+  ap_sig=""; trap 'ap_sig=1' INT TERM HUP
   # shellcheck disable=SC2086
-  ad_git commit -q -m "$msg" -- $keep >/dev/null || die "git commit failed"
+  if ! ad_git commit -q -m "$msg" -- $keep >/dev/null; then
+    if [ -n "$ap_sig" ]; then
+      ac_post=$(ad_head_oid) || ac_post=""
+      [ "$ac_post" != "$ac_pre" ] || { ad_sig_trap; exit 130; }
+    else
+      die "git commit failed"
+    fi
+  fi
   ad_push
 }
 
