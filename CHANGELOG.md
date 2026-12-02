@@ -7,6 +7,12 @@
   `send` silently, made the CLI think `ssh-keygen -Y` was missing (so mail went out unsigned), and dropped or emptied
   the wake hook's notices. The CLI and the hook now reset these options at startup.
 
+- **With the `dir` adapter, a stop signal (`INT`, `TERM` or `HUP`) arriving while `send` is writing or signing no longer
+  leaves `.tmp.<pid>` or orphaned `.sig` files in the recipient's inbox; once a `reply` or `send --consume` has
+  landed its new message, stop signals are ignored through the local removal(s) and final `"sent ..."` line so the
+  original message isn't silently left unconsumed; a `TERM` sent to the command alone now waits for a blocking signer
+  (a passphrase prompt or security-key touch) before stopping and cleaning up, while Ctrl-C still stops it at once.**
+
 - **With the git adapter, a stop signal (`INT`, `TERM` or `HUP`) arriving after a command has committed locally no
   longer exits 130 silently: if the push finished before the stop, the command updates its tracking ref and reports
   success; otherwise it stops at once with exit 4 (saying the change is saved locally and may or may not have reached
