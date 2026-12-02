@@ -6145,6 +6145,10 @@ hw() { i=0; while [ ! -s "$R/lh1.pid" ] && kill -0 "$1" 2>/dev/null && [ $i -lt 
 # hval <key>: that key's value in the record H; hfor <value> <key> <seconds>: wait until it is that value
 hval() { sed -n "s/^$1 //p" "$H" 2>/dev/null | head -n 1; }
 hfor() { i=0; while [ "$(hval "$2")" != "$1" ] && [ $i -lt $(($3 * 10)) ]; do sleep 0.1; i=$((i+1)); done; [ "$(hval "$2")" = "$1" ]; }
+# hsettled <pid> <seconds>: wait until the record is that watcher's write after its first poll (last_ok a time). With a
+# 600 s interval it then writes nothing more for 10 minutes, so a record planted after this stays as planted
+hset_() { [ "$(hval pid)" = "$1" ] && hval last_ok | grep -Eq '^[0-9]+$'; }
+hsettled() { i=0; while ! hset_ "$1" && [ $i -lt $(($2 * 10)) ]; do sleep 0.1; i=$((i+1)); done; hset_ "$1"; }
 # has <description> <pattern> / lacks <description> <pattern>: doctor's output (as lh1, or with the arguments in DA)
 # has a line matching it, or none
 has() { out=$(as lh1 $DA doctor 2>&1); printf '%s\n' "$out" | grep -Eq -- "$2" && ok "$1" || no "$1" "$out"; }
@@ -6160,7 +6164,7 @@ sid=$(ls "$R" 2>/dev/null | sed -n 's/^lh1@\(.*\)\.health$/\1/p' | head -n 1); H
 lacks "doctor reads no numbers from a record whose watcher has stopped" "polls every|isn't a running watcher"
 # stage 1: a running watcher's polls
 as lh1 watch 1 60 >/dev/null 2>&1 & j1=$!; jobs_="$jobs_ $j1"; hw "$j1"; p1=$hp
-if [ -n "$p1" ] && hfor "$p1" pid 10; then
+if [ -n "$p1" ] && hsettled "$p1" 10; then
   has "doctor says how a running watcher polls, and when it last reached the store" "^info it polls every 1 s, and last reached the store [0-9]+ s ago\$"
   [ "$(ls -l "$H" | cut -c1-10)" = "$(ls -l "$R/lh1.pid" | cut -c1-10)" ] && ok "the record has the pid files' permissions" ||
     no "the record's permissions aren't the pid files'" "$(ls -l "$R")"
@@ -6182,17 +6186,17 @@ if [ -n "$p1" ] && hfor "$p1" pid 10; then
 else no "the watcher never started, or never wrote its record, so stages 1 and 2 weren't tested" "$(ls -l "$R"; cat "$H" 2>&1)"; fi
 kill_tree "$j1"; wait "$j1" 2>/dev/null
 # a watcher that hasn't reached the store for more than 3 of its intervals may be stuck (a record made old by hand,
-# while a watcher with a 30 s interval sleeps); one whose record names a pid that isn't a running watcher is stale
-rm -f "$R"/lh1*.pid; as lh1 watch 30 60 >/dev/null 2>&1 & j2=$!; jobs_="$jobs_ $j2"; hw "$j2"; p2=$hp
-if [ -n "$p2" ] && hfor "$p2" pid 10; then
-  sed "s/^last_ok .*/last_ok $(( $(date +%s) - 100 ))/" "$H" > "$T/h" && mv "$T/h" "$H"
+# while a watcher with a 600 s interval sleeps); one whose record names a pid that isn't a running watcher is stale
+rm -f "$R"/lh1*.pid; as lh1 watch 600 900 >/dev/null 2>&1 & j2=$!; jobs_="$jobs_ $j2"; hw "$j2"; p2=$hp
+if [ -n "$p2" ] && hsettled "$p2" 20; then
+  sed "s/^last_ok .*/last_ok $(( $(date +%s) - 1900 ))/" "$H" > "$T/h" && mv "$T/h" "$H"
   has "doctor warns of a watcher that hasn't reached the store for over 3 polls" "^warn that's more than 3 polls ago: the watcher may be stuck"
-  sed "s/^last_ok .*/last_ok $(( $(date +%s) - 80 ))/" "$H" > "$T/h" && mv "$T/h" "$H"
+  sed "s/^last_ok .*/last_ok $(( $(date +%s) - 1700 ))/" "$H" > "$T/h" && mv "$T/h" "$H"
   lacks "but not before 3 polls have gone" "may be stuck"
   # (one stuck in its first poll has only its start to go by)
-  sed -e "s/^last_ok .*/last_ok -/" -e "s/^started .*/started $(( $(date +%s) - 100 ))/" "$H" > "$T/h" && mv "$T/h" "$H"
+  sed -e "s/^last_ok .*/last_ok -/" -e "s/^started .*/started $(( $(date +%s) - 1900 ))/" "$H" > "$T/h" && mv "$T/h" "$H"
   has "and of one stuck before it first reached the store, by when it started" "^warn it started [0-9]+ (s|min) ago, more than 3 polls ago: the watcher may be stuck"
-  sed "s/^started .*/started $(( $(date +%s) - 80 ))/" "$H" > "$T/h" && mv "$T/h" "$H"
+  sed "s/^started .*/started $(( $(date +%s) - 1700 ))/" "$H" > "$T/h" && mv "$T/h" "$H"
   lacks "(not before 3 polls have gone)" "may be stuck"
   sh -c 'exit 0' & dead=$!; wait "$dead"
   sed "s/^pid .*/pid $dead/" "$H" > "$T/h" && mv "$T/h" "$H"
@@ -6205,14 +6209,14 @@ if [ -n "$p2" ] && hfor "$p2" pid 10; then
   printf '%s\n' "$out" | grep -q "^info the watcher's health record doesn't name a pid, so it's stale\$" &&
     ! printf '%s' "$out" | LC_ALL=C grep -q "$esc" && ok "a record whose pid isn't a number is stale, and its bytes aren't printed" ||
     no "a record's pid that isn't a number was printed, or not called stale" "$(printf '%s\n' "$out" | LC_ALL=C sed -n l)"
-  printf 'pid %s\nstarted %s\ninterval 30\nlast_ok %s\nfails 3\nlast_error %s x%s[31mRED\001\n' "$p2" "$(date +%s)" "$(date +%s)" "$(date +%s)" "$esc" > "$H"
+  printf 'pid %s\nstarted %s\ninterval 600\nlast_ok %s\nfails 3\nlast_error %s x%s[31mRED\001\n' "$p2" "$(date +%s)" "$(date +%s)" "$(date +%s)" "$esc" > "$H"
   out=$(as lh1 doctor 2>&1)
   printf '%s\n' "$out" | grep -q '^warn its last 3 polls failed (x\\x1b\[31mRED\\x01, ' &&
     ! printf '%s' "$out" | LC_ALL=C grep -q "$esc" && ok "a failure's reason is printed escaped" ||
     no "a failure's reason was printed raw" "$(printf '%s\n' "$out" | LC_ALL=C sed -n l)"
   # a temp a stopped write left (planted here) goes when the watcher stops
   : > "$R/.lh1@$sid.health.tmp.$p2"
-else no "the 30 s watcher never started, or never wrote its record, so stuck and stale weren't tested" "$(ls -l "$R"; cat "$H" 2>&1)"; fi
+else no "the 600 s watcher never started, or never wrote its record after its first poll, so stuck and stale weren't tested" "$(ls -l "$R"; cat "$H" 2>&1)"; fi
 kill_tree "$j2"; wait "$j2" 2>/dev/null
 [ -z "$p2" ] || { [ ! -e "$R/.lh1@$sid.health.tmp.$p2" ] && ok "a stopped watcher removes its record's temp" || no "a stopped watcher left its record's temp" "$(ls -lA "$R")"; }
 # stage 3: mail a watcher reported, still waiting 10 minutes later, with nothing read, consumed or sent here since.
@@ -6265,15 +6269,15 @@ HOME="$W/home-lh1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_NAME= CLAUDE_C
 HOME="$W/home-lh1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_NAME= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_SESSION=hs1 "$SH" "$CLI" --config "$T/c2" watch --also 1 1 >/dev/null 2>&1
 [ "$(ls "$R" | grep -c '^lh1@.*\.health$')" = 2 ] && [ -f "$H" ] && ok "watching two stores keeps a record for each" || no "two stores didn't get a record each" "$(ls -l "$R")"
 # a record whose pid is a running watcher, but the other store's, isn't read as this store's (as after a pid's reuse)
-as lh1 watch 30 60 >/dev/null 2>&1 & j3=$!; as lh1 --config "$T/c2" watch 30 60 >/dev/null 2>&1 & j4=$!; jobs_="$jobs_ $j3 $j4"
+as lh1 watch 600 900 >/dev/null 2>&1 & j3=$!; as lh1 --config "$T/c2" watch 600 900 >/dev/null 2>&1 & j4=$!; jobs_="$jobs_ $j3 $j4"
 i=0; while { [ ! -s "$R/lh1@$sid.pid" ] || [ "$(ls "$R" | grep -c '^lh1@.*\.pid$')" -lt 2 ]; } && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done
 p3=$(cut -d' ' -f1 "$R/lh1@$sid.pid" 2>/dev/null); p4=""
 for f in "$R"/lh1@*.pid; do [ "$f" = "$R/lh1@$sid.pid" ] || p4=$(cut -d' ' -f1 "$f" 2>/dev/null); done
-if [ -n "$p3" ] && [ -n "$p4" ] && hfor "$p3" pid 10; then
+if [ -n "$p3" ] && [ -n "$p4" ] && hsettled "$p3" 20; then
   sed "s/^pid .*/pid $p4/" "$H" > "$T/h" && mv "$T/h" "$H"
   has "a record naming the other store's running watcher is called stale" "^info the watcher's health record names pid $p4, which isn't this store's running watcher, so it's stale\$"
   lacks "(and its numbers aren't reported)" "polls every"
-else no "the two 30 s watchers never started, so a record naming the other store's watcher wasn't tested" "$(ls -l "$R")"; fi
+else no "the two 600 s watchers never started, so a record naming the other store's watcher wasn't tested" "$(ls -l "$R")"; fi
 kill_tree "$j3"; kill_tree "$j4"; wait "$j3" "$j4" 2>/dev/null
 # a record that can't be written changes nothing: the same output and status, nothing on stderr, and no temp left.
 # For watch, a folder stands at its record's path (watch writes its pid files in run/, so run/ itself stays writable);
