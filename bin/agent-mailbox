@@ -1698,6 +1698,57 @@ doctor)
       fi
     fi
   fi
+  # report the CLI version each configured Claude Code wake hook runs, warning when it is older than this CLI
+  # (read-only and local: never executes the hook or target CLI, never changes doctor's exit status)
+  # ceiling: a plain-text scan of the user settings files for an absolute path ending in hooks/claude-rewake.sh; a
+  # path written with $HOME or ~, or set in project or managed settings, isn't found; parse the hook commands if
+  # those setups need covering
+  cdir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+  hook_list=$(
+    for sf in "$cdir/settings.json" "$cdir/settings.local.json"; do
+      [ -f "$sf" ] && [ -r "$sf" ] || continue
+      LC_ALL=C grep -Eo '["'\'']/[^"'\''\\]*hooks/claude-rewake\.sh|/[^[:space:]"'\''\\]*hooks/claude-rewake\.sh' "$sf" 2>/dev/null |
+        LC_ALL=C sed 's/^["'\'']//'
+    done
+  )
+  seen_hooks=""
+  while IFS= read -r hp; do
+    [ -n "$hp" ] && [ -f "$hp" ] && [ -r "$hp" ] || continue
+    pd=$(CDPATH= cd -P -- "$(dirname -- "$hp")/.." 2>/dev/null && pwd -P) || continue
+    hcli="$pd/bin/agent-mailbox"
+    hkey=$(real "$hcli" 2>/dev/null || printf '%s' "$hcli")
+    case "$NL$seen_hooks$NL" in (*"$NL$hkey$NL"*) continue ;; esac
+    seen_hooks="$seen_hooks$NL$hkey"
+    hcdisp=$(printf '%s' "$hcli" | clean "$CAP")
+    if [ -n "$SELF" ] && [ "$hkey" = "$SELF" ]; then
+      printf 'info wake hook runs this CLI (%s) at %s\n' "$VERSION" "$hcdisp"
+      continue
+    fi
+    hver=""
+    [ -f "$hcli" ] && [ -r "$hcli" ] &&
+      hver=$(sed -n 's/^VERSION=\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)$/\1/p' "$hcli" 2>/dev/null | head -n 1)
+    if [ -z "$hver" ]; then
+      printf "info wake hook at %s: can't tell which CLI version it runs\n" "$hcdisp"
+      continue
+    fi
+    if awk -v a="$hver" -v b="$VERSION" 'BEGIN {
+      na = split(a, x, "."); nb = split(b, y, "."); n = (na > nb ? na : nb)
+      for (i = 1; i <= n; i++) {
+        xi = (i <= na ? x[i] + 0 : 0); yi = (i <= nb ? y[i] + 0 : 0)
+        if (xi < yi) exit 0; if (xi > yi) exit 1
+      }
+      exit 1 }'; then
+      # the clone's path as one shell word, ready to paste; a path cleaning would change isn't printed
+      if [ "$(printf '%s' "$pd" | clean "$CAP")" = "$pd" ]; then hup="git -C $(word "$pd") pull --ff-only"
+      else hup="git pull --ff-only in that clone"; fi
+      printf 'warn wake hook runs an older CLI at %s (%s; this CLI is %s): fast-forward that clone (%s)\n' \
+        "$hcdisp" "$hver" "$VERSION" "$hup"
+    else
+      printf 'info wake hook runs CLI %s at %s\n' "$hver" "$hcdisp"
+    fi
+  done <<EOF
+$hook_list
+EOF
   exit $ok ;;
 help|-h|--help) sed -n '2,/^set -u$/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//' ;;
 *) die "unknown command '$cmd' (try: agent-mailbox help)" ;;
