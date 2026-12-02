@@ -19,6 +19,7 @@ case "$ref" in (-*) die "ref must not start with '-': $ref" ;; esac
 
 command -v git >/dev/null 2>&1 || die "git is required but not installed"
 command -v zip >/dev/null 2>&1 || die "zip is required but not installed"
+command -v unzip >/dev/null 2>&1 || die "unzip is required but not installed"
 command -v tar >/dev/null 2>&1 || die "tar is required but not installed"
 command -v sha256sum >/dev/null 2>&1 || command -v shasum >/dev/null 2>&1 ||
   die "sha256sum or shasum is required but neither is installed"
@@ -29,6 +30,8 @@ repo=$(CDPATH= cd -P -- "$(dirname "$0")/.." && pwd -P) && [ -n "$repo" ] ||
 # never inherit a caller's GIT_DIR / GIT_WORK_TREE
 # shellcheck disable=SC2046
 unset $(git rev-parse --local-env-vars 2>/dev/null)
+# nor tar's, zip's or unzip's default options
+unset TAR_OPTIONS ZIPOPT ZIP UNZIP
 
 commit=$(git -C "$repo" rev-parse --verify "${ref}^{commit}" 2>/dev/null) ||
   die "can't resolve commit for '$ref'"
@@ -51,7 +54,7 @@ tmp=$(CDPATH= cd -P -- "$tmp" && pwd -P) && [ -n "$tmp" ] || die "can't resolve 
 trap 'rm -rf "$tmp"' EXIT
 trap 'exit 130' INT TERM HUP
 
-# the scripts must keep LF line ends whatever the builder's git settings
+# the builder's line-end settings don't apply (the check below refuses any other change to the files)
 git -c core.autocrlf=false -c core.eol=lf -C "$repo" archive --format=tar -o "$tmp/tree.tar" "${commit}^{commit}" ||
   die "git archive failed for $commit"
 mkdir -p "$tmp/stage" || die "can't create staging folder"
@@ -69,6 +72,25 @@ zip_tmp="$tmp/$zip_name"
 out_zip="${out_abs%/}/$zip_name"
 
 (cd "$tmp/stage" && zip -q -r "$zip_tmp" .) || die "zip failed"
+
+# the zip must hold exactly the commit's files, byte for byte (bin/ as cli/, without what's dropped above), so that
+# nothing in the builder's setup (a git attribute such as eol=crlf or export-ignore, a tar or zip setting) changes
+# what ships without an error. Links and submodules are refused
+gd=$(git -C "$repo" rev-parse --absolute-git-dir) && [ -n "$gd" ] || die "can't find the git folder of $repo"
+git -C "$repo" ls-tree -r "$commit" > "$tmp/tree.txt" || die "git ls-tree failed for $commit"
+awk -F '\t' '{ split($1, m, " ") }
+  $2 ~ /^(test|\.github|scripts)\// || $2 == "install.sh" { next }
+  m[1] != "100644" && m[1] != "100755" { bad = 1 }
+  { p = $2; sub(/^bin\//, "cli/", p); print p " " m[3] }
+  END { exit bad }' "$tmp/tree.txt" > "$tmp/want.raw" || die "$commit has a link or submodule, which the zip can't hold"
+mkdir "$tmp/check" && (cd "$tmp/check" && unzip -q "$zip_tmp") || die "can't unzip the built zip to check it"
+(cd "$tmp/check" && find . ! -type d -print) | sed 's|^\./||' > "$tmp/have.names" &&
+  (cd "$tmp/check" && git --git-dir="$gd" hash-object --no-filters --stdin-paths) < "$tmp/have.names" > "$tmp/have.sha" &&
+  paste -d ' ' "$tmp/have.names" "$tmp/have.sha" | LC_ALL=C sort > "$tmp/have.txt" &&
+  LC_ALL=C sort "$tmp/want.raw" > "$tmp/want.txt" || die "can't check the built zip"
+cmp -s "$tmp/want.txt" "$tmp/have.txt" ||
+  die "the zip doesn't match the files of $commit (first difference: $(LC_ALL=C comm -3 "$tmp/want.txt" "$tmp/have.txt" |
+    head -n 1 | tr -d '\t' | cut -d ' ' -f 1)): a git attribute or a tar or zip setting changed them; build from a clone without it"
 mv -f -- "$zip_tmp" "$out_zip" || die "can't move zip to $out_zip"
 
 sum=$(if command -v sha256sum >/dev/null 2>&1; then sha256sum < "$out_zip"; else shasum -a 256 < "$out_zip"; fi | awk '{ print $1 }')

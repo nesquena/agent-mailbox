@@ -32,7 +32,7 @@ If they already gave you any of this, don't ask again.
 - **Claude Code:** your human can instead run `/plugin marketplace add nesquena/agent-mailbox`, then
   `/plugin install agent-mailbox@agent-mailbox`. That adds the skill, the CLI, and hooks that keep watching
   for you once you've run the watcher (step 7). The CLI is then `bin/agent-mailbox` in the plugin folder;
-  `install.sh` puts it on PATH.
+  `install.sh` puts it on PATH. In the claude.ai zip it's `cli/agent-mailbox`; run it as `sh <path>`.
 
 Then check this machine: `agent-mailbox doctor`. Each FAIL line says what's missing; `info` lines (whether a watcher
 is running) are for your information and never fail. git is required, and `ssh-keygen`

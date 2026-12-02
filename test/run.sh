@@ -8782,6 +8782,21 @@ if command -v zip >/dev/null 2>&1 && command -v unzip >/dev/null 2>&1 &&
   else
     no "claude-ai-package.sh with core.autocrlf=true built CRLF scripts or failed"
   fi
+  # a git attribute that changes the files makes the build fail rather than ship them
+  printf '* text eol=crlf\n' > "$T/crlf.attributes"
+  printf '[core]\n\tattributesFile = %s\n' "$T/crlf.attributes" > "$T/crlfattr.gitconfig"
+  expect "claude-ai-package.sh refuses a zip that git attributes changed" 1 "doesn't match the files of" \
+    env TMPDIR="$T/tmp" GIT_CONFIG_GLOBAL="$T/crlfattr.gitconfig" "$SH" "$PKG" HEAD "$T/out-attr"
+  [ ! -e "$T/out-attr/agent-mailbox-$ver-claude-ai.zip" ] && ok "claude-ai-package.sh leaves no zip when it refuses" ||
+    no "claude-ai-package.sh left a zip it refused"
+  # tar's and zip's default options from the environment don't change what's packed
+  if env TMPDIR="$T/tmp" ZIPOPT='-x cli/*' TAR_OPTIONS=--exclude=hooks "$SH" "$PKG" HEAD "$T/out-opts" >/dev/null 2>&1 &&
+     unzip -l "$T/out-opts/agent-mailbox-$ver-claude-ai.zip" > "$T/opts.list" 2>&1 &&
+     grep -q ' cli/agent-mailbox$' "$T/opts.list" && grep -q ' hooks/claude-rewake\.sh$' "$T/opts.list"; then
+    ok "claude-ai-package.sh ignores ZIPOPT and TAR_OPTIONS"
+  else
+    no "claude-ai-package.sh with ZIPOPT and TAR_OPTIONS failed or dropped files" "$(cat "$T/opts.list" 2>&1)"
+  fi
   pout=$(TMPDIR="$T/tmp" "$SH" "$PKG" HEAD "$T/out" 2>&1); prc=$?
   Z="$(CDPATH= cd -P -- "$T/out" && pwd -P)/agent-mailbox-$ver-claude-ai.zip"
   if [ "$prc" = 0 ] && [ -f "$Z" ]; then
