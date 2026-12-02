@@ -1488,7 +1488,7 @@ EOF
   : > "$cl1/.git/HEAD"
   out=$(HOME="$T/p1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
     "$SH" "$CLI" agents 2>&1); rc=$?
-  [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "is damaged: remove it and run again" &&
+  [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "is damaged: remove it and run again; anything it hadn't published goes with it" &&
     [ "$(git -C "$T/p1" rev-parse HEAD)" = "$p1_head" ] &&
     [ "$(git -C "$T/p1" diff --cached --name-only)" = "base.txt" ] &&
     [ "$(cat "$T/p1/base.txt")" = "staged" ] &&
@@ -1507,11 +1507,52 @@ EOF
   : > "$cl2/.git/HEAD"
   out=$(HOME="$T/p2" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
     "$SH" "$CLI" agents 2>&1); rc=$?
-  [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "is damaged: remove it and run again" &&
+  [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "is damaged: remove it and run again; anything it hadn't published goes with it" &&
     [ "$(git -C "$T/p2" ls-files)" = ".myrc" ] &&
     ok "a damaged clone inside an unborn parent git repo fails cleanly without emptying its index" ||
     no "a damaged clone emptied the unborn parent repo's index or didn't report damaged (exit $rc)" \
       "out=[$out] ls-files=[$(git -C "$T/p2" ls-files)]"
+  # case 3: damaged clone under a state path containing ':' (where GIT_CEILING_DIRECTORIES can't be set)
+  mkdir -p "$T/p3"
+  git -C "$T/p3" init -q
+  git -C "$T/p3" config user.name p; git -C "$T/p3" config user.email p@example.invalid
+  echo base > "$T/p3/base.txt"; git -C "$T/p3" add base.txt; git -C "$T/p3" commit -q -m base
+  git -C "$T/p3" tag keep-tag
+  echo staged > "$T/p3/base.txt"; git -C "$T/p3" add base.txt
+  p3_head=$(git -C "$T/p3" rev-parse HEAD)
+  HOME="$T/p3" XDG_CONFIG_HOME= XDG_STATE_HOME="$T/p3/st:1" AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+    "$SH" "$CLI" setup --store "$T/store.git" --name fi7 >/dev/null
+  HOME="$T/p3" XDG_CONFIG_HOME= XDG_STATE_HOME="$T/p3/st:1" AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+    "$SH" "$CLI" agents >/dev/null 2>&1
+  cl3=$(find "$T/p3/st:1/agent-mailbox/checkouts" -maxdepth 1 -mindepth 1 -type d | head -n 1)
+  : > "$cl3/.git/HEAD"
+  out=$(HOME="$T/p3" XDG_CONFIG_HOME= XDG_STATE_HOME="$T/p3/st:1" AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+    "$SH" "$CLI" agents 2>&1); rc=$?
+  [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "is damaged: remove it and run again; anything it hadn't published goes with it" &&
+    [ "$(git -C "$T/p3" rev-parse HEAD)" = "$p3_head" ] &&
+    [ "$(git -C "$T/p3" diff --cached --name-only)" = "base.txt" ] &&
+    [ "$(cat "$T/p3/base.txt")" = "staged" ] &&
+    git -C "$T/p3" show-ref -q --verify refs/tags/keep-tag &&
+    ok "a damaged clone under a state path with ':' fails cleanly without touching the parent repo" ||
+    no "a damaged clone under a ':' state path touched the parent repo or didn't report damaged (exit $rc)" \
+      "out=[$out] diff=[$(git -C "$T/p3" diff --cached --name-only)] tag=[$(git -C "$T/p3" tag)]"
+  # case 4: git keeps its usual repository-ownership check on clones owned by another account
+  if [ "$(id -u)" = 0 ]; then
+    mkdir -p "$T/p4"
+    HOME="$T/p4" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+      "$SH" "$CLI" setup --store "$T/store.git" --name fi8 >/dev/null
+    HOME="$T/p4" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+      "$SH" "$CLI" agents >/dev/null 2>&1
+    cl4=$(find "$T/p4/.local/state/agent-mailbox/checkouts" -maxdepth 1 -mindepth 1 -type d | head -n 1)
+    chown -R 1000:1000 "$cl4"
+    out=$(HOME="$T/p4" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+      GIT_CONFIG_NOSYSTEM=1 "$SH" "$CLI" agents 2>&1); rc=$?
+    [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "dubious ownership" &&
+      ok "a clone owned by another account is refused by git's repository-ownership check" ||
+      no "a clone owned by another account wasn't refused with dubious ownership (exit $rc)" "out=[$out]"
+  else
+    sk "a clone owned by another account is refused by git's repository-ownership check (not root)"
+  fi
   }
   section git-first-init sec_git_first_init git
   sec_git_foreign_history() {
