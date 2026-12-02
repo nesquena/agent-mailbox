@@ -390,6 +390,29 @@ EOF
   lacks 'git -C'
 }
 
+@test "wake hook clone check never executes git config (core.fsmonitor) and supports worktree .git files" {
+  local cc="$T/cc-nogit" hdir="$T/copy-fsmon" wt="$T/copy-wt" mark="$T/fsmon-ran"
+  mkdir -p "$cc" "$hdir/hooks" "$hdir/bin" "$wt/hooks" "$wt/bin"
+  git init -q "$hdir"
+  git -C "$hdir" config core.fsmonitor "touch '$mark'"
+  printf 'gitdir: %s/.git/worktrees/copy-wt\n' "$hdir" > "$wt/.git"
+  : > "$hdir/hooks/claude-rewake.sh"; : > "$wt/hooks/claude-rewake.sh"
+  printf '#!/bin/sh\nVERSION=0.1.4\n' > "$hdir/bin/agent-mailbox"
+  printf '#!/bin/sh\nVERSION=0.1.4\n' > "$wt/bin/agent-mailbox"
+  rm -f "$mark"
+  cat > "$cc/settings.json" <<EOF
+{"hooks":{"Stop":[{"hooks":[
+  {"type":"command","command":"sh '$hdir/hooks/claude-rewake.sh'"},
+  {"type":"command","command":"sh '$wt/hooks/claude-rewake.sh'"}
+]}]}}
+EOF
+  doctor CLAUDE_CONFIG_DIR="$cc"
+  passes
+  [ ! -e "$mark" ]
+  has "^warn wake hook runs an older CLI at .*copy-fsmon/bin/agent-mailbox \(0\.1\.4; this CLI is .*\): fast-forward that clone \(git -C .*copy-fsmon'? pull --ff-only\)$"
+  has "^warn wake hook runs an older CLI at .*copy-wt/bin/agent-mailbox \(0\.1\.4; this CLI is .*\): fast-forward that clone \(git -C .*copy-wt'? pull --ff-only\)$"
+}
+
 @test "wake hook whose CLI is missing or unreadable reports can't tell as info, no warning" {
   local cc="$T/cc-unread" udir="$T/copy-unread" mdir="$T/copy-missing"
   mkdir -p "$cc" "$udir/hooks" "$udir/bin" "$mdir/hooks"

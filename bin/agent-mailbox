@@ -1742,15 +1742,16 @@ doctor)
         if (xi < yi) exit 0; if (xi > yi) exit 1
       }
       exit 1 }'; then
-      # the clone's path as one shell word, ready to paste, only when pd is its own git clone and clean leaves it
-      # unchanged (no line break, control byte or cap); otherwise print the generic instruction
+      # the clone's path as one shell word, ready to paste, only when pd is its own git clone (a non-symlink .git dir
+      # with HEAD, or a worktree .git file) and clean leaves it unchanged (no line break, control byte or cap); checked
+      # directly without running git in an unowned folder so nothing in its config can run a command
       hup="git pull --ff-only in that clone"
       case "$pd" in
         (*"$NL"*) ;;
-        (*) if [ "$(printf '%s' "$pd" | clean "$CAP")" = "$pd" ]; then
-              gt=$(unset GIT_DIR GIT_WORK_TREE; git -C "$pd" rev-parse --show-toplevel 2>/dev/null) || gt=""
-              [ -z "$gt" ] || gt=$(CDPATH= cd -P -- "$gt" 2>/dev/null && pwd -P) || gt=""
-              [ "$gt" != "$pd" ] || hup="git -C $(word "$pd") pull --ff-only"
+        (*) if [ ! -L "$pd/.git" ] && { { [ -d "$pd/.git" ] && [ -f "$pd/.git/HEAD" ]; } ||
+                 { [ -f "$pd/.git" ] && head -n 1 "$pd/.git" 2>/dev/null | LC_ALL=C grep -Eq '^gitdir: '; }; } &&
+               [ "$(printf '%s' "$pd" | clean "$CAP")" = "$pd" ]; then
+              hup="git -C $(word "$pd") pull --ff-only"
             fi ;;
       esac
       printf 'warn wake hook runs an older CLI at %s (%s; this CLI is %s): fast-forward that clone (%s)\n' \
