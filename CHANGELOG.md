@@ -6,10 +6,13 @@
   woken the agent.** `watch` keeps a health record beside its pid files (`run/<name>@<store id>.health` in the state
   folder): when it last reached the store, how many polls in a row have failed and why, and when it last reported mail.
   `read`, `consume` and `send` record when they last ran (`run/<name>@<store id>.activity`). `doctor` warns when no
-  poll of a running watcher has ended, reaching the store or failing to, for more than 3 of its intervals, shows failed polls while `watch` is still
-  retrying (before it gives up after 10), and warns when mail reported more than 10 minutes ago is still waiting with
-  nothing read, consumed or sent here since. The records are advisory: one that can't be written never changes a command's output
-  or exit status.
+  poll of a running watcher has ended, reaching the store or failing to, for more than 3 of its intervals; shows
+  failed polls while `watch` is still retrying (before it gives up after 10); and warns when mail reported more than
+  10 minutes ago is still waiting with nothing read, consumed or sent here since. The records are advisory: one that
+  can't be written never changes a command's output or exit status.
+- **The git adapter now ignores global git signing settings (`commit.gpgsign`, `push.gpgSign`, `tag.gpgSign`), so
+  `init`, `register`, `update`, `send`, `reply`, `consume`, and rebases no longer fail, prompt for a personal signing
+  key, or sign mailbox commits with your personal key when commit or push signing is enabled in `~/.gitconfig`.**
 
 ## 0.1.5 (2026-11-29)
 
