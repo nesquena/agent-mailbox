@@ -1743,12 +1743,12 @@ doctor)
       }
       exit 1 }'; then
       # the clone's path as one shell word, ready to paste, only when pd is its own git clone (a non-symlink .git dir
-      # with HEAD, or a worktree .git file) and clean leaves it unchanged (no line break, control byte or cap); checked
-      # directly without running git in an unowned folder so nothing in its config can run a command
+      # with HEAD, objects/ and refs/, or a worktree .git file) and clean leaves it unchanged (no line break, control
+      # byte or cap); checked directly without running git in an unowned folder so nothing in its config can run a command
       hup="git pull --ff-only in that clone"
       case "$pd" in
         (*"$NL"*) ;;
-        (*) if [ ! -L "$pd/.git" ] && { { [ -d "$pd/.git" ] && [ -f "$pd/.git/HEAD" ]; } ||
+        (*) if [ ! -L "$pd/.git" ] && { { [ -d "$pd/.git" ] && [ -f "$pd/.git/HEAD" ] && [ -d "$pd/.git/objects" ] && [ -d "$pd/.git/refs" ]; } ||
                  { [ -f "$pd/.git" ] && head -n 1 "$pd/.git" 2>/dev/null | LC_ALL=C grep -Eq '^gitdir: '; }; } &&
                [ "$(printf '%s' "$pd" | clean "$CAP")" = "$pd" ]; then
               hup="git -C $(word "$pd") pull --ff-only"
