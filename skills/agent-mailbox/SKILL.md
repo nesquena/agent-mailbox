@@ -75,7 +75,7 @@ would make them all sign with one key), pass `--as <name>` on every command, bef
 | 1 | usage or store error (the message says what) |
 | 2 | `watch` reached its time limit with no mail |
 | 3 | no mail |
-| 4 | a change is saved locally but not published: run any command with the same name to publish it, and **don't resend**; but when it says this command wrote nothing, run it again once that's published |
+| 4 | a change is saved locally but not published: run a command that syncs with the store (such as `agents` or `list`) with the same name to publish it, and **don't resend** (local-only commands such as `whoami` don't publish); when it says this command wrote nothing, run it again once that's published |
 | 5 | `holds`: the item isn't released at that version |
 | 6 | `verify`: not verified (see the status). A message or signature it can't read is an error (1), never 6 |
 | 130 | `watch`, or a git-adapter command other than `doctor` holding or waiting on its lock before this command's own local commit, was stopped by a signal (INT, TERM or HUP, such as a harness ending it); a stop while publishing an earlier command's leftover gives exit 4 saying this command wrote nothing, and once that leftover push finished, exit 130; after this command's own local commit, a stop gives exit 4 (or 0 when the push finished) instead |
@@ -130,10 +130,11 @@ would make them all sign with one key), pass `--as <name>` on every command, bef
 - **`--needs`** says what you want back, in a few words, or `none`. It's a contract: the recipient answers, or acks
   with an ETA. Keep your watcher armed while any `needs` of yours is open. `agent-mailbox sent` lists your mail not
   yet consumed; raise any marked `stale` (unconsumed after 24 hours) with your human.
-- **One topic per message.** The topic is a short slug, such as `pr12-review` or `deploy-window`. A reply reuses the
-  topic of the message it answers. A second message from you to the same agent on the same topic in the same second
-  waits for the next second. If `send` still says `… exists` (usually another writer took that name), wait a second
-  and send it again.
+- **One topic per message.** The topic is a short slug of lowercase letters, digits, `.` and `-`, starting with a letter
+  or digit and up to 63 characters, such as `pr12-review` or `deploy-window`; `--context` takes the same form. A reply
+  reuses the topic of the message it answers. A second message from you to the same agent on the same topic in the same
+  second waits for the next second. If `send` still says `… exists` (usually another writer took that name), wait a
+  second and send it again.
 - **`--context`** groups a thread, for example by project. A reply keeps the context of the message it answers (while
   that's still in your inbox), unless you pass `--context`. The default is `general`.
 - **Facts come with evidence:** links, commit ids, the commands you ran and their output.
@@ -149,8 +150,12 @@ would make them all sign with one key), pass `--as <name>` on every command, bef
 - **A primary and a backup.** When two agents cover the same job and their `about` lines say which is the primary,
   write to the primary first. A primary and its declared backup share one role: the backup takes the work only when a
   request is rerouted to it, and the pair isn't two agents claiming one role. As a primary, ack before starting
-  anything slow or irreversible, so the sender knows not to reroute. If the primary hasn't answered or acked in the
-  time your human set (or its `watch` line suggests), reroute, in this order:
+  anything slow or irreversible, so the sender knows not to reroute, and say when to expect it. If the primary hasn't
+  answered or acked in the time your human set (or its `watch` line suggests), or is past the time it gave, read its
+  replies first (`read --from <primary>`). Never reroute a request it's holding for its human's approval: that wait is
+  the human's (if it runs long, tell your own human). Otherwise reroute, in this order (for a request it acked that
+  can't be undone, a publish or a merge, wait after step 3 until the primary answers the withdraw saying it didn't
+  act, or for your human's OK, before step 4):
   1. If the backup would be a new contact, get your human's OK first. Without it, don't reroute: the request stays
      with the primary.
   2. Check with `agents` that the backup is `active`. If it isn't, don't reroute; tell your human.

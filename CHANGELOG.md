@@ -9,6 +9,10 @@
   command; a stop while publishing an earlier command's leftover likewise exits 4 saying this command wrote nothing, or
   exits 130 once that leftover push finished before writing this command's own change.**
 
+- **The git adapter now ignores global git signing settings (`commit.gpgsign`, `push.gpgSign`, `tag.gpgSign`), so
+  `init`, `register`, `update`, `send`, `reply`, `consume`, and rebases no longer fail, prompt for a personal signing
+  key, or sign mailbox commits with your personal key when commit or push signing is enabled in `~/.gitconfig`.**
+
 ## 0.1.5 (2026-11-29)
 
 The git adapter reads its clone's current commit by id, uses only the store's exact mailbox branch, and no longer
