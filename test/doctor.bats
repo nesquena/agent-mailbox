@@ -303,7 +303,7 @@ EOF
 EOF
   doctor CLAUDE_CONFIG_DIR="$cc"
   passes
-  has "^warn wake hook runs an older CLI at .*copy-oldver/bin/agent-mailbox \(0\.1\.4; this CLI is $curver\): fast-forward that clone \(git -C .*copy-oldver'? pull --ff-only\)$"
+  has "^warn wake hook runs an older CLI at .*copy-oldver/bin/agent-mailbox \(0\.1\.4; this CLI is $curver\): fast-forward that clone \(git --git-dir=.*copy-oldver/\.git'? --work-tree=.*copy-oldver'? pull --ff-only\)$"
 }
 
 @test "wake hook at a newer CLI is info; an older clone's update command is pasteable or left out" {
@@ -325,7 +325,7 @@ EOF
   doctor CLAUDE_CONFIG_DIR="$cc"
   passes
   has "^info wake hook runs CLI ${nver//./\\.} at .*copy-newer/bin/agent-mailbox$"
-  has "\(0\.0\.9; this CLI is .*\): fast-forward that clone \(git -C '.*/my copy' pull --ff-only\)$"
+  has "\(0\.0\.9; this CLI is .*\): fast-forward that clone \(git --git-dir='.*/my copy/\.git' --work-tree='.*/my copy' pull --ff-only\)$"
   has "\(0\.0\.8; this CLI is .*\): fast-forward that clone \(git pull --ff-only in that clone\)$"
   case "$output" in (*"$(printf '\033')"*) false ;; esac
 }
@@ -349,9 +349,28 @@ EOF
 EOF
   doctor CLAUDE_CONFIG_DIR="$cc"
   passes
-  has "^warn wake hook runs an older CLI at .*abs-sh/bin/agent-mailbox \(0\.1\.4; this CLI is .*\): fast-forward that clone \(git -C .*abs-sh'? pull --ff-only\)$"
-  has "^warn wake hook runs an older CLI at .*abs-env/bin/agent-mailbox \(0\.1\.4; this CLI is .*\): fast-forward that clone \(git -C .*abs-env'? pull --ff-only\)$"
-  has "^warn wake hook runs an older CLI at .*abs-quoted/bin/agent-mailbox \(0\.1\.4; this CLI is .*\): fast-forward that clone \(git -C .*abs-quoted'? pull --ff-only\)$"
+  has "^warn wake hook runs an older CLI at .*abs-sh/bin/agent-mailbox \(0\.1\.4; this CLI is .*\): fast-forward that clone \(git --git-dir=.*abs-sh/\.git'? --work-tree=.*abs-sh'? pull --ff-only\)$"
+  has "^warn wake hook runs an older CLI at .*abs-env/bin/agent-mailbox \(0\.1\.4; this CLI is .*\): fast-forward that clone \(git --git-dir=.*abs-env/\.git'? --work-tree=.*abs-env'? pull --ff-only\)$"
+  has "^warn wake hook runs an older CLI at .*abs-quoted/bin/agent-mailbox \(0\.1\.4; this CLI is .*\): fast-forward that clone \(git --git-dir=.*abs-quoted/\.git'? --work-tree=.*abs-quoted'? pull --ff-only\)$"
+}
+
+@test "quoted wake hook with a space does not falsely match an existing tail path" {
+  local cc="$T/cc-tail" tail="$BATS_FILE_TMPDIR/real-tail"
+  case "$BATS_FILE_TMPDIR" in (*[[:space:]]*) skip "BATS_FILE_TMPDIR holds whitespace" ;; esac
+  local realhook="$T/Jo Smith$tail"
+  mkdir -p "$cc" "$tail/hooks" "$tail/bin" "$realhook/hooks" "$realhook/bin"
+  git init -q "$tail"; git init -q "$realhook"
+  : > "$tail/hooks/claude-rewake.sh"; : > "$realhook/hooks/claude-rewake.sh"
+  printf '#!/bin/sh\nVERSION=0.1.2\n' > "$tail/bin/agent-mailbox"
+  printf '#!/bin/sh\nVERSION=0.1.4\n' > "$realhook/bin/agent-mailbox"
+  cat > "$cc/settings.json" <<EOF
+{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"sh '$realhook/hooks/claude-rewake.sh'"}]}]}}
+EOF
+  doctor CLAUDE_CONFIG_DIR="$cc"
+  passes
+  has '^warn wake hook runs an older CLI at .* \(0\.1\.4;'
+  lacks '\(0\.1\.2;'
+  [ "$(printf '%s\n' "$output" | grep -c 'wake hook')" -eq 1 ]
 }
 
 @test "wake hook whose real path holds a line break escapes the break and uses the generic update instruction" {
@@ -372,11 +391,16 @@ EOF
   [ "$(printf '%s\n' "$output" | grep -c 'forged-doctor-line')" -eq 1 ]
 }
 
-@test "wake hook in a plain copy inside another git repo uses the generic update instruction, not git -C" {
-  local cc="$T/cc-nested" outer="$T/outer-repo" sub="$T/outer-repo/sub-copy" badgit="$T/outer-repo/sub-badgit" plain="$T/plain-copy"
-  mkdir -p "$cc" "$sub/hooks" "$sub/bin" "$badgit/hooks" "$badgit/bin" "$badgit/.git" "$plain/hooks" "$plain/bin"
-  git init -q "$outer"
-  printf 'ref: refs/heads/main\n' > "$badgit/.git/HEAD"
+@test "wake hook in a plain copy inside another git repo uses the generic update instruction; a damaged .git cannot pull the outer repo" {
+  local cc="$T/cc-nested" up="$T/outer-up" outer="$T/outer-repo" sub="$T/outer-repo/sub-copy" badgit="$T/outer-repo/sub-badgit" plain="$T/plain-copy"
+  mkdir -p "$cc" "$up" "$plain/hooks" "$plain/bin"
+  git init -q "$up"
+  git -C "$up" -c user.name=t -c user.email=t@t.invalid commit -q --allow-empty -m one
+  git clone -q "$up" "$outer"
+  git -C "$up" -c user.name=t -c user.email=t@t.invalid commit -q --allow-empty -m two
+  local before; before=$(git -C "$outer" rev-parse HEAD)
+  mkdir -p "$sub/hooks" "$sub/bin" "$badgit/hooks" "$badgit/bin" "$badgit/.git/objects" "$badgit/.git/refs"
+  echo garbage > "$badgit/.git/HEAD"
   : > "$sub/hooks/claude-rewake.sh"; : > "$badgit/hooks/claude-rewake.sh"; : > "$plain/hooks/claude-rewake.sh"
   printf '#!/bin/sh\nVERSION=0.1.4\n' > "$sub/bin/agent-mailbox"
   printf '#!/bin/sh\nVERSION=0.1.4\n' > "$badgit/bin/agent-mailbox"
@@ -391,9 +415,13 @@ EOF
   doctor CLAUDE_CONFIG_DIR="$cc"
   passes
   has '^warn wake hook runs an older CLI at .*outer-repo/sub-copy/bin/agent-mailbox \(0\.1\.4; this CLI is .*\): fast-forward that clone \(git pull --ff-only in that clone\)$'
-  has '^warn wake hook runs an older CLI at .*outer-repo/sub-badgit/bin/agent-mailbox \(0\.1\.4; this CLI is .*\): fast-forward that clone \(git pull --ff-only in that clone\)$'
   has '^warn wake hook runs an older CLI at .*plain-copy/bin/agent-mailbox \(0\.1\.4; this CLI is .*\): fast-forward that clone \(git pull --ff-only in that clone\)$'
-  lacks 'git -C'
+  has '^warn wake hook runs an older CLI at .*outer-repo/sub-badgit/bin/agent-mailbox \(0\.1\.4; this CLI is .*\): fast-forward that clone \(git --git-dir=.*sub-badgit/\.git'"'"'? --work-tree=.*sub-badgit'"'"'? pull --ff-only\)$'
+  local cmd; cmd=$(printf '%s\n' "$output" | sed -n 's/^warn wake hook runs an older CLI at .*sub-badgit\/bin\/agent-mailbox.*fast-forward that clone (\(.*\))$/\1/p')
+  [ -n "$cmd" ]
+  local rc=0; sh -c "$cmd" >/dev/null 2>&1 || rc=$?
+  [ "$rc" -ne 0 ]
+  [ "$(git -C "$outer" rev-parse HEAD)" = "$before" ]
 }
 
 @test "wake hook clone check never runs git in hook folders and supports worktree .git files" {
@@ -406,7 +434,7 @@ EOF
   printf '#!/bin/sh\nVERSION=0.1.4\n' > "$hdir/bin/agent-mailbox"
   printf '#!/bin/sh\nVERSION=0.1.4\n' > "$wt/bin/agent-mailbox"
   rm -f "$mark"; : > "$T/git.log"
-  printf '#!/bin/sh\nprintf "%%s|%%s\\n" "$PWD" "$*" >> "$GITLOG"\nexec "%s" "$@"\n' "$(command -v git)" > "$T/gitlog-bin/git"
+  printf '#!/bin/sh\nprintf "%%s|%%s|%%s|%%s\\n" "$PWD" "${GIT_DIR:-}" "${GIT_WORK_TREE:-}" "$*" >> "$GITLOG"\nexec "%s" "$@"\n' "$(command -v git)" > "$T/gitlog-bin/git"
   chmod +x "$T/gitlog-bin/git"
   cat > "$cc/settings.json" <<EOF
 {"hooks":{"Stop":[{"hooks":[
@@ -418,8 +446,8 @@ EOF
   passes
   [ "$(grep -c -e copy-fsmon -e copy-wt "$T/git.log")" -eq 0 ]
   [ ! -e "$mark" ]
-  has "^warn wake hook runs an older CLI at .*copy-fsmon/bin/agent-mailbox \(0\.1\.4; this CLI is .*\): fast-forward that clone \(git -C .*copy-fsmon'? pull --ff-only\)$"
-  has "^warn wake hook runs an older CLI at .*copy-wt/bin/agent-mailbox \(0\.1\.4; this CLI is .*\): fast-forward that clone \(git -C .*copy-wt'? pull --ff-only\)$"
+  has "^warn wake hook runs an older CLI at .*copy-fsmon/bin/agent-mailbox \(0\.1\.4; this CLI is .*\): fast-forward that clone \(git --git-dir=.*copy-fsmon/\.git'? --work-tree=.*copy-fsmon'? pull --ff-only\)$"
+  has "^warn wake hook runs an older CLI at .*copy-wt/bin/agent-mailbox \(0\.1\.4; this CLI is .*\): fast-forward that clone \(git --git-dir=.*copy-wt/\.git'? --work-tree=.*copy-wt'? pull --ff-only\)$"
 }
 
 @test "wake hook whose CLI is missing or unreadable reports can't tell as info, no warning" {
