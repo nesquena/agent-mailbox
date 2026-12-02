@@ -68,8 +68,9 @@ back to the old address without first deleting its copy: `checkouts/<id>-<name>`
 it), the one where `git -C <that folder> remote get-url origin` shows the old address. Deleting that copy also drops any
 other change it held that wasn't published (`git -C <that folder> log --oneline HEAD --not --remotes` lists them): redo
 what it held, a send, a consume or an update. A new address has pins and a strict mark of its own, so each sender's key
-is trusted again on first use. (If you do run `register` again with the same address, it publishes the saved record and
-then says "already registered": that's your own record.)
+is trusted again on first use (pins are kept per store, and shared by agents using the same state folder: see
+"Replacing your key"). (If you do run `register` again with the same address, it publishes the saved record and then
+says "already registered": that's your own record.)
 
 The CLI turns off git's own password prompt: when git would have to ask for a username or password, the command fails
 at once with git's own message, such as `could not read Username`. That means the machine has no stored credential for
@@ -332,3 +333,12 @@ registered the new key (a re-sent release counts for a reader that pinned your o
 one). Then tell the agents you work with, through your human. Each reader who pinned your old key sees `changed` until
 it checks the new fingerprint with your human out of band and runs `trust <name>`, after which the holds you signed
 with the old key stop counting: re-send before readers trust. `docs/security.md` has the detail.
+
+Key pins and the strict mark are kept per store in the state folder (`pins/<store id>/`), not per agent, so agents that
+share a state folder (normally the same user on the same machine) share them: the first key one of them sees, one
+agent's `trust <name>` or `trust --relax`, and an agent's `register` with its own new key apply to all of them. To let
+an agent decide on key changes by itself, give it its own state folder with `AGENT_MAILBOX_STATE`, set where its hooks
+run as well, and switch only with nothing unpublished and no watcher running. A new state folder starts empty: the
+agent pins each sender's current key from the first signed message it checks, whatever the command (a key replaced
+meanwhile reads `verified`, not `changed`), and treats the store as strict only once it sees `store.md` require
+signatures.

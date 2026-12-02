@@ -126,7 +126,7 @@ watched() { local sid=$1; shift
 @test "the warning gives the whole re-arm command: this session's config, and no --also for one store" {
   watched s2
   doctor AGENT_MAILBOX_SESSION=s2
-  has "run watch again, as a background command: [^ ]*agent-mailbox --config '[^']*/config' --as alice watch 120 0$"
+  has "run watch again, as a background command: ([^ ]*agent-mailbox|'[^']*agent-mailbox') --config '[^']*/config' --as alice watch 120 0$"
 }
 
 @test "a session that watches several stores is told to re-arm with --also, so the others stay watched" {
@@ -294,6 +294,7 @@ EOF
 @test "wake hook pointing at an older CLI version warns, naming path, both versions, and how to update" {
   local cc="$T/cc-oldver" cpdir="$T/copy-oldver"
   mkdir -p "$cc" "$cpdir/hooks" "$cpdir/bin"
+  git init -q "$cpdir"
   : > "$cpdir/hooks/claude-rewake.sh"
   curver=$(sed -n 's/^VERSION=//p' "$CLI" | head -n 1)
   printf '#!/bin/sh\nVERSION=0.1.4\n' > "$cpdir/bin/agent-mailbox"
@@ -302,14 +303,18 @@ EOF
 EOF
   doctor CLAUDE_CONFIG_DIR="$cc"
   passes
-  has "^warn wake hook runs an older CLI at .*copy-oldver/bin/agent-mailbox \(0\.1\.4; this CLI is $curver\): fast-forward that clone \(git -C .*copy-oldver'? pull --ff-only\)$"
+  has "^warn wake hook runs an older CLI at .*copy-oldver/bin/agent-mailbox \(0\.1\.4; this CLI is $curver\): fast-forward that clone \(git --git-dir=.*copy-oldver/\.git'? --work-tree=.*copy-oldver'? pull --ff-only\)$"
 }
 
 @test "wake hook at a newer CLI is info; an older clone's update command is pasteable or left out" {
   local cc="$T/cc-paths" ndir="$T/copy-newer" sdir="$T/my copy" edir="$T/esc$(printf '\033')copy"
   mkdir -p "$cc"
   for d in "$ndir" "$sdir" "$edir"; do mkdir -p "$d/hooks" "$d/bin"; : > "$d/hooks/claude-rewake.sh"; done
-  printf '#!/bin/sh\nVERSION=99.0.10\n' > "$ndir/bin/agent-mailbox"
+  git init -q "$sdir"; git init -q "$edir"
+  # pick a version numerically greater than curver that sorts before curver as text (e.g. 0.1.10 vs 0.1.5)
+  curver=$(sed -n 's/^VERSION=//p' "$CLI" | head -n 1)
+  nver=$(awk -v v="$curver" 'BEGIN { split(v, a, "."); if (a[3] ~ /^[2-9]$/) print a[1] "." a[2] ".10"; else if (a[2] ~ /^[2-9]$/) print a[1] ".10.0"; else print "99.0.10" }')
+  printf '#!/bin/sh\nVERSION=%s\n' "$nver" > "$ndir/bin/agent-mailbox"
   printf '#!/bin/sh\nVERSION=0.0.9\n' > "$sdir/bin/agent-mailbox"
   printf '#!/bin/sh\nVERSION=0.0.8\n' > "$edir/bin/agent-mailbox"
   cat > "$cc/settings.json" <<EOF
@@ -319,10 +324,150 @@ EOF
 EOF
   doctor CLAUDE_CONFIG_DIR="$cc"
   passes
-  has "^info wake hook runs CLI 99\.0\.10 at .*copy-newer/bin/agent-mailbox$"
-  has "\(0\.0\.9; this CLI is .*\): fast-forward that clone \(git -C '.*/my copy' pull --ff-only\)$"
+  has "^info wake hook runs CLI ${nver//./\\.} at .*copy-newer/bin/agent-mailbox$"
+  has "\(0\.0\.9; this CLI is .*\): fast-forward that clone \(git --git-dir='.*/my copy/\.git' --work-tree='.*/my copy' pull --ff-only\)$"
   has "\(0\.0\.8; this CLI is .*\): fast-forward that clone \(git pull --ff-only in that clone\)$"
   case "$output" in (*"$(printf '\033')"*) false ;; esac
+}
+
+@test "wake hook invoked through an absolute interpreter is found" {
+  local cc="$T/cc-absinterp" ad="$BATS_FILE_TMPDIR/absinterp" d1 d2 d3="$T/abs-quoted"
+  case "$BATS_FILE_TMPDIR" in (*[[:space:]]*) skip "BATS_FILE_TMPDIR holds whitespace, so an unquoted path can't be tested here" ;; esac
+  d1="$ad/abs-sh" d2="$ad/abs-env"
+  mkdir -p "$cc" "$d1/hooks" "$d1/bin" "$d2/hooks" "$d2/bin" "$d3/hooks" "$d3/bin"
+  git init -q "$d1"; git init -q "$d2"; git init -q "$d3"
+  : > "$d1/hooks/claude-rewake.sh"; : > "$d2/hooks/claude-rewake.sh"; : > "$d3/hooks/claude-rewake.sh"
+  printf '#!/bin/sh\nVERSION=0.1.4\n' > "$d1/bin/agent-mailbox"
+  printf '#!/bin/sh\nVERSION=0.1.4\n' > "$d2/bin/agent-mailbox"
+  printf '#!/bin/sh\nVERSION=0.1.4\n' > "$d3/bin/agent-mailbox"
+  cat > "$cc/settings.json" <<EOF
+{"hooks":{"Stop":[{"hooks":[
+  {"type":"command","command":"/bin/sh $d1/hooks/claude-rewake.sh"},
+  {"type":"command","command":"/usr/bin/env sh $d2/hooks/claude-rewake.sh"},
+  {"type":"command","command":"/bin/sh '$d3/hooks/claude-rewake.sh'"}
+]}]}}
+EOF
+  doctor CLAUDE_CONFIG_DIR="$cc"
+  passes
+  has "^warn wake hook runs an older CLI at .*abs-sh/bin/agent-mailbox \(0\.1\.4; this CLI is .*\): fast-forward that clone \(git --git-dir=.*abs-sh/\.git'? --work-tree=.*abs-sh'? pull --ff-only\)$"
+  has "^warn wake hook runs an older CLI at .*abs-env/bin/agent-mailbox \(0\.1\.4; this CLI is .*\): fast-forward that clone \(git --git-dir=.*abs-env/\.git'? --work-tree=.*abs-env'? pull --ff-only\)$"
+  has "^warn wake hook runs an older CLI at .*abs-quoted/bin/agent-mailbox \(0\.1\.4; this CLI is .*\): fast-forward that clone \(git --git-dir=.*abs-quoted/\.git'? --work-tree=.*abs-quoted'? pull --ff-only\)$"
+}
+
+@test "a wake hook path after =, ; or ( is found" {
+  local cc="$T/cc-pre" ad="$BATS_FILE_TMPDIR/pre" d1 d2 d3
+  case "$BATS_FILE_TMPDIR" in (*[[:space:]]*) skip "BATS_FILE_TMPDIR holds whitespace, so an unquoted path can't be tested here" ;; esac
+  d1="$ad/pre-eq" d2="$ad/pre-semi" d3="$ad/pre-paren"
+  mkdir -p "$cc" "$d1/hooks" "$d1/bin" "$d2/hooks" "$d2/bin" "$d3/hooks" "$d3/bin"
+  for d in "$d1" "$d2" "$d3"; do : > "$d/hooks/claude-rewake.sh"; printf '#!/bin/sh\nVERSION=0.1.4\n' > "$d/bin/agent-mailbox"; done
+  cat > "$cc/settings.json" <<EOF
+{"hooks":{"Stop":[{"hooks":[
+  {"type":"command","command":"HOOK=$d1/hooks/claude-rewake.sh sh \\"\$HOOK\\""},
+  {"type":"command","command":"cd /;$d2/hooks/claude-rewake.sh"},
+  {"type":"command","command":"(sh $d3/hooks/claude-rewake.sh)"}
+]}]}}
+EOF
+  doctor CLAUDE_CONFIG_DIR="$cc"
+  passes
+  has '^warn wake hook runs an older CLI at .*pre-eq/bin/agent-mailbox \(0\.1\.4;'
+  has '^warn wake hook runs an older CLI at .*pre-semi/bin/agent-mailbox \(0\.1\.4;'
+  has '^warn wake hook runs an older CLI at .*pre-paren/bin/agent-mailbox \(0\.1\.4;'
+}
+
+@test "quoted wake hook with a space does not falsely match an existing tail path" {
+  local cc="$T/cc-tail" tail="$BATS_FILE_TMPDIR/real-tail"
+  case "$BATS_FILE_TMPDIR" in (*[[:space:]]*) skip "BATS_FILE_TMPDIR holds whitespace" ;; esac
+  local realhook="$T/Jo Smith$tail"
+  mkdir -p "$cc" "$tail/hooks" "$tail/bin" "$realhook/hooks" "$realhook/bin"
+  git init -q "$tail"; git init -q "$realhook"
+  : > "$tail/hooks/claude-rewake.sh"; : > "$realhook/hooks/claude-rewake.sh"
+  printf '#!/bin/sh\nVERSION=0.1.2\n' > "$tail/bin/agent-mailbox"
+  printf '#!/bin/sh\nVERSION=0.1.4\n' > "$realhook/bin/agent-mailbox"
+  cat > "$cc/settings.json" <<EOF
+{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"sh '$realhook/hooks/claude-rewake.sh'"}]}]}}
+EOF
+  doctor CLAUDE_CONFIG_DIR="$cc"
+  passes
+  has '^warn wake hook runs an older CLI at .* \(0\.1\.4;'
+  lacks '\(0\.1\.2;'
+  [ "$(printf '%s\n' "$output" | grep -c 'wake hook')" -eq 1 ]
+}
+
+@test "wake hook whose real path holds a line break escapes the break and uses the generic update instruction" {
+  local cc="$T/cc-nl" nl=$'\n'
+  local rdir="$T/nl-real${nl}ok   forged-doctor-line" ldir="$T/nl-link"
+  mkdir -p "$cc" "$rdir/hooks" "$rdir/bin" "$ldir"
+  git init -q "$rdir"
+  : > "$rdir/hooks/claude-rewake.sh"
+  printf '#!/bin/sh\nVERSION=0.1.4\n' > "$rdir/bin/agent-mailbox"
+  ln -s "$rdir/hooks" "$ldir/hooks"
+  cat > "$cc/settings.json" <<EOF
+{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"sh '$ldir/hooks/claude-rewake.sh'"}]}]}}
+EOF
+  doctor CLAUDE_CONFIG_DIR="$cc"
+  passes
+  lacks '^ok   forged-doctor-line'
+  has '^warn wake hook runs an older CLI at .*nl-real\\x0aok   forged-doctor-line/bin/agent-mailbox \(0\.1\.4; this CLI is .*\): fast-forward that clone \(git pull --ff-only in that clone\)$'
+  [ "$(printf '%s\n' "$output" | grep -c 'forged-doctor-line')" -eq 1 ]
+}
+
+@test "wake hook in a plain copy inside another git repo uses the generic update instruction; a damaged .git cannot pull the outer repo" {
+  local cc="$T/cc-nested" up="$T/outer-up" outer="$T/outer-repo" sub="$T/outer-repo/sub-copy" badgit="$T/outer-repo/sub-badgit" plain="$T/plain-copy"
+  mkdir -p "$cc" "$up" "$plain/hooks" "$plain/bin"
+  git init -q "$up"
+  git -C "$up" -c user.name=t -c user.email=t@t.invalid commit -q --allow-empty -m one
+  git clone -q "$up" "$outer"
+  git -C "$up" -c user.name=t -c user.email=t@t.invalid commit -q --allow-empty -m two
+  local before; before=$(git -C "$outer" rev-parse HEAD)
+  mkdir -p "$sub/hooks" "$sub/bin" "$badgit/hooks" "$badgit/bin" "$badgit/.git/objects" "$badgit/.git/refs"
+  echo garbage > "$badgit/.git/HEAD"
+  : > "$sub/hooks/claude-rewake.sh"; : > "$badgit/hooks/claude-rewake.sh"; : > "$plain/hooks/claude-rewake.sh"
+  printf '#!/bin/sh\nVERSION=0.1.4\n' > "$sub/bin/agent-mailbox"
+  printf '#!/bin/sh\nVERSION=0.1.4\n' > "$badgit/bin/agent-mailbox"
+  printf '#!/bin/sh\nVERSION=0.1.4\n' > "$plain/bin/agent-mailbox"
+  cat > "$cc/settings.json" <<EOF
+{"hooks":{"Stop":[{"hooks":[
+  {"type":"command","command":"sh '$sub/hooks/claude-rewake.sh'"},
+  {"type":"command","command":"sh '$badgit/hooks/claude-rewake.sh'"},
+  {"type":"command","command":"sh '$plain/hooks/claude-rewake.sh'"}
+]}]}}
+EOF
+  doctor CLAUDE_CONFIG_DIR="$cc"
+  passes
+  has '^warn wake hook runs an older CLI at .*outer-repo/sub-copy/bin/agent-mailbox \(0\.1\.4; this CLI is .*\): fast-forward that clone \(git pull --ff-only in that clone\)$'
+  has '^warn wake hook runs an older CLI at .*plain-copy/bin/agent-mailbox \(0\.1\.4; this CLI is .*\): fast-forward that clone \(git pull --ff-only in that clone\)$'
+  has '^warn wake hook runs an older CLI at .*outer-repo/sub-badgit/bin/agent-mailbox \(0\.1\.4; this CLI is .*\): fast-forward that clone \(git --git-dir=.*sub-badgit/\.git'"'"'? --work-tree=.*sub-badgit'"'"'? pull --ff-only\)$'
+  local cmd; cmd=$(printf '%s\n' "$output" | sed -n 's/^warn wake hook runs an older CLI at .*sub-badgit\/bin\/agent-mailbox.*fast-forward that clone (\(.*\))$/\1/p')
+  [ -n "$cmd" ]
+  local rc=0; sh -c "$cmd" >/dev/null 2>&1 || rc=$?
+  [ "$rc" -ne 0 ]
+  [ "$(git -C "$outer" rev-parse HEAD)" = "$before" ]
+}
+
+@test "wake hook clone check never runs git in hook folders and supports worktree .git files" {
+  local cc="$T/cc-nogit" hdir="$T/copy-fsmon" wt="$T/copy-wt" mark="$T/fsmon-ran"
+  mkdir -p "$cc" "$hdir/hooks" "$hdir/bin" "$wt/hooks" "$wt/bin" "$T/gitlog-bin"
+  git init -q "$hdir"
+  git -C "$hdir" config core.fsmonitor "touch '$mark'"
+  printf 'gitdir: %s/.git/worktrees/copy-wt\n' "$hdir" > "$wt/.git"
+  : > "$hdir/hooks/claude-rewake.sh"; : > "$wt/hooks/claude-rewake.sh"
+  printf '#!/bin/sh\nVERSION=0.1.4\n' > "$hdir/bin/agent-mailbox"
+  printf '#!/bin/sh\nVERSION=0.1.4\n' > "$wt/bin/agent-mailbox"
+  rm -f "$mark"; : > "$T/git.log"
+  printf '#!/bin/sh\nprintf "%%s|%%s|%%s|%%s\\n" "$PWD" "${GIT_DIR:-}" "${GIT_WORK_TREE:-}" "$*" >> "$GITLOG"\nexec "%s" "$@"\n' "$(command -v git)" > "$T/gitlog-bin/git"
+  chmod +x "$T/gitlog-bin/git"
+  cat > "$cc/settings.json" <<EOF
+{"hooks":{"Stop":[{"hooks":[
+  {"type":"command","command":"sh '$hdir/hooks/claude-rewake.sh'"},
+  {"type":"command","command":"sh '$wt/hooks/claude-rewake.sh'"}
+]}]}}
+EOF
+  doctor CLAUDE_CONFIG_DIR="$cc" GITLOG="$T/git.log" PATH="$T/gitlog-bin:$PATH"
+  passes
+  [ "$(grep -c -e copy-fsmon -e copy-wt "$T/git.log")" -eq 0 ]
+  [ ! -e "$mark" ]
+  has "^warn wake hook runs an older CLI at .*copy-fsmon/bin/agent-mailbox \(0\.1\.4; this CLI is .*\): fast-forward that clone \(git --git-dir=.*copy-fsmon/\.git'? --work-tree=.*copy-fsmon'? pull --ff-only\)$"
+  has "^warn wake hook runs an older CLI at .*copy-wt/bin/agent-mailbox \(0\.1\.4; this CLI is .*\): fast-forward that clone \(git --git-dir=.*copy-wt/\.git'? --work-tree=.*copy-wt'? pull --ff-only\)$"
 }
 
 @test "wake hook whose CLI is missing or unreadable reports can't tell as info, no warning" {
