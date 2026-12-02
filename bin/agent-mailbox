@@ -66,7 +66,7 @@ set +e +f +C +m
 (shopt -u failglob) 2>/dev/null && shopt -u failglob nullglob dotglob nocaseglob 2>/dev/null
 VERSION=0.1.5
 # (set only by init and watch around their adapter calls: never taken from the environment)
-AD_INIT= AD_STOP_ON_SIG=
+AD_INIT= AD_CREATE= AD_STOP_ON_SIG=
 PROTOCOL=1
 NS=agent-mailbox
 # (set only by the git adapter, around its push of what an earlier command left, and around its sync's rebase of it:
@@ -464,7 +464,8 @@ need_store() {
 # turn signatures off; `trust --relax` lifts the pin after checking with the store's owner
 require_sigs() {
   pin="$STATE/pins/$STORE_ID/.strict"
-  if [ "$(field require_signatures "$M/store.md")" = true ]; then
+  rs_v=$(field require_signatures "$M/store.md" 2>/dev/null) || die "can't read $(rel "$M/store.md")"
+  if [ "$rs_v" = true ]; then
     # (made in a subshell: a failed redirection on : ends dash, where it should say why)
     [ -f "$pin" ] || { mkdir -p "$STATE/pins/$STORE_ID" 2>/dev/null && ( : > "$pin" ) 2>/dev/null; } ||
       die "can't record that this store requires signatures ($pin): check that the state folder can be written"
@@ -520,7 +521,7 @@ inbox_files() { inbox_ok "$1"; [ -d "$M/inbox/$1" ] || return 0
   printf '%s\n' "$il" | sort | while IFS= read -r p; do basename "$p" | grep -Eq "$MSG_RE" && printf '%s\n' "$p"; done
   return 0; }
 # no_link <path> [<verb>]: refuse to write (or read) at or under <path> when any part of it below the store's own
-# folder is a symlink
+# folder is a symlink, so a link a writer plants in a shared store can't redirect writes or reads outside it
 no_link() {
   nl_act=${2:-write}; sub=${1#"$AD_DIR"/}; cur=$AD_DIR
   for part in $(echo "$sub" | tr '/' ' '); do
@@ -760,6 +761,7 @@ if [ "$cmd" = reply ]; then
   need_me; msg_name "$rarg"; rf=$MSG_NAME
   load_adapter; ad_sync; need_store; LOADED=1
   rp="$M/inbox/$ME/$rf"
+  no_link "$M/inbox/$ME" read
   # (a link isn't a message of your inbox's, as for read)
   plain "$rp" || { inbox_ok "$ME"; die "not in your inbox: $rf"; }
   cat -- "$rp" >/dev/null 2>&1 || die "can't read $(rel "$rp")"
@@ -822,7 +824,7 @@ init)
                  *) unknown "$1" ;; esac
   done
   one_line title "$title"
-  load_adapter; ad_sync
+  AD_CREATE=1; load_adapter; AD_CREATE=; ad_sync
   [ -f "$M/store.md" ] && die "a mailbox already exists at '$ROOT/' in this store"
   no_link "$M/agents/.keep"; no_link "$M/inbox/.keep"; no_link "$M/store.md"
   mkdir -p "$M/agents" "$M/inbox"; new_keep "$M/agents/.keep"; new_keep "$M/inbox/.keep"
@@ -1017,6 +1019,7 @@ trust)
   valid_name "$1"; load_adapter; ad_sync
   record_ok "$1" || die "'$1' has no registered key"
   pub=$(reg_key "$(record "$1")"); [ -n "$pub" ] || die "'$1' has no registered key"
+  [ ! -f "$M/store.md" ] || cat -- "$M/store.md" >/dev/null 2>&1 || die "can't read $(rel "$M/store.md")"
   keep_pin "$STATE/pins/$STORE_ID/$1" "$(printf '%s\n' "$pub" | sha)" "$1's key"
   fp=$(fpnote "$pub")
   # in a strict store, what the old key signed stops counting; elsewhere it reads bad, and its holds still count
@@ -1093,6 +1096,7 @@ send)
   # a reply keeps the thread's context (PROTOCOL.md section 5), read from the message it answers while that's still
   # in your inbox; otherwise, and for a value that isn't a valid context, it's "general"
   if [ -z "$ctx_set" ] && matches "$MSG_RE" "$reply" && [ -f "$M/inbox/$ME/$reply" ] && [ ! -L "$M/inbox/$ME/$reply" ]; then
+    no_link "$M/inbox/$ME" read
     context=$(field context "$M/inbox/$ME/$reply"); matches "$NAME_RE" "$context" || context=""
   fi
   context="${context:-general}"
@@ -1213,6 +1217,7 @@ sent)
   # mail from you is a message whose file name's sender field and from: header both name you, so another writer's
   # file can't pass by one alone. Signatures aren't checked: a writer could plant both. Rows: <id> <path> <to> <sent>
   # <needs>, sorted by id (time first), with sent as "?" when it isn't the form send writes
+  no_link "$M/inbox" read
   listable "$M/inbox"
   st_t="$STATE/tmp.sent.$$"; mkdir -p "$st_t" || die "can't create $st_t"
   rows=$(for d in "$M"/inbox/*; do r=${d##*/}
@@ -1229,7 +1234,7 @@ sent)
         [ "$(field from "$st_t/m")" = "$ME" ] || continue
         s=$(field sent "$st_t/m"); matches "$SENT_RE" "$s" || s="?"
         printf '%s %s %s %s %s\n' "$b" "$(rel "$p")" "$r" "$s" "$(field needs "$st_t/m" | LC_ALL=C sed "$CAP")"
-      done
+      done || echo '!'
     done) || { rm -rf "$st_t"; exit 1; }
   rm -rf "$st_t"
   [ -z "$rows" ] || rows=$(printf '%s\n' "$rows" | LC_ALL=C sort)
@@ -1275,7 +1280,9 @@ read)
     if [ -f "$p.sig" ] && [ ! -L "$p.sig" ]; then
       if ! copy_in "$rt/m.sig" "$(rel "$p.sig")" cat -- "$p.sig"; then
         ! there "$p.sig" || die "can't read $(rel "$p.sig") (consume its message, or pass --except, to read the rest)"
-        [ -z "$ids" ] || die "not in your inbox: ${p##*/} (consumed since read started)"; continue
+        if ! there "$p"; then
+          [ -z "$ids" ] || die "not in your inbox: ${p##*/} (consumed since read started)"; continue
+        fi
       fi
     else
       rm -f "$rt/m.sig"
@@ -1348,6 +1355,7 @@ verify)
   # (by name it's checked as mail to you, so a copy addressed to someone else reads misrouted, as in read)
   f=$1 inb=""; [ -f "$f" ] || f="$AD_DIR/$1"
   if [ ! -f "$f" ]; then f=""; msg_name_soft "$1" && { need_me; f="$M/inbox/$ME/$MSG_NAME" inb=$ME; }; fi
+  case "$f" in ("$AD_DIR"/*) no_link "$f" read ;; esac
   [ -n "$f" ] && [ -f "$f" ] || { [ -z "$inb" ] || inbox_ok "$ME"; die "no such message $1"; }
   # by path, a message sitting in an inbox is checked against that inbox, so a misrouted copy reads misrouted there too
   if [ -z "$inb" ] && d=$(phys "$(dirname -- "$f")") && [ "$(dirname -- "$d")" = "$(phys "$M/inbox")" ]; then inb=$(basename -- "$d"); fi
@@ -1382,13 +1390,9 @@ holds)
       # stops holds)
       ao=" as of $ref"; [ "$ref" != - ] || ao=""
       copy_in "$tmpd/m" "$p$ao" ad_show "$ref" "$p" || { [ "$ref" = - ] || echo '!'; continue; }
-      if [ "$ref" = - ]; then
-        hs_had=""; [ ! -f "$AD_DIR/$p.sig" ] || [ -L "$AD_DIR/$p.sig" ] || hs_had=1
-        if ! copy_in "$tmpd/m.sig" "$p.sig$ao" ad_show "$ref" "$p.sig"; then
-          [ -z "$hs_had" ] && [ -f "$AD_DIR/$p" ] && [ ! -L "$AD_DIR/$p" ] || continue
-        fi
-      else
-        copy_in "$tmpd/m.sig" "$p.sig$ao" ad_show "$ref" "$p.sig" || :
+      if ! copy_in "$tmpd/m.sig" "$p.sig$ao" ad_show "$ref" "$p.sig" && [ "$ref" = - ]; then
+        ad_show - "$p" >/dev/null; hs_r=$?
+        [ "$hs_r" -eq 0 ] || { [ "$hs_r" -eq 1 ] || echo '!'; continue; }
       fi
       kind=hold; rec=$(field hold "$tmpd/m"); [ -n "$rec" ] || { kind=release; rec=$(field release "$tmpd/m"); }
       [ -n "$rec" ] || continue

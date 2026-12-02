@@ -8096,10 +8096,12 @@ section dir-store-gone sec_dir_store_gone dir
 sec_dir_read_consistency() {
 echo "== dir: symlinked inbox refusal, snapshot consistency, missing store dir, unreadable store.md, sent copy_in"
 T="$W/drc"; mkdir -p "$T/store"
-for a in dc1 dc2; do as $a setup --store "$T/store" --adapter dir --name $a >/dev/null; done
-as dc1 init >/dev/null; for a in dc1 dc2; do as $a register --kind t --about t >/dev/null 2>&1; done
-# 4a. symlinked inbox/dc2 -> external dir is refused by list, read, holds, watch, and ad_peek (as send/consume do)
+for a in dc1 dc2 dc3; do as $a setup --store "$T/store" --adapter dir --name $a >/dev/null; done
+as dc1 init >/dev/null; for a in dc1 dc2 dc3; do as $a register --kind t --about t >/dev/null 2>&1; done
+# 4a. symlinked inbox/dc2 -> external dir is refused by list, read, holds, watch, verify, reply --keep, and ad_peek
 echo "hold body" | as dc1 send dc2 h1 - --hold "drc#1 v1" >/dev/null 2>&1
+hm=$(as dc2 list | sed 's#.*/##')
+echo "reply body" > "$T/rbody"
 mkdir -p "$T/ext"
 mv "$T/store/mailbox/inbox/dc2" "$T/ext/dc2_real"
 ln -s "$T/ext/dc2_real" "$T/store/mailbox/inbox/dc2"
@@ -8107,11 +8109,16 @@ expect "list refuses a symlinked inbox" 1 "refusing to read through a symlink in
 expect "read refuses a symlinked inbox" 1 "refusing to read through a symlink in the store: mailbox/inbox/dc2" as dc2 read
 expect "holds refuses a symlinked inbox" 1 "refusing to read through a symlink in the store: mailbox/inbox/dc2" as dc2 holds "drc#1" --version v1
 expect "watch refuses a symlinked inbox" 1 "refusing to read through a symlink in the store: mailbox/inbox/dc2" as dc2 watch 1 2
+expect "verify by name refuses a symlinked inbox" 1 "refusing to read through a symlink in the store: mailbox/inbox/dc2" as dc2 verify "$hm"
+expect "reply --keep refuses a symlinked inbox" 1 "refusing to read through a symlink in the store: mailbox/inbox/dc2" as dc2 reply "$hm" "$T/rbody" --keep
+[ -z "$(as dc1 list 2>/dev/null | grep '\.md$')" ] &&
+  ok "reply --keep sent nothing when the inbox was a symlink" ||
+  no "reply --keep sent through a symlinked inbox" "$(as dc1 list 2>&1)"
 out=$(AD_DIR=$T/store ROOT=mailbox "$SH" -c 'die() { exit 1; }; warn() { :; }; . "$1"; ad_peek mailbox/inbox/dc2' sh "$ROOTDIR/adapters/dir.sh" 2>&1); rc=$?
 [ "$rc" != 0 ] && printf '%s\n' "$out" | grep -q "refusing to read through a symlink in the store: mailbox/inbox/dc2" &&
   ok "ad_peek refuses a symlinked inbox" || no "ad_peek didn't refuse a symlinked inbox (exit $rc)" "$out"
 rm -f "$T/store/mailbox/inbox/dc2"; mv "$T/ext/dc2_real" "$T/store/mailbox/inbox/dc2"
-# 4b. symlinked parent mailbox/inbox -> external dir is also refused by list, read, holds, watch, and ad_peek
+# 4b. symlinked parent mailbox/inbox -> external dir is also refused by list, read, holds, watch, sent, and ad_peek
 mv "$T/store/mailbox/inbox" "$T/ext/inbox_real"
 ln -s "$T/ext/inbox_real" "$T/store/mailbox/inbox"
 expect "list refuses a symlinked mailbox/inbox parent" 1 "refusing to read through a symlink in the store: mailbox/inbox" as dc2 list
@@ -8121,9 +8128,14 @@ expect "watch refuses a symlinked mailbox/inbox parent" 1 "refusing to read thro
 out=$(AD_DIR=$T/store ROOT=mailbox "$SH" -c 'die() { exit 1; }; warn() { :; }; . "$1"; ad_peek mailbox/inbox/dc2' sh "$ROOTDIR/adapters/dir.sh" 2>&1); rc=$?
 [ "$rc" != 0 ] && printf '%s\n' "$out" | grep -q "refusing to read through a symlink in the store: mailbox/inbox" &&
   ok "ad_peek refuses a symlinked mailbox/inbox parent" || no "ad_peek didn't refuse a symlinked parent (exit $rc)" "$out"
+mkdir -p "$T/ext/empty_inbox"
+rm -f "$T/store/mailbox/inbox"
+ln -s "$T/ext/empty_inbox" "$T/store/mailbox/inbox"
+expect "sent refuses a symlinked mailbox/inbox even when its target is empty" 1 "refusing to read through a symlink in the store: mailbox/inbox" as dc1 sent
 rm -f "$T/store/mailbox/inbox"; mv "$T/ext/inbox_real" "$T/store/mailbox/inbox"
 as dc2 consume "$(as dc2 list | sed 's#.*/##')" >/dev/null 2>&1
-# 5. concurrent consume between copying .md and .sig: read and holds treat it as consumed, never [unsigned]
+# 5. concurrent consume between copying .md and .sig: read and holds treat it as consumed, never [unsigned];
+#    a .sig that vanishes while .md stays (not a consume) still shows [unsigned] in read and counts unsigned in holds
 if [ -n "$SSH" ]; then
   mkdir -p "$T/cbin"
   REAL_CAT=$(command -v cat)
@@ -8164,7 +8176,7 @@ EOF
   [ "$rc" = 5 ] && printf '%s\n' "$out" | grep -q "nothing recorded for drc#2" && ! printf '%s\n' "$out" | grep -q "unsigned" &&
     ok "holds skips a signed release consumed between .md and .sig copy, never showing unsigned" ||
     no "holds showed a concurrently consumed signed release as unsigned (exit $rc)" "$out"
-  # also when .sig vanishes while .md is still present (e.g. .sig removed between existence check and cat)
+  # when .sig vanishes while .md is still present (not a consume), read shows [unsigned] and holds counts unsigned
   cat > "$T/cbin/cat" <<EOF
 #!/bin/sh
 for a in "\$@"; do
@@ -8182,14 +8194,32 @@ EOF
   : > "$T/arm-sig"
   out=$(PATH="$T/cbin:$PATH" HOME="$W/home-dc2" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
     "$SH" "$CLI" read 2>&1); rc=$?
-  [ "$rc" = 3 ] && printf '%s\n' "$out" | grep -q "^no mail for dc2" && ! printf '%s\n' "$out" | grep -q '\[unsigned\]' &&
-    ok "read skips a message whose .sig vanishes mid-copy even if .md is still there" ||
-    no "read showed a message whose .sig vanished mid-copy as [unsigned] (exit $rc)" "$out"
+  [ "$rc" = 0 ] && printf '%s\n' "$out" | grep -q '\[unsigned\]' &&
+    ok "read shows [unsigned] when .sig vanishes mid-copy while .md stays" ||
+    no "read hid a message whose .sig vanished while .md stayed (exit $rc)" "$out"
+  as dc2 consume "$(as dc2 list | sed 's#.*/##')" >/dev/null 2>&1
+  echo "signed 4" | as dc1 send dc2 s4 - >/dev/null 2>&1
+  m4=$(as dc2 list | sed 's#.*/##')
+  : > "$T/arm-sig"
+  out=$(PATH="$T/cbin:$PATH" HOME="$W/home-dc2" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+    "$SH" "$CLI" read "$m4" 2>&1); rc=$?
+  [ "$rc" = 0 ] && printf '%s\n' "$out" | grep -q '\[unsigned\]' && ! printf '%s\n' "$out" | grep -q "consumed since read started" &&
+    ok "named read shows [unsigned] when .sig vanishes mid-copy while .md stays" ||
+    no "named read misreported a vanished .sig with .md present (exit $rc)" "$out"
+  as dc2 consume "$m4" >/dev/null 2>&1
+  echo "rel 2" | as dc1 send dc2 r2 - --release "drc#3 v1" >/dev/null 2>&1
+  : > "$T/arm-sig"
+  out=$(PATH="$T/cbin:$PATH" HOME="$W/home-dc2" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+    "$SH" "$CLI" holds "drc#3" --version v1 2>&1); rc=$?
+  [ "$rc" = 0 ] && printf '%s\n' "$out" | grep -q "drc#3 released by dc1 at v1.*unsigned" &&
+    ok "holds counts a release whose .sig vanishes mid-copy while .md stays as unsigned" ||
+    no "holds dropped a release whose .sig vanished while .md stayed (exit $rc)" "$out"
   as dc2 consume "$(as dc2 list | sed 's#.*/##')" >/dev/null 2>&1
 else
   sk "dir: concurrent consume between .md and .sig snapshot checks (no ssh-keygen -Y)"
 fi
-# 6. read-only commands on a missing dir store fail saying the store folder doesn't exist and never create it
+# 6. read-only commands on a missing dir store fail saying the store folder doesn't exist and never create it;
+#    ad_open only creates AD_DIR when AD_CREATE is set (not by peeking at $cmd)
 mv "$T/store" "$T/store.moved"
 out=$(as dc2 list 2>&1); rc=$?
 [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "doesn't exist" && [ ! -e "$T/store" ] &&
@@ -8199,20 +8229,36 @@ out=$(as dc2 doctor 2>&1); rc=$?
 [ "$rc" = 1 ] && [ ! -e "$T/store" ] &&
   ok "doctor on a missing dir store fails without creating the store folder" ||
   no "doctor on a missing dir store created the folder (exit $rc, dir=$([ -e "$T/store" ] && echo exists || echo absent))" "$out"
-rm -rf "$T/store"; mv "$T/store.moved" "$T/store"
-# 7. unreadable store.md fails saying store.md can't be read, with no raw awk stderr
+out=$(STORE="$T/no-create" cmd=init AD_CREATE="" "$SH" -c 'die() { echo "$*" >&2; exit 1; }; warn() { :; }; . "$1"; ad_open' sh "$ROOTDIR/adapters/dir.sh" 2>&1); rc=$?
+[ "$rc" = 1 ] && [ ! -e "$T/no-create" ] &&
+  ok "dir ad_open ignores cmd=init without AD_CREATE and doesn't create the folder" ||
+  no "dir ad_open created the folder without AD_CREATE (exit $rc)" "$out"
+out=$(STORE="$T/yes-create" AD_CREATE=1 "$SH" -c 'die() { echo "$*" >&2; exit 1; }; warn() { :; }; . "$1"; ad_open' sh "$ROOTDIR/adapters/dir.sh" 2>&1); rc=$?
+[ "$rc" = 0 ] && [ -d "$T/yes-create" ] &&
+  ok "dir ad_open creates the store folder when AD_CREATE=1" ||
+  no "dir ad_open failed to create the folder with AD_CREATE=1 (exit $rc)" "$out"
+rm -rf "$T/store" "$T/no-create" "$T/yes-create"; mv "$T/store.moved" "$T/store"
+# 7. unreadable store.md fails saying store.md can't be read, with no raw awk stderr (list and trust)
 chmod 000 "$T/store/mailbox/store.md"
 if cat "$T/store/mailbox/store.md" >/dev/null 2>&1; then
   chmod 644 "$T/store/mailbox/store.md"
   sk "unreadable store.md check (this user reads 000 files)"
 else
   out=$(as dc2 list 2>&1); rc=$?
-  chmod 644 "$T/store/mailbox/store.md"
   [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "^agent-mailbox: can't read mailbox/store\.md$" && ! printf '%s\n' "$out" | grep -q "awk:" &&
     ok "unreadable store.md says it can't be read, with no raw awk stderr" ||
     no "unreadable store.md misstated error or leaked awk stderr (exit $rc)" "$out"
+  if [ -n "$SSH" ]; then
+    out=$(as dc2 trust dc1 2>&1); rc=$?
+    [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "^agent-mailbox: can't read mailbox/store\.md$" &&
+      ! printf '%s\n' "$out" | grep -q "awk:" && ! printf '%s\n' "$out" | grep -q "doesn't require signatures" &&
+      ok "trust with unreadable store.md says it can't be read, with no raw awk stderr" ||
+      no "trust with unreadable store.md leaked awk stderr or misread strictness (exit $rc)" "$out"
+  fi
+  chmod 644 "$T/store/mailbox/store.md"
 fi
-# 8. sent reads each message once via copy_in, so concurrent consume mid-read never emits awk errors or drops fields
+# 8. sent reads each message once via copy_in, so concurrent consume mid-read never emits awk errors or drops fields;
+#    and a copy failure on an earlier inbox (ulimit -f 0 or failing cat) stops sent with exit 1 instead of dropping rows
 echo "sent body" | as dc1 send dc2 sl1 - --needs "urgent review" >/dev/null 2>&1
 mkdir -p "$T/abin"
 REAL_AWK=$(command -v awk)
@@ -8237,6 +8283,28 @@ out=$(PATH="$T/abin:$PATH" HOME="$W/home-dc1" XDG_CONFIG_HOME= XDG_STATE_HOME= A
 [ "$rc" = 0 ] && printf '%s\n' "$out" | grep -q "needs: urgent review" && ! printf '%s\n' "$out" | grep -q "awk:" && ! printf '%s\n' "$out" | grep -q "age ?" &&
   ok "sent reads from a private copy so concurrent consume doesn't leak awk errors or drop needs" ||
   no "sent leaked awk errors or printed a partial row on concurrent consume (exit $rc)" "$out"
+# copy failure on dc2 while dc3 follows it in mailbox/inbox/*
+echo "to dc2" | as dc1 send dc2 sl2 - >/dev/null 2>&1
+echo "to dc3" | as dc1 send dc3 sl3 - >/dev/null 2>&1
+out=$( (ulimit -f 0; as dc1 sent dc2) 2>&1 ); rc=$?
+[ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "can't copy" && ! printf '%s\n' "$out" | grep -q "no mail from dc1" &&
+  ok "sent under ulimit -f 0 with a non-last inbox exits 1 instead of saying no mail" ||
+  no "sent under ulimit -f 0 dropped rows or exited wrong (exit $rc)" "$out"
+mkdir -p "$T/fcat"
+REAL_CAT2=$(command -v cat)
+cat > "$T/fcat/cat" <<EOF
+#!/bin/sh
+for a in "\$@"; do
+  case "\$a" in (*/inbox/dc2/*-dc1-sl2.md) exit 2 ;; esac
+done
+exec "$REAL_CAT2" "\$@"
+EOF
+chmod +x "$T/fcat/cat"
+out=$(PATH="$T/fcat:$PATH" HOME="$W/home-dc1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+  "$SH" "$CLI" sent 2>&1); rc=$?
+[ "$rc" = 1 ] && ! printf '%s\n' "$out" | grep -q "to dc3" &&
+  ok "sent with a copy failure on an earlier inbox exits 1 instead of printing only later inboxes" ||
+  no "sent printed partial rows after a copy failure on an earlier inbox (exit $rc)" "$out"
 }
 section dir-read-consistency sec_dir_read_consistency dir
 sec_dir_watch_reads() {

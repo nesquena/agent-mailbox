@@ -2,16 +2,19 @@
 
 ## Unreleased
 
-- **Read commands (`list`, `read`, `holds`, `watch`, and `ad_peek`) now refuse a symlinked inbox or parent folder
-  inside the store, as `send` and `consume` do.**
-- **`read` and `holds` now treat a message whose `.md` or `.sig` disappears between copying the message and its
-  signature as consumed since the read started, rather than showing it as `[unsigned]`.**
-- **With the `dir` adapter, only `init` creates a missing store folder; read-only commands now fail saying the store
-  folder doesn't exist without creating an empty directory.**
-- **`need_store` now checks that `store.md` is readable before parsing it, reporting `can't read ...` with no raw
-  `awk` stderr.**
-- **`sent` now reads each message once into a private copy (as `list --long` does), avoiding `awk` errors or partial
-  rows when a message is consumed concurrently.**
+- **Read commands (`list`, `read`, `holds`, `watch`, `sent`, `verify`, and `reply`) now refuse a symlinked inbox or
+  parent folder inside the store, as `send` and `consume` do.** Reading through a planted symlink fails instead of
+  following it outside the store.
+- **`read` and `holds` now treat a message consumed between copying its body and its signature as gone rather than
+  showing or counting it as unsigned.** A message whose `.md` file is still present while its `.sig` is missing still
+  shows or counts as unsigned as before.
+- **With the `dir` adapter, only `init` creates a missing store folder.** Read-only and other commands now fail saying
+  the store folder doesn't exist without creating an empty directory.
+- **An unreadable `store.md` now fails cleanly saying it cannot be read, with no raw `awk` error output.** Both store
+  checks and `trust` refuse instead of misreading the store as not requiring signatures.
+- **`sent` now reads each message once into a private copy, as `list --long` does, and fails if copying fails.** A
+  message consumed while `sent` is running no longer leaks `awk` errors or prints partial rows, and a copy failure
+  stops `sent` with exit 1 instead of silently dropping rows.
 
 - **With the `dir` adapter, `watch` now polls only the agent's own inbox instead of walking the whole mailbox.** It
   wakes reliably when `mailbox/` or `mailbox/inbox/` is traversable-only (`chmod 111`/`711`) and never hashes a partial

@@ -12,7 +12,7 @@ ad_open() {
   # a relative store path starting with '-' would be read as an option by mkdir and find
   case "$STORE" in (-*) AD_DIR="./$STORE" ;; (*) AD_DIR="$STORE" ;; esac
   if [ ! -d "$AD_DIR" ]; then
-    if [ "${cmd:-}" = init ]; then mkdir -p "$AD_DIR" || die "can't create the store folder $AD_DIR"
+    if [ -n "${AD_CREATE:-}" ]; then mkdir -p "$AD_DIR" || die "can't create the store folder $AD_DIR"
     else die "the store folder $AD_DIR doesn't exist (run 'agent-mailbox init' to create it, if that's what you were asked to do)"; fi
   fi
 }
