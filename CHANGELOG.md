@@ -11,6 +11,13 @@
   damaged clone under a repository such as a `git init ~` dotfiles repo can no longer reset its working tree, empty its
   index, or delete its tags.
 
+- **Shell options exported to bash (`BASHOPTS=failglob`, or `SHELLOPTS` with `noglob`, `errexit`, `pipefail`,
+  `noclobber` or `keyword`) no longer break the CLI, `install.sh` or the Claude Code hooks.** They made `agents` and `sent` fail
+  or list nothing, made every command fail (`keyword`), stopped `send` silently, made the CLI think `ssh-keygen -Y` was
+  missing (so mail went out unsigned), dropped or emptied the wake hook's notices, and kept the hook from watching
+  again after its first run (`noclobber`); the Stop guard blocked every stop with no reason (`errexit`) or kept a
+  stale note that stopped the wake hook (`noclobber`). Every script now resets these options at startup.
+
 - **Git rewind recovery now survives a kill mid-sync, lists dropped commit subjects, and gives consistent advice when
   a store branch is deleted mid-send.** A command killed partway through updating a local clone no longer loses track
   of what the store held and republishes dropped commits when the store branch is rewound. The rewind warning now

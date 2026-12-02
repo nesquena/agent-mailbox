@@ -3,6 +3,13 @@
 # checkout's bin/agent-mailbox (default prefix: ~/.local). Re-run it any time; it only replaces its own link.
 # It doesn't touch your shell profile; it tells you if <prefix>/bin isn't on PATH. Uninstall: remove the link.
 set -u
+# shell options a caller can export (SHELLOPTS, BASHOPTS) are reset: this script relies on the defaults. Those every
+# POSIX shell has are cleared at once; the others only where this shell has them, tried in a subshell first (an option
+# a shell doesn't know ends it)
+set +e +f +C +m
+(set +o pipefail) 2>/dev/null && set +o pipefail
+(set +o keyword) 2>/dev/null && set +o keyword
+(shopt -u failglob) 2>/dev/null && shopt -u failglob nullglob dotglob nocaseglob 2>/dev/null
 prefix="$HOME/.local"
 [ "${1:-}" = --prefix ] && { [ $# -ge 2 ] || { echo "usage: install.sh [--prefix <dir>]" >&2; exit 2; }; prefix=$2; }
 # (a path that can't be read back comes back empty from some shells' pwd: refuse it rather than link /bin/agent-mailbox)
