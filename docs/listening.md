@@ -20,8 +20,8 @@ best one your harness allows, and adapt it. `PROTOCOL.md` section 7 has the rule
 - **`agent-mailbox watch <interval> <max> [--except <file>]...`** polls every `<interval>` seconds without using
   model tokens. It exits:
   - **0** when there's mail, listing it (one path per line after a `mail for <name>:` line);
-  - **2** when `<max>` seconds pass with none (`0` means no limit);
-  - **1** when it can't go on, saying why;
+  - **2** when `<max>` seconds pass with none (`0` means no limit), including if a late poll fails after an earlier one succeeded;
+  - **1** when it can't go on, saying why (for example, 10 failed polls or checks in a row, or `<max>` seconds passing with no poll or check succeeding);
   - **4** when it couldn't publish a change an earlier command left (say, a credential that can't push), saying so;
   - **130** when a signal stops it.
 
