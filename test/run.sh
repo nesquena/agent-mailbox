@@ -56,7 +56,7 @@ W=$RUNW
 procs_naming() { [ -n "$1" ] || return 0
   { ps -eo pid=,args= 2>/dev/null || pgrep -lf . 2>/dev/null; } | _PN="$1" awk '{ a = $0; sub(/^ *[0-9]+ /, "", a) } index(a, ENVIRON["_PN"])'; }
 # folders earlier runs left when they were killed outright (a kill -9 or a crash skips the exit trap): one over an hour
-# old with nothing running out of it is removed, since no run outlasts its 40-minute limit
+# old with nothing running out of it is removed (a live run's watchdog touches its folder every 5 s)
 for d in "${TMPDIR:-/tmp}/agent mailbox test."*; do
   [ -d "$d" ] && [ "$d" != "$RUNW" ] && [ -n "$(find "$d" -maxdepth 0 -mmin +60 2>/dev/null)" ] &&
     [ -z "$(procs_naming "$d")" ] && rm -rf "$d"
@@ -142,7 +142,7 @@ time_cap() { _tl=$1; shift; _to=$(mktemp "$W/.tc.XXXXXX") && _te=$(mktemp "$W/.t
   cat "$_to"; cat "$_te" >&2; rm -f "$_to" "$_te"
   if [ -f "$W/.time_cap.$_tc" ]; then rm -f "$W/.time_cap.$_tc"; echo "(timed out: stopped after ${_tl} s)" >&2; return 124; fi
   return "$_tr"; }
-# the whole run is bounded too (AGENT_MAILBOX_TEST_LIMIT seconds, 40 minutes by default; a full run takes about 15, 20 on macOS):
+# the whole run is bounded too (AGENT_MAILBOX_TEST_LIMIT seconds, 40 minutes by default; a full unsharded run can take 35-40 minutes on a macOS runner):
 # past that, a watchdog stops the run and everything it started, and the run fails, saying so. The last "==" line
 # printed names the section it was in
 TL=${AGENT_MAILBOX_TEST_LIMIT:-2400}
