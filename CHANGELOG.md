@@ -3,8 +3,11 @@
 ## Unreleased
 
 - **With the git adapter, an `init` stopped before its first commit on a store with no branch yet no longer leaves
-  staged `store.md` and `.keep` files in the local clone that make every later `init` fail saying a mailbox already
-  exists.**
+  staged files in the local clone.** Later `init` commands start cleanly instead of failing with a mailbox-exists error,
+  and other commands no longer read the staged leftovers as an initialized mailbox.
+- **With the git adapter, a damaged local clone (such as an empty or missing `.git/HEAD`) now fails naming the clone to
+  remove instead of letting git walk upward into a parent repository.** Before, a damaged clone under a repository such
+  as a `git init ~` dotfiles repo could reset its working tree, empty its index, or delete its tags.
 
 ## 0.1.5 (2026-11-29)
 

@@ -33,7 +33,9 @@ AD_HISTORY=full
 # new helper in); and, for an SSH store, ssh's own prompts (a key's passphrase, an unknown host key)
 ad_g() { GIT_TERMINAL_PROMPT=0 GCM_INTERACTIVE=never GIT_EDITOR=: git -c submodule.recurse=false -c core.hooksPath=/dev/null \
   -c core.fsmonitor= -c gc.autoDetach=false -c maintenance.autoDetach=false "$@"; }
-ad_git() { ad_g -C "$AD_DIR" "$@"; }
+# pin git-dir and work-tree to $AD_DIR so a damaged clone (e.g. empty or missing .git/HEAD) never lets git walk upward
+# into a parent repository such as a dotfiles repo in $HOME
+ad_git() { ad_g -C "$AD_DIR" --git-dir=.git --work-tree=. "$@"; }
 ad_jitter() { sleep "$(od -An -N1 -tu1 /dev/urandom | awk 'NF {printf "%.2f", 0.2 + $1 / 255 * 1.8; exit}')"; }
 # ad_gist: git's error output as one line for a die or warn. In the C locale, so a byte that isn't UTF-8 can't make grep
 # take it for binary and drop it, and through clean: git masks ASCII controls in its errors, but not C1 ones
@@ -231,9 +233,14 @@ ad_open() {
   AD_ID=$STORE_ID; [ -z "${ME:-}" ] || ! matches "$NAME_RE" "$ME" || AD_ID="$STORE_ID-$ME"
   AD_DIR="$STATE/checkouts/$AD_ID"
   mkdir -p "$STATE/checkouts" || die "can't create $STATE/checkouts"
+  # belt-and-suspenders alongside --git-dir=.git: stop git repository discovery at the checkouts parent folder
+  if co_p=$(phys "$STATE/checkouts"); then
+    case "$co_p" in (*:*) ;; (*) GIT_CEILING_DIRECTORIES=$co_p; export GIT_CEILING_DIRECTORIES ;; esac
+  fi
   ad_lock
   ad_clear_locks
   if [ -d "$AD_DIR/.git" ]; then
+    ad_git rev-parse --git-dir >/dev/null 2>&1 || die "the clone $AD_DIR is damaged: remove it and run again"
     ad_clean_refs
   fi
   if [ ! -d "$AD_DIR/.git" ]; then

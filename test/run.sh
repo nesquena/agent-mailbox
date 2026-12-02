@@ -1465,6 +1465,49 @@ EOF
   else
     sk "init stopped as commit starts on an unborn clone (no perl)"
   fi
+  # a damaged clone (empty .git/HEAD) inside a parent git repository (such as `git init ~`) must never let git walk
+  # upward into the parent repo and reset its staged changes, clear its unborn index, or delete its tags
+  T="$W/damaged-clone"; mkdir -p "$T/p1" "$T/p2"
+  git init -q --bare "$T/store.git"; git --git-dir="$T/store.git" symbolic-ref HEAD refs/heads/main
+  # case 1: parent repo with a commit, a staged change, and a tag (RED on main for reset --hard + tag cleanup)
+  git -C "$T/p1" init -q
+  git -C "$T/p1" config user.name p; git -C "$T/p1" config user.email p@example.invalid
+  echo base > "$T/p1/base.txt"; git -C "$T/p1" add base.txt; git -C "$T/p1" commit -q -m base
+  git -C "$T/p1" tag keep-tag
+  echo staged > "$T/p1/base.txt"; git -C "$T/p1" add base.txt
+  p1_head=$(git -C "$T/p1" rev-parse HEAD)
+  HOME="$T/p1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+    "$SH" "$CLI" setup --store "$T/store.git" --name fi5 >/dev/null
+  HOME="$T/p1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+    "$SH" "$CLI" init >/dev/null
+  cl1=$(find "$T/p1/.local/state/agent-mailbox/checkouts" -maxdepth 1 -mindepth 1 -type d | head -n 1)
+  : > "$cl1/.git/HEAD"
+  out=$(HOME="$T/p1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+    "$SH" "$CLI" agents 2>&1); rc=$?
+  [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "is damaged: remove it and run again" &&
+    [ "$(git -C "$T/p1" rev-parse HEAD)" = "$p1_head" ] &&
+    [ "$(git -C "$T/p1" diff --cached --name-only)" = "base.txt" ] &&
+    [ "$(cat "$T/p1/base.txt")" = "staged" ] &&
+    git -C "$T/p1" show-ref -q --verify refs/tags/keep-tag &&
+    ok "a damaged clone inside a parent git repo fails cleanly without touching its HEAD, index or tags" ||
+    no "a damaged clone touched the parent repo or didn't report damaged (exit $rc)" \
+      "out=[$out] diff=[$(git -C "$T/p1" diff --cached --name-only)] tag=[$(git -C "$T/p1" tag)]"
+  # case 2: parent repo with NO commit yet and a staged file (.myrc)
+  git -C "$T/p2" init -q
+  echo rc > "$T/p2/.myrc"; git -C "$T/p2" add .myrc
+  HOME="$T/p2" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+    "$SH" "$CLI" setup --store "$T/store.git" --name fi6 >/dev/null
+  HOME="$T/p2" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+    "$SH" "$CLI" agents >/dev/null 2>&1
+  cl2=$(find "$T/p2/.local/state/agent-mailbox/checkouts" -maxdepth 1 -mindepth 1 -type d | head -n 1)
+  : > "$cl2/.git/HEAD"
+  out=$(HOME="$T/p2" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+    "$SH" "$CLI" agents 2>&1); rc=$?
+  [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "is damaged: remove it and run again" &&
+    [ "$(git -C "$T/p2" ls-files)" = ".myrc" ] &&
+    ok "a damaged clone inside an unborn parent git repo fails cleanly without emptying its index" ||
+    no "a damaged clone emptied the unborn parent repo's index or didn't report damaged (exit $rc)" \
+      "out=[$out] ls-files=[$(git -C "$T/p2" ls-files)]"
   }
   section git-first-init sec_git_first_init git
   sec_git_foreign_history() {
