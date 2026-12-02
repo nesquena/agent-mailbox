@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- **Read commands (`list`, `read`, `holds`, `watch`, and `ad_peek`) now refuse a symlinked inbox or parent folder
+  inside the store, as `send` and `consume` do.**
+- **`read` and `holds` now treat a message whose `.md` or `.sig` disappears between copying the message and its
+  signature as consumed since the read started, rather than showing it as `[unsigned]`.**
+- **With the `dir` adapter, only `init` creates a missing store folder; read-only commands now fail saying the store
+  folder doesn't exist without creating an empty directory.**
+- **`need_store` now checks that `store.md` is readable before parsing it, reporting `can't read ...` with no raw
+  `awk` stderr.**
+- **`sent` now reads each message once into a private copy (as `list --long` does), avoiding `awk` errors or partial
+  rows when a message is consumed concurrently.**
+
 ## 0.1.5 (2026-11-29)
 
 The git adapter reads its clone's current commit by id, uses only the store's exact mailbox branch, and no longer
