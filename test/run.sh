@@ -345,11 +345,15 @@ i=0; while [ -z "$(sed -n 's/^dir //p' "$W/sig.out")" ] && [ $i -lt 50 ]; do sle
 # (a signal that was ignored when this suite began stays ignored in every shell it starts, which can't trap it: a
 # harness or sandbox that starts the suite with HUP ignored can't test this, and it's skipped there, saying so)
 if "$SH" -c 'trap "exit 0" HUP; kill -HUP $$; sleep 1; exit 1' 2>/dev/null; then
+  sd0=$(sed -n 's/^dir //p' "$W/sig.out")
   kill -HUP "$sp"; i=0; while kill -0 "$sp" 2>/dev/null && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done
-  ! kill -0 "$sp" 2>/dev/null || kill -KILL "$sp" 2>/dev/null; wait "$sp"; rc=$?
+  sk_poll="exited within poll"; ! kill -0 "$sp" 2>/dev/null || { sk_poll="still alive after poll (sent KILL)"; kill -KILL "$sp" 2>/dev/null; }
+  wait "$sp"; rc=$?
   sd=$(sed -n 's/^dir //p' "$W/sig.out")
   [ "$rc" = 130 ] && [ -n "$sd" ] && [ ! -d "$sd" ] && [ -z "$(procs_naming "$sd")" ] &&
-    ok "a run stopped by a signal stops what it started and removes its folder" || no "a run stopped by a signal left something behind (exit $rc)" "$(cat "$W/sig.out")"
+    ok "a run stopped by a signal stops what it started and removes its folder" ||
+    no "a run stopped by a signal left something behind (exit $rc)" \
+      "dir before HUP: ${sd0:-no}; poll: $sk_poll; sig.out:${NL}$(cat "$W/sig.out")"
 else
   sd=$(sed -n 's/^dir //p' "$W/sig.out"); kill_tree "$sp"; wait "$sp" 2>/dev/null
   for p in $(procs_naming "${sd:-/nonexistent}" | awk '{ print $1 }'); do kill_tree "$p"; done; rm -rf "${sd:-/nonexistent}"
@@ -1974,6 +1978,44 @@ exec "$real" "$@"
   }
   section git-unpublished sec_git_unpublished git
 
+  sec_git_user_signing() {
+  echo "== git: the user's global git signing settings don't break or sign mailbox commits and pushes"
+  T="$W/gpgsign"; mkdir -p "$T"; fast_sleep
+  # (each check uses its own store or clean setup so a failure in an earlier check doesn't mask a later one)
+  printf '[commit]\n\tgpgsign = true\n[tag]\n\tgpgSign = true\n[gpg]\n\tprogram = /usr/bin/false\n' > "$T/commit.cfg"
+  printf '[push]\n\tgpgSign = true\n[gpg]\n\tprogram = /usr/bin/false\n' > "$T/push.cfg"
+  asg() { _a=$1 _gc=$2; shift 2; GIT_CONFIG_GLOBAL="$_gc" PATH="$T/fast:$PATH" HOME="$W/home-$_a" \
+    XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+    "$SH" "$CLI" "$@"; }
+  # 1. init under commit.gpgsign=true
+  git init -q --bare "$T/s1.git"; git --git-dir="$T/s1.git" symbolic-ref HEAD refs/heads/main
+  as gs0 setup --store "$T/s1.git" --name gs0 >/dev/null
+  expect "init ignores commit.gpgsign=true" 0 "initialized a mailbox" asg gs0 "$T/commit.cfg" init
+  # 2-6. register, send, consume, rebase, and push.gpgSign=true on a clean store
+  git init -q --bare "$T/s2.git"; git --git-dir="$T/s2.git" symbolic-ref HEAD refs/heads/main
+  for a in gs1 gs2 gs3; do as $a setup --store "$T/s2.git" --name $a >/dev/null; done
+  as gs2 init >/dev/null
+  as gs2 register --kind t --about t --no-key >/dev/null 2>&1
+  as gs3 register --kind t --about t --no-key >/dev/null 2>&1
+  expect "register ignores commit.gpgsign=true" 0 "register: gs1" asg gs1 "$T/commit.cfg" register --kind t --about t --no-key
+  printf 'body\n' > "$T/m"
+  expect "send ignores commit.gpgsign=true" 0 "sent mailbox/inbox/gs3/" asg gs2 "$T/commit.cfg" send gs3 gs-send "$T/m"
+  as gs2 send gs3 gs-for-consume "$T/m" >/dev/null 2>&1
+  cm=$(as gs3 list | grep -- '-gs2-gs-for-consume\.md$' | head -n 1)
+  expect "consume ignores commit.gpgsign=true" 0 "^consumed$" asg gs3 "$T/commit.cfg" consume "$cm"
+  # rebase path: leave an unpublished commit in gs2's clone, advance remote via gs3, then sync gs2 under commit.gpgsign=true
+  printf '#!/bin/sh\nexit 1\n' > "$T/s2.git/hooks/pre-receive"; chmod +x "$T/s2.git/hooks/pre-receive"
+  expect "(setup: unpublished send for rebase check)" 4 "written locally, not published" fast gs2 send gs3 gs-rb "$T/m"
+  rm -f "$T/s2.git/hooks/pre-receive"
+  as gs3 send gs2 gs-adv "$T/m" >/dev/null 2>&1
+  expect "rebase during ad_sync ignores commit.gpgsign=true" 0 "gs2" asg gs2 "$T/commit.cfg" agents
+  expect "and the rebased message reached gs3" 0 "-gs2-gs-rb\.md$" as gs3 list
+  # push.gpgSign=true (from gs3, whose clone is clean even if gs2's rebase failed above)
+  expect "send ignores push.gpgSign=true" 0 "sent mailbox/inbox/gs2/" asg gs3 "$T/push.cfg" send gs2 gs-push "$T/m"
+  expect "and the message reached gs2" 0 "-gs3-gs-push\.md$" as gs2 list
+  }
+  section git-user-signing sec_git_user_signing git
+
   sec_git_leftover_conflict() {
   echo "== git: a leftover commit that conflicts with the store doesn't wedge the clone"
   T="$W/stuck"; mkdir -p "$T"; git init -q --bare "$T/store.git"; git --git-dir="$T/store.git" symbolic-ref HEAD refs/heads/main
@@ -2952,6 +2994,29 @@ exec "%s" "$@"
   else
     no "BRANCH=head packed tracking ref + loose HEAD symref mismatch" "refs=$(git -C "$HBD" show-ref) dir=$(ls -la "$HBD/.git/refs/remotes/origin" 2>&1)"
   fi
+  # explicit self-loop symref (works on case-sensitive filesystems such as Linux too): plain symbolic-ref -q exits 128,
+  # while ad_clean_refs uses --no-recurse to detect and remove it
+  if git_ge 2 39; then
+    HSL="$T/hb-selfloop"; git init -q "$HSL"
+    mkdir -p "$HSL/.git/refs/remotes/origin"
+    printf 'ref: refs/remotes/origin/HEAD\n' > "$HSL/.git/refs/remotes/origin/HEAD"
+    git -C "$HSL" symbolic-ref -q refs/remotes/origin/HEAD >/dev/null 2>&1; hsl_rc=$?
+    # (the planted loop is the case only when this git reads it as one: plain symbolic-ref -q stops on it with 128)
+    if [ "$hsl_rc" != 128 ]; then
+      sk "self-loop refs/remotes/origin/HEAD removal (this git doesn't read the planted loop as one: exit $hsl_rc)"
+    else
+      (AD_DIR=$HSL BRANCH=main ME=hb1; die() { exit 1; }; warn() { :; }; . "$ROOTDIR/adapters/git.sh"; ad_clean_refs) 2>/dev/null
+      if ! git -C "$HSL" symbolic-ref --no-recurse -q refs/remotes/origin/HEAD >/dev/null 2>&1 &&
+         ! git -C "$HSL" symbolic-ref -q refs/remotes/origin/HEAD >/dev/null 2>&1 &&
+         [ ! -e "$HSL/.git/refs/remotes/origin/HEAD" ]; then
+        ok "ad_clean_refs removes a self-loop refs/remotes/origin/HEAD symref"
+      else
+        no "self-loop refs/remotes/origin/HEAD symref survived ad_clean_refs" "$(ls -la "$HSL/.git/refs/remotes/origin" 2>&1)"
+      fi
+    fi
+  else
+    sk "self-loop refs/remotes/origin/HEAD removal (requires git 2.39+ for symbolic-ref --no-recurse)"
+  fi
   # (f) ad_pull passes -- after revisions so a store file named refs/remotes/origin/<branch> does not break rev-list/reset
   PCOLL="$T/path-coll.git"; git init -q --bare "$PCOLL"; git --git-dir="$PCOLL" symbolic-ref HEAD refs/heads/main
   mkdir -p "$T/pcoll-seed/refs/remotes/origin"
@@ -2968,6 +3033,20 @@ exec "%s" "$@"
   expect "pcb initializes store with refs/remotes/origin/main path" 0 "initialized" as pcb init
   expect "pca drops its lost init cleanly even when working tree has file refs/remotes/origin/main" 1 "dropped an init this clone made earlier" as pca list
   expect "pca can register on that store after dropping its lost init" 0 "register: pca" as pca register --kind t --about t --no-key
+  # live init-race (AD_INIT=1) on a store seeded with working-tree file refs/remotes/origin/main covers ad_pull's
+  # init-race `reset -q --hard "refs/remotes/origin/$BRANCH" --`
+  PCRACE="$T/pcoll-race.git"; git init -q --bare "$PCRACE"; git --git-dir="$PCRACE" symbolic-ref HEAD refs/heads/main
+  git -C "$T/pcoll-seed" push -q "$PCRACE" HEAD:refs/heads/main
+  for a in pcra pcrb; do as $a setup --store "$PCRACE" --name $a >/dev/null; done
+  as pcra list >/dev/null 2>&1
+  mkdir -p "$T/pcrbin"
+  printf '%s\n' '#!/bin/sh' 'case " $* " in (*" push "*) [ -e "$RACE_DONE" ] || { : > "$RACE_DONE"; sh -c "$RACE_CMD" >/dev/null 2>&1; } ;; esac' \
+    'exec "$REAL_GIT" "$@"' > "$T/pcrbin/git"; chmod +x "$T/pcrbin/git"
+  expect "init losing a live race resets cleanly even when working tree has file refs/remotes/origin/main" 1 \
+    "another agent initialized the mailbox at 'mailbox/' first.*title: pcr-winner" \
+    env PATH="$T/pcrbin:$PATH" REAL_GIT="$(command -v git)" RACE_DONE="$T/pcrraced" \
+      RACE_CMD="HOME='$W/home-pcrb' '$SH' '$CLI' init --title pcr-winner" HOME="$W/home-pcra" "$SH" "$CLI" init --title pcr-loser
+  expect "and the live init-race loser's next command works beside refs/remotes/origin/main" 0 "NAME" as pcra agents
   # (f2) ad_show passes -- after <commit>:<path> so a working-tree file named <commit>:<path> does not break holds
   SCOLL="$T/show-coll.git"; git init -q --bare "$SCOLL"; git --git-dir="$SCOLL" symbolic-ref HEAD refs/heads/main
   for a in sca scb; do as $a setup --store "$SCOLL" --name $a >/dev/null; done
@@ -3972,7 +4051,7 @@ if up "$R1/pid"; then
     i=0; while kill -0 "$bg" 2>/dev/null && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done
     kill_tree "$bg"; wait "$bg" 2>/dev/null; rc=$?
     [ "$rc" = 2 ] && grep -q 'reached its daily limit' "$T/bg7.out" && [ ! -e "$R1/claiming" ] && [ ! -e "$R1/pid" ] &&
-      ok "a second TERM after removing deadline.$$ inside the TERM trap still exits 2 with the daily-limit note" ||
+      ok 'a second TERM after removing deadline.$$ inside the TERM trap still exits 2 with the daily-limit note' ||
       no "a second TERM on the deadline trap path broke the daily-limit wake (exit $rc)" "$(cat "$T/bg7.out"; ls "$R1")"
     rm -f "$R1"/deadline*
   fi
@@ -4025,11 +4104,52 @@ if up "$R1/pid"; then
     no "the hook copy for a TERM on the watch daily-limit branch has its stop in place" "$(grep -n 'kill -TERM' "$PH")"
   else
     rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid "$R1/pid" "$R1/claiming" "$R1"/deadline*
-    out=$(rewake r1 RHOOK="$PH" AGENT_MAILBOX_REWAKE_INTERVAL=1 AGENT_MAILBOX_REWAKE_MAX=1); rc=$?
-    [ "$rc" = 2 ] && printf '%s\n' "$out" | grep -q 'reached its daily limit' &&
+    # (a few seconds of limit, so the hook's own setup can't use it all up and end on the loop-top branch instead)
+    out=$(rewake r1 RHOOK="$PH" AGENT_MAILBOX_REWAKE_INTERVAL=1 AGENT_MAILBOX_REWAKE_MAX=4); rc=$?
+    [ "$rc" = 2 ] && printf '%s\n' "$out" | grep -q 'reached its daily limit with no new mail' &&
       [ ! -e "$R1/claiming" ] && [ ! -e "$R1/pid" ] &&
       ok "a TERM after note last on the watch daily-limit branch still exits 2 with the daily-limit note" ||
       no "a TERM on the watch daily-limit branch broke the wake (exit $rc)" "$out | $(ls "$R1")"
+  fi
+  # a TERM landing after note last on the loop-top daily-limit branch still exits 2 with the daily-limit note
+  awk '
+    /^while :; do$/ { print "start=$((start - max))" }
+    /\[ "\$left" -ge 1 \] \|\| \{/ { print; print "    kill -TERM $$"; next }
+    { print }
+  ' "$P/hooks/claude-rewake.sh" > "$PH"
+  if [ "$(grep -c 'kill -TERM \$\$' "$PH")" != 1 ] || [ "$(grep -c 'start=\$((start - max))' "$PH")" != 1 ]; then
+    no "the hook copy for a TERM on the loop-top daily-limit branch has its injections in place" "$(grep -n 'kill -TERM\|start=\$((start - max))' "$PH")"
+  else
+    rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid "$R1/pid" "$R1/claiming" "$R1"/deadline*
+    out=$(rewake r1 RHOOK="$PH" AGENT_MAILBOX_REWAKE_MAX=60); rc=$?
+    [ "$rc" = 2 ] && printf '%s\n' "$out" | grep -q 'reached its daily limit; it starts again' &&
+      [ ! -e "$R1/claiming" ] && [ ! -e "$R1/pid" ] &&
+      ok "a TERM after note last on the loop-top daily-limit branch still exits 2 with the daily-limit note" ||
+      no "a TERM on the loop-top daily-limit branch broke the wake (exit $rc)" "$out | $(ls "$R1")"
+  fi
+  # a TERM landing after note last on the still-failing daily-limit branch still exits 2 with the daily-limit note
+  awk '
+    /\[ \$\(\( \$\(date \+%s\) - start \)\) -lt "\$max" \] \|\| \{/ {
+      print "  start=$((start - max))"
+      print
+      print "    kill -TERM $$"
+      next
+    }
+    { print }
+  ' "$P/hooks/claude-rewake.sh" > "$PH"
+  if [ "$(grep -c 'kill -TERM \$\$' "$PH")" != 1 ] || [ "$(grep -c 'start=\$((start - max))' "$PH")" != 1 ]; then
+    no "the hook copy for a TERM on the still-failing daily-limit branch has its injections in place" "$(grep -n 'kill -TERM\|start=\$((start - max))' "$PH")"
+  else
+    rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid "$R1/pid" "$R1/claiming" "$R1/error" "$R1"/deadline*
+    RC_SIG=$(cat "$RS/session-configs/r1"); mv "$RC_SIG" "$RC_SIG.off"
+    rewake r1 AGENT_MAILBOX_REWAKE_MAX=60 >/dev/null 2>&1
+    out=$(rewake r1 RHOOK="$PH" AGENT_MAILBOX_REWAKE_MAX=60); rc=$?
+    mv "$RC_SIG.off" "$RC_SIG"
+    [ "$rc" = 2 ] && printf '%s\n' "$out" | grep -q 'reached its daily limit, still failing' &&
+      [ ! -e "$R1/claiming" ] && [ ! -e "$R1/pid" ] &&
+      ok "a TERM after note last on the still-failing daily-limit branch still exits 2 with the daily-limit note" ||
+      no "a TERM on the still-failing daily-limit branch broke the wake (exit $rc)" "$out | $(ls "$R1")"
+    rm -f "$R1/error"
   fi
   # a hook that loses the lock to mine() after claiming clears ours before exiting, so EXIT cleanup doesn't claim or
   # unclaim a second time
@@ -5985,10 +6105,15 @@ race() { rm -f "$T/p.at" "$T/p.go" "$T/p.late" "$T/race.note"
   # (B starts only once A has paused, up to 60 s: on a loaded machine A's start, sync and signing can take more than
   # the 10 s this once allowed, and B then ran first, a different race from the one the check describes)
   i=0; while [ ! -e "$T/p.at" ] && kill -0 "$ap" 2>/dev/null && [ $i -lt 1200 ]; do sleep 0.05; i=$((i+1)); done
-  [ -e "$T/p.at" ] || echo "A ended, or didn't reach its pause within 60 s" >> "$T/race.note"
-  echo from-b | env ${4:+"$4"} PATH="$T/cs:$PATH" AGENT_MAILBOX_STATE="$T/state-b-$2" HOME="$W/home-$1" XDG_CONFIG_HOME= \
-    XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$SH" "$CLI" send cl2 "$2" - > "$T/b.out" 2>&1
-  echo "exit $?" >> "$T/b.out"; : > "$T/p.go"; wait
+  if [ -e "$T/p.at" ]; then
+    echo from-b | env ${4:+"$4"} PATH="$T/cs:$PATH" AGENT_MAILBOX_STATE="$T/state-b-$2" HOME="$W/home-$1" XDG_CONFIG_HOME= \
+      XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$SH" "$CLI" send cl2 "$2" - > "$T/b.out" 2>&1
+    echo "exit $?" >> "$T/b.out"
+  else
+    echo "A ended, or didn't reach its pause within 60 s (B not started)" >> "$T/race.note"
+    printf 'B not started (handshake missed 60 s)\nexit 1\n' > "$T/b.out"
+  fi
+  : > "$T/p.go"; wait
   [ ! -e "$T/p.late" ] || echo "B took over 60 s, so A went on without it" >> "$T/race.note"
   [ ! -s "$T/race.note" ] || no "the $2 race ran as meant" "$(cat "$T/race.note"; echo ---; cat "$T/a.out"; echo ---; cat "$T/b.out")"; }
 # lost <out file>: that sender stopped with "exists" and a non-zero exit

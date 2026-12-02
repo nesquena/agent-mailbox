@@ -7,6 +7,9 @@
   landed its new message, stop signals are ignored through the local removal(s) and final `"sent ..."` line so the
   original message isn't silently left unconsumed; a `TERM` sent to the command alone now waits for a blocking signer
   (a passphrase prompt or security-key touch) before stopping and cleaning up, while Ctrl-C still stops it at once.**
+- **The git adapter now ignores global git signing settings (`commit.gpgsign`, `push.gpgSign`, `tag.gpgSign`), so
+  `init`, `register`, `update`, `send`, `reply`, `consume`, and rebases no longer fail, prompt for a personal signing
+  key, or sign mailbox commits with your personal key when commit or push signing is enabled in `~/.gitconfig`.**
 
 ## 0.1.5 (2026-11-29)
 

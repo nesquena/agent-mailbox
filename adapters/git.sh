@@ -31,8 +31,11 @@ AD_HISTORY=full
 # ceiling: other prompts still wait until someone answers: an askpass program that opens a dialog; a credential helper
 # that prompts on its own (after a git upgrade, macOS's git-credential-osxkeychain can make Keychain ask once to let the
 # new helper in); and, for an SSH store, ssh's own prompts (a key's passphrase, an unknown host key)
+# (user git signing settings are turned off too, so mailbox commits, rebases and pushes never prompt for a personal key,
+# fail in a headless shell, or carry personal signing metadata)
 ad_g() { GIT_TERMINAL_PROMPT=0 GCM_INTERACTIVE=never GIT_EDITOR=: git -c submodule.recurse=false -c core.hooksPath=/dev/null \
-  -c core.fsmonitor= -c gc.autoDetach=false -c maintenance.autoDetach=false "$@"; }
+  -c core.fsmonitor= -c gc.autoDetach=false -c maintenance.autoDetach=false \
+  -c commit.gpgsign=false -c push.gpgSign=false -c tag.gpgSign=false "$@"; }
 ad_git() { ad_g -C "$AD_DIR" "$@"; }
 ad_jitter() { sleep "$(od -An -N1 -tu1 /dev/urandom | awk 'NF {printf "%.2f", 0.2 + $1 / 255 * 1.8; exit}')"; }
 # ad_gist: git's error output as one line for a die or warn. In the C locale, so a byte that isn't UTF-8 can't make grep
