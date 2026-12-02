@@ -4,7 +4,7 @@
 
 - **Read commands (`list`, `read`, `holds`, `watch`, `sent`, `verify`, and `reply`) now refuse a symlinked inbox or
   parent folder inside the store, as `send` and `consume` do.** Reading through a planted symlink fails instead of
-  following it outside the store.
+  following it outside the store, or reading the inbox as empty.
 - **`read` and `holds` now treat a message consumed between copying its body and its signature as gone rather than
   showing or counting it as unsigned.** A message whose `.md` file is still present while its `.sig` is missing still
   shows or counts as unsigned as before.

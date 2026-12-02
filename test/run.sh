@@ -8110,7 +8110,11 @@ expect "read refuses a symlinked inbox" 1 "refusing to read through a symlink in
 expect "holds refuses a symlinked inbox" 1 "refusing to read through a symlink in the store: mailbox/inbox/dc2" as dc2 holds "drc#1" --version v1
 expect "watch refuses a symlinked inbox" 1 "refusing to read through a symlink in the store: mailbox/inbox/dc2" as dc2 watch 1 2
 expect "verify by name refuses a symlinked inbox" 1 "refusing to read through a symlink in the store: mailbox/inbox/dc2" as dc2 verify "$hm"
-expect "reply --keep refuses a symlinked inbox" 1 "refusing to read through a symlink in the store: mailbox/inbox/dc2" as dc2 reply "$hm" "$T/rbody" --keep
+out=$( (cd "$T/store" && as dc2 verify "mailbox/inbox/dc2/$hm") 2>&1 ); rc=$?
+[ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "refusing to read through a symlink in the store: mailbox/inbox/dc2" &&
+  ok "verify by relative path from inside the store refuses a symlinked inbox" ||
+  no "verify by relative path from inside the store didn't refuse a symlinked inbox (exit $rc)" "$out"
+expect "reply --keep --context general refuses a symlinked inbox" 1 "refusing to read through a symlink in the store: mailbox/inbox/dc2" as dc2 reply "$hm" "$T/rbody" --keep --context general
 [ -z "$(as dc1 list 2>/dev/null | grep '\.md$')" ] &&
   ok "reply --keep sent nothing when the inbox was a symlink" ||
   no "reply --keep sent through a symlinked inbox" "$(as dc1 list 2>&1)"
@@ -8215,6 +8219,35 @@ EOF
     ok "holds counts a release whose .sig vanishes mid-copy while .md stays as unsigned" ||
     no "holds dropped a release whose .sig vanished while .md stayed (exit $rc)" "$out"
   as dc2 consume "$(as dc2 list | sed 's#.*/##')" >/dev/null 2>&1
+  # when both .md and .sig are removed during the .sig copy itself (after [ -f "$p.sig" ] passed), read still treats it as consumed
+  cat > "$T/cbin/cat" <<EOF
+#!/bin/sh
+for a in "\$@"; do
+  case "\$a" in
+    (*/inbox/dc2/*.md.sig)
+      if [ -f "$T/arm-sig-both" ]; then
+        rm -f "$T/arm-sig-both" "\${a%.sig}" "\$a"
+      fi ;;
+  esac
+done
+exec "$REAL_CAT" "\$@"
+EOF
+  chmod +x "$T/cbin/cat"
+  echo "signed 5" | as dc1 send dc2 s5 - >/dev/null 2>&1
+  : > "$T/arm-sig-both"
+  out=$(PATH="$T/cbin:$PATH" HOME="$W/home-dc2" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+    "$SH" "$CLI" read 2>&1); rc=$?
+  [ "$rc" = 3 ] && printf '%s\n' "$out" | grep -q "^no mail for dc2" && ! printf '%s\n' "$out" | grep -q '\[unsigned\]' &&
+    ok "read skips a message consumed during its .sig copy, never showing [unsigned]" ||
+    no "read showed a message consumed during .sig copy as [unsigned] (exit $rc)" "$out"
+  echo "signed 6" | as dc1 send dc2 s6 - >/dev/null 2>&1
+  m6=$(as dc2 list | sed 's#.*/##')
+  : > "$T/arm-sig-both"
+  out=$(PATH="$T/cbin:$PATH" HOME="$W/home-dc2" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+    "$SH" "$CLI" read "$m6" 2>&1); rc=$?
+  [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "consumed since read started" && ! printf '%s\n' "$out" | grep -q '\[unsigned\]' &&
+    ok "named read reports a message consumed during its .sig copy as consumed" ||
+    no "named read showed a message consumed during .sig copy as [unsigned] (exit $rc)" "$out"
 else
   sk "dir: concurrent consume between .md and .sig snapshot checks (no ssh-keygen -Y)"
 fi
@@ -8249,11 +8282,13 @@ else
     ok "unreadable store.md says it can't be read, with no raw awk stderr" ||
     no "unreadable store.md misstated error or leaked awk stderr (exit $rc)" "$out"
   if [ -n "$SSH" ]; then
+    rm -f "$W/home-dc2/.local/state/agent-mailbox/pins/"*/dc1
     out=$(as dc2 trust dc1 2>&1); rc=$?
     [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "^agent-mailbox: can't read mailbox/store\.md$" &&
       ! printf '%s\n' "$out" | grep -q "awk:" && ! printf '%s\n' "$out" | grep -q "doesn't require signatures" &&
-      ok "trust with unreadable store.md says it can't be read, with no raw awk stderr" ||
-      no "trust with unreadable store.md leaked awk stderr or misread strictness (exit $rc)" "$out"
+      [ -z "$(find "$W/home-dc2/.local/state/agent-mailbox/pins" -name dc1 2>/dev/null)" ] &&
+      ok "trust with unreadable store.md says it can't be read, leaves no pin, and prints no raw awk stderr" ||
+      no "trust with unreadable store.md leaked awk stderr, wrote a pin, or misread strictness (exit $rc)" "$out"
   fi
   chmod 644 "$T/store/mailbox/store.md"
 fi

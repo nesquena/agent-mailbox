@@ -1355,7 +1355,16 @@ verify)
   # (by name it's checked as mail to you, so a copy addressed to someone else reads misrouted, as in read)
   f=$1 inb=""; [ -f "$f" ] || f="$AD_DIR/$1"
   if [ ! -f "$f" ]; then f=""; msg_name_soft "$1" && { need_me; f="$M/inbox/$ME/$MSG_NAME" inb=$ME; }; fi
-  case "$f" in ("$AD_DIR"/*) no_link "$f" read ;; esac
+  if [ -n "$f" ]; then
+    vf=$f
+    case "$vf" in (/*) ;; (*) vf="$(pwd -P)/$vf" ;; esac
+    vf=$(printf '%s\n' "$vf" | sed -e 's#//*#/#g' -e ':a' -e 's#/\./#/#g' -e 'ta' -e 's#/\.$##')
+    ad_p=$(phys "$AD_DIR") || ad_p=$AD_DIR
+    case "$vf" in
+      ("$AD_DIR"/*) no_link "$vf" read ;;
+      ("$ad_p"/*) no_link "$AD_DIR/${vf#"$ad_p"/}" read ;;
+    esac
+  fi
   [ -n "$f" ] && [ -f "$f" ] || { [ -z "$inb" ] || inbox_ok "$ME"; die "no such message $1"; }
   # by path, a message sitting in an inbox is checked against that inbox, so a misrouted copy reads misrouted there too
   if [ -z "$inb" ] && d=$(phys "$(dirname -- "$f")") && [ "$(dirname -- "$d")" = "$(phys "$M/inbox")" ]; then inb=$(basename -- "$d"); fi
