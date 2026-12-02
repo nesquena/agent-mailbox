@@ -2,9 +2,11 @@
 
 ## Unreleased
 
-- **Read commands (`list`, `read`, `holds`, `watch`, `sent`, `verify`, and `reply`) now refuse a symlinked inbox or
-  parent folder inside the store, as `send` and `consume` do.** Reading through a planted symlink fails instead of
-  following it outside the store, or reading the inbox as empty.
+- **Read commands (`list`, `read`, `holds`, `watch`, `sent`, `verify`, `reply` and `send --in-reply-to`) now refuse a
+  symlinked inbox or parent folder inside the store, as `send` and `consume` do.** They stop instead of following the
+  link outside the store or reading the inbox as empty, and `verify` does so however the path to the message is
+  spelled. A symlink in any inbox folder makes `sent` fail until it's removed. A link swapped in while a command is
+  already reading is still followed; a signature still shows such content as unsigned.
 - **`read` and `holds` now treat a message consumed between copying its body and its signature as gone rather than
   showing or counting it as unsigned.** A message whose `.md` file is still present while its `.sig` is missing still
   shows or counts as unsigned as before.
@@ -15,7 +17,6 @@
 - **`sent` now reads each message once into a private copy, as `list --long` does, and fails if copying fails.** A
   message consumed while `sent` is running no longer leaks `awk` errors or prints partial rows, and a copy failure
   stops `sent` with exit 1 instead of silently dropping rows.
-
 - **With the git adapter, if a command is killed right after setting aside a conflicting unpublished commit under
   `refs/agent-mailbox/stuck/<n>` and before printing its warning, the next command now announces that set-aside commit
   so it isn't silently lost.** Set-aside commits from before upgrading aren't announced again, and one whose change was

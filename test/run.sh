@@ -8206,6 +8206,17 @@ for vpath in "$T/dc2-alias/$hm" "$T/inbox-alias/dc2/$hm"; do
     no "verify by $vpath (a link outside the store into it) didn't refuse a symlinked inbox (exit $rc)" "$out"
 done
 rm -f "$T/dc2-alias"
+# or through a bind mount of the store (root only, where mount works)
+mkdir -p "$T/store-bind"
+if [ "$(id -u)" = 0 ] && mount --bind "$T/store" "$T/store-bind" 2>/dev/null; then
+  out=$(as dc2 verify "$T/store-bind/mailbox/inbox/dc2/$hm" 2>&1); rc=$?
+  umount "$T/store-bind" 2>/dev/null
+  [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "refusing to read through a symlink in the store: mailbox/inbox/dc2" &&
+    ok "verify by a path through a bind mount of the store refuses a symlinked inbox" ||
+    no "verify by a path through a bind mount of the store didn't refuse a symlinked inbox (exit $rc)" "$out"
+else
+  sk "verify through a bind mount of the store (needs root and mount --bind)"
+fi
 # and a message in an inbox that isn't a symlink still verifies when named through .. or the store's other name
 echo "plain body" | as dc3 send dc1 vp - >/dev/null 2>&1
 pm=$(as dc1 list 2>/dev/null | sed -n 's#.*/##p' | head -n 1)
@@ -8220,6 +8231,12 @@ expect "reply --keep --context general refuses a symlinked inbox" 1 "refusing to
 [ -z "$(as dc1 list 2>/dev/null | grep '\.md$')" ] &&
   ok "reply --keep sent nothing when the inbox was a symlink" ||
   no "reply --keep sent through a symlinked inbox" "$(as dc1 list 2>&1)"
+out=$(echo r | as dc2 send dc1 re - --in-reply-to "$hm" 2>&1); rc=$?
+[ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "refusing to read through a symlink in the store: mailbox/inbox/dc2" &&
+  ok "send --in-reply-to refuses a symlinked inbox" || no "send --in-reply-to didn't refuse a symlinked inbox (exit $rc)" "$out"
+[ -z "$(as dc1 list 2>/dev/null | grep '\.md$')" ] &&
+  ok "send --in-reply-to sent nothing when the inbox was a symlink" ||
+  no "send --in-reply-to sent through a symlinked inbox" "$(as dc1 list 2>&1)"
 out=$(AD_DIR=$T/store ROOT=mailbox "$SH" -c 'die() { exit 1; }; warn() { :; }; . "$1"; ad_peek mailbox/inbox/dc2' sh "$ROOTDIR/adapters/dir.sh" 2>&1); rc=$?
 [ "$rc" != 0 ] && printf '%s\n' "$out" | grep -q "refusing to read through a symlink in the store: mailbox/inbox/dc2" &&
   ok "ad_peek refuses a symlinked inbox" || no "ad_peek didn't refuse a symlinked inbox (exit $rc)" "$out"
