@@ -11,7 +11,10 @@ AD_IN_PLACE=1
 ad_open() {
   # a relative store path starting with '-' would be read as an option by mkdir and find
   case "$STORE" in (-*) AD_DIR="./$STORE" ;; (*) AD_DIR="$STORE" ;; esac
-  [ -d "$AD_DIR" ] || mkdir -p "$AD_DIR" || die "can't create the store folder $AD_DIR"
+  if [ ! -d "$AD_DIR" ]; then
+    if [ -n "${AD_CREATE:-}" ]; then mkdir -p "$AD_DIR" || die "can't create the store folder $AD_DIR"
+    else die "the store folder $AD_DIR doesn't exist (run 'agent-mailbox init' to create it, if that's what you were asked to do)"; fi
+  fi
 }
 ad_sync() { :; }
 # no clone of its own to guard: each write lands in place (a rename, or a hard link for a new message)
@@ -35,13 +38,20 @@ ad_poll() { [ -f "$AD_DIR/$ROOT/store.md" ] || return 1
 # (a folder that isn't there is no files only when the folder above it can be searched: one that can't be hides it, and
 # the peek fails, rather than reading an inbox it can't see as empty)
 ad_peek() { [ -f "$AD_DIR/$ROOT/store.md" ] || return 1; pl=""
-  if [ -d "$AD_DIR/$1" ] && [ ! -L "$AD_DIR/$1" ]; then
+  # refuse a symlinked inbox or parent folder inside the store, as send and consume do
+  ap_cur=$AD_DIR
+  for ap_part in $(printf '%s\n' "$1" | tr '/' ' '); do
+    ap_cur="$ap_cur/$ap_part"
+    [ ! -L "$ap_cur" ] || { printf 'agent-mailbox: refusing to read through a symlink in the store: %s\n' "${ap_cur#"$AD_DIR"/}" >&2; return 1; }
+  done
+  if [ -d "$AD_DIR/$1" ]; then
     pl=$(CDPATH= cd -P -- "$AD_DIR" 2>/dev/null && find "$1" -maxdepth 1 -type f ! -name "*${NL:-
 }*" 2>/dev/null) ||
       pl=$(CDPATH= cd -P -- "$AD_DIR" 2>/dev/null && find "$1" -maxdepth 1 -type f ! -name "*${NL:-
 }*" 2>/dev/null) || return 1
-  elif [ ! -e "$AD_DIR/$1" ] && [ ! -L "$AD_DIR/$1" ]; then
-    ( CDPATH= cd -P -- "$AD_DIR/$(dirname -- "$1")" ) 2>/dev/null || [ ! -e "$AD_DIR/$(dirname -- "$1")" ] || return 1; fi
+  elif [ ! -e "$AD_DIR/$1" ]; then
+    ( CDPATH= cd -P -- "$AD_DIR/$(dirname -- "$1")" ) 2>/dev/null || [ ! -e "$AD_DIR/$(dirname -- "$1")" ] || return 1
+  else return 1; fi
   [ -f "$AD_DIR/$ROOT/store.md" ] || return 1
   [ -z "$pl" ] || printf '%s\n' "$pl" | LC_ALL=C sort; }
 # (a failed peek is the `! !` row, never fewer rows: holds then stops rather than read a gone store as an empty one)

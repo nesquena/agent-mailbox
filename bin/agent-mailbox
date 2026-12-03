@@ -66,7 +66,7 @@ set +e +f +C +m
 (shopt -u failglob) 2>/dev/null && shopt -u failglob nullglob dotglob nocaseglob 2>/dev/null
 VERSION=0.1.5
 # (set only by init and watch around their adapter calls: never taken from the environment)
-AD_INIT= AD_STOP_ON_SIG=
+AD_INIT= AD_CREATE= AD_STOP_ON_SIG=
 PROTOCOL=1
 NS=agent-mailbox
 # (set only by the git adapter, around its push of what an earlier command left, and around its sync's rebase of it:
@@ -456,14 +456,16 @@ load_adapter() {
 }
 need_store() {
   [ -f "$M/store.md" ] || die "the store has no mailbox at '$ROOT/' yet (start one with 'agent-mailbox init', if that's what you were asked to do)"
-  v=$(field protocol "$M/store.md"); case "$v" in ''|*[!0-9]*) die "store.md has no valid protocol version" ;; esac
+  v=$(field protocol "$M/store.md" 2>/dev/null) || die "can't read $(rel "$M/store.md")"
+  case "$v" in ''|*[!0-9]*) die "store.md has no valid protocol version" ;; esac
   [ "$v" -le "$PROTOCOL" ] || die "this mailbox uses protocol $v; this client speaks $PROTOCOL (upgrade agent-mailbox)"
 }
 # a store seen requiring signatures stays strict for this reader (pinned like a key), so an edit to store.md can't
 # turn signatures off; `trust --relax` lifts the pin after checking with the store's owner
 require_sigs() {
   pin="$STATE/pins/$STORE_ID/.strict"
-  if [ "$(field require_signatures "$M/store.md")" = true ]; then
+  rs_v=$(field require_signatures "$M/store.md" 2>/dev/null) || die "can't read $(rel "$M/store.md")"
+  if [ "$rs_v" = true ]; then
     # (made in a subshell: a failed redirection on : ends dash, where it should say why)
     [ -f "$pin" ] || { mkdir -p "$STATE/pins/$STORE_ID" 2>/dev/null && ( : > "$pin" ) 2>/dev/null; } ||
       die "can't record that this store requires signatures ($pin): check that the state folder can be written"
@@ -507,7 +509,8 @@ known_absent() { [ ! -e "$1" ] && [ ! -L "$1" ] || return 1; ka_d=$(dirname -- "
   ( CDPATH= cd -P -- "$ka_d" ) 2>/dev/null || { [ "$ka_d" != "$1" ] && known_absent "$ka_d"; } || die "can't list $(rel "$ka_d")"; }
 # inbox_ok <name>: that inbox can be read, or it's known not to be there (no mail). Stops, saying so, otherwise
 # (something there that isn't a folder, a file or a link that leads nowhere, stops it too: it isn't an inbox with no mail)
-inbox_ok() { if [ -d "$M/inbox/$1" ]; then listable "$M/inbox/$1"
+inbox_ok() { no_link "$M/inbox/$1" read
+  if [ -d "$M/inbox/$1" ]; then listable "$M/inbox/$1"
   else known_absent "$M/inbox/$1" || die "$(rel "$M/inbox/$1") isn't a folder"; fi; }
 inbox_files() { inbox_ok "$1"; [ -d "$M/inbox/$1" ] || return 0
   il=$(find "$M/inbox/$1" -maxdepth 1 -type f -name '*.md' ! -name "*$NL*" 2>/dev/null)
@@ -517,12 +520,12 @@ inbox_files() { inbox_ok "$1"; [ -d "$M/inbox/$1" ] || return 0
   [ -n "$il" ] || return 0
   printf '%s\n' "$il" | sort | while IFS= read -r p; do basename "$p" | grep -Eq "$MSG_RE" && printf '%s\n' "$p"; done
   return 0; }
-# no_link <path>: refuse to write at or under <path> when any part of it below the store's own folder is a symlink,
-# so a link a writer plants in a shared store can't redirect writes outside it
+# no_link <path> [<verb>]: refuse to write (or read) at or under <path> when any part of it below the store's own
+# folder is a symlink, so a link a writer plants in a shared store can't redirect writes or reads outside it
 no_link() {
-  sub=${1#"$AD_DIR"/}; cur=$AD_DIR
+  nl_act=${2:-write}; sub=${1#"$AD_DIR"/}; cur=$AD_DIR
   for part in $(echo "$sub" | tr '/' ' '); do
-    cur="$cur/$part"; [ -L "$cur" ] && die "refusing to write through a symlink in the store: $(rel "$cur")"
+    cur="$cur/$part"; [ -L "$cur" ] && die "refusing to $nl_act through a symlink in the store: $(rel "$cur")"
   done; return 0
 }
 valid_msg() { matches "$MSG_RE" "$1" || die "'$1' isn't a message file name"; }
@@ -758,6 +761,7 @@ if [ "$cmd" = reply ]; then
   need_me; msg_name "$rarg"; rf=$MSG_NAME
   load_adapter; ad_sync; need_store; LOADED=1
   rp="$M/inbox/$ME/$rf"
+  no_link "$M/inbox/$ME" read
   # (a link isn't a message of your inbox's, as for read)
   plain "$rp" || { inbox_ok "$ME"; die "not in your inbox: $rf"; }
   cat -- "$rp" >/dev/null 2>&1 || die "can't read $(rel "$rp")"
@@ -820,7 +824,7 @@ init)
                  *) unknown "$1" ;; esac
   done
   one_line title "$title"
-  load_adapter; ad_sync
+  AD_CREATE=1; load_adapter; AD_CREATE=; ad_sync
   [ -f "$M/store.md" ] && die "a mailbox already exists at '$ROOT/' in this store"
   no_link "$M/agents/.keep"; no_link "$M/inbox/.keep"; no_link "$M/store.md"
   mkdir -p "$M/agents" "$M/inbox"; new_keep "$M/agents/.keep"; new_keep "$M/inbox/.keep"
@@ -1015,6 +1019,7 @@ trust)
   valid_name "$1"; load_adapter; ad_sync
   record_ok "$1" || die "'$1' has no registered key"
   pub=$(reg_key "$(record "$1")"); [ -n "$pub" ] || die "'$1' has no registered key"
+  [ ! -f "$M/store.md" ] || cat -- "$M/store.md" >/dev/null 2>&1 || die "can't read $(rel "$M/store.md")"
   keep_pin "$STATE/pins/$STORE_ID/$1" "$(printf '%s\n' "$pub" | sha)" "$1's key"
   fp=$(fpnote "$pub")
   # in a strict store, what the old key signed stops counting; elsewhere it reads bad, and its holds still count
@@ -1091,6 +1096,7 @@ send)
   # a reply keeps the thread's context (PROTOCOL.md section 5), read from the message it answers while that's still
   # in your inbox; otherwise, and for a value that isn't a valid context, it's "general"
   if [ -z "$ctx_set" ] && matches "$MSG_RE" "$reply" && [ -f "$M/inbox/$ME/$reply" ] && [ ! -L "$M/inbox/$ME/$reply" ]; then
+    no_link "$M/inbox/$ME" read
     context=$(field context "$M/inbox/$ME/$reply"); matches "$NAME_RE" "$context" || context=""
   fi
   context="${context:-general}"
@@ -1211,7 +1217,9 @@ sent)
   # mail from you is a message whose file name's sender field and from: header both name you, so another writer's
   # file can't pass by one alone. Signatures aren't checked: a writer could plant both. Rows: <id> <path> <to> <sent>
   # <needs>, sorted by id (time first), with sent as "?" when it isn't the form send writes
+  no_link "$M/inbox" read
   listable "$M/inbox"
+  st_t="$STATE/tmp.sent.$$"; mkdir -p "$st_t" || die "can't create $st_t"
   rows=$(for d in "$M"/inbox/*; do r=${d##*/}
       [ -z "$to" ] || [ "$r" = "$to" ] || continue
       [ -d "$d" ] && matches "$NAME_RE" "$r" || continue
@@ -1219,14 +1227,17 @@ sent)
       il=$(inbox_files "$r") || { echo '!'; continue; }
       printf '%s\n' "$il" | while IFS= read -r p; do [ -n "$p" ] || continue; b=${p##*/}
         case "$b" in (????????T??????Z-"$ME"-?*) ;; (*) continue ;; esac
-        # (one named as yours that can't be read is a row "!" too, saying so: it can't be told whether it's yours)
-        # (one gone since the listing, consumed meanwhile, isn't a row: only one still there that can't be read is)
-        cat -- "$p" >/dev/null 2>&1 || { there "$p" || continue; warn "can't read $(rel "$p")"; echo '!'; continue; }
-        [ "$(field from "$p")" = "$ME" ] || continue
-        s=$(field sent "$p"); matches "$SENT_RE" "$s" || s="?"
-        printf '%s %s %s %s %s\n' "$b" "$(rel "$p")" "$r" "$s" "$(field needs "$p" | LC_ALL=C sed "$CAP")"
-      done
-    done | LC_ALL=C sort)
+        # (read once into a private copy, as list --long does, so a message consumed mid-read can't emit awk errors or
+        # a partial row; one still there that can't be read is a row "!" and stops sent)
+        copy_in "$st_t/m" "$(rel "$p")" cat -- "$p" ||
+          { there "$p" || continue; warn "can't read $(rel "$p")"; echo '!'; continue; }
+        [ "$(field from "$st_t/m")" = "$ME" ] || continue
+        s=$(field sent "$st_t/m"); matches "$SENT_RE" "$s" || s="?"
+        printf '%s %s %s %s %s\n' "$b" "$(rel "$p")" "$r" "$s" "$(field needs "$st_t/m" | LC_ALL=C sed "$CAP")"
+      done || echo '!'
+    done) || { rm -rf "$st_t"; exit 1; }
+  rm -rf "$st_t"
+  [ -z "$rows" ] || rows=$(printf '%s\n' "$rows" | LC_ALL=C sort)
   case "$NL$rows$NL" in (*"$NL!$NL"*) exit 1 ;; esac
   [ -n "$rows" ] || { echo "no mail from $ME waiting${to:+ for $to}"; exit 3; }
   printf '%s\n' "$rows" | LC_ALL=C awk -v now="$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$AGE_AWK"'
@@ -1267,9 +1278,18 @@ read)
         [ -z "$ids" ] || die "not in your inbox: ${p##*/} (consumed since read started)"; continue; }
     picked "$rt/m" || continue
     if [ -f "$p.sig" ] && [ ! -L "$p.sig" ]; then
-      copy_in "$rt/m.sig" "$(rel "$p.sig")" cat -- "$p.sig" || ! there "$p.sig" ||
-        die "can't read $(rel "$p.sig") (consume its message, or pass --except, to read the rest)"
-    else rm -f "$rt/m.sig"; fi
+      if ! copy_in "$rt/m.sig" "$(rel "$p.sig")" cat -- "$p.sig"; then
+        ! there "$p.sig" || die "can't read $(rel "$p.sig") (consume its message, or pass --except, to read the rest)"
+        if ! there "$p"; then
+          [ -z "$ids" ] || die "not in your inbox: ${p##*/} (consumed since read started)"; continue
+        fi
+      fi
+    else
+      rm -f "$rt/m.sig"
+      if ! there "$p"; then
+        [ -z "$ids" ] || die "not in your inbox: ${p##*/} (consumed since read started)"; continue
+      fi
+    fi
     v=$(verify_file "$rt/m" "$ME") && [ -n "$v" ] || exit 1
     # a verified message names who signed it; and the header, not the file name, says who sent a message, so a file
     # name other than <stamp>-<from>-<topic>.md is pointed out (names may hold '-', so which part is off can't always
@@ -1335,6 +1355,25 @@ verify)
   # (by name it's checked as mail to you, so a copy addressed to someone else reads misrouted, as in read)
   f=$1 inb=""; [ -f "$f" ] || f="$AD_DIR/$1"
   if [ ! -f "$f" ]; then f=""; msg_name_soft "$1" && { need_me; f="$M/inbox/$ME/$MSG_NAME" inb=$ME; }; fi
+  # (a symlink in the store anywhere along the path, followed as the system follows it, refuses the read however the
+  # path is spelled: relative, through .., through another name for the store's folder (a link to it, or a bind mount
+  # of the whole store), or through a link outside the store that leads into it. A link is in the store when a folder
+  # above it is the store's folder itself. Where the store's own path can't be read back, its links are checked as the
+  # path names them, and a path that doesn't start with the store's folder as configured is refused)
+  # ceiling: a second name for a folder inside the store that isn't a link (a bind mount of mailbox/ or of an inbox)
+  # isn't recognised as the store, so a link under it is followed; checking it means comparing with every folder in
+  # the store
+  # ceiling: the check and the read are two steps, so a link swapped in between them is followed (sh can't open a
+  # folder without following links); a signature still shows forged content as unsigned
+  if [ -n "$f" ] && there "$f"; then
+    if phys "$AD_DIR" >/dev/null; then
+      vh=$(hops "$f") || die "can't follow the path of $1"
+      vs=$(printf '%s\n' "$vh" | while IFS= read -r vl; do [ -L "$vl" ] || continue
+        vd=${vl%/*}; while [ -n "$vd" ]; do
+          [ ! "$vd" -ef "$AD_DIR" ] || { printf '%s\n' "${vl#"$vd"/}"; break 2; }; vd=${vd%/*}; done; done)
+      [ -z "$vs" ] || die "refusing to read through a symlink in the store: $vs"
+    else case "$f" in ("$AD_DIR"/*) no_link "$f" read ;; (*) die "can't check the path of $1: name the message by name, or by a path that starts with the store's folder as configured" ;; esac; fi
+  fi
   [ -n "$f" ] && [ -f "$f" ] || { [ -z "$inb" ] || inbox_ok "$ME"; die "no such message $1"; }
   # by path, a message sitting in an inbox is checked against that inbox, so a misrouted copy reads misrouted there too
   if [ -z "$inb" ] && d=$(phys "$(dirname -- "$f")") && [ "$(dirname -- "$d")" = "$(phys "$M/inbox")" ]; then inb=$(basename -- "$d"); fi
@@ -1369,7 +1408,10 @@ holds)
       # stops holds)
       ao=" as of $ref"; [ "$ref" != - ] || ao=""
       copy_in "$tmpd/m" "$p$ao" ad_show "$ref" "$p" || { [ "$ref" = - ] || echo '!'; continue; }
-      copy_in "$tmpd/m.sig" "$p.sig$ao" ad_show "$ref" "$p.sig" || :
+      if ! copy_in "$tmpd/m.sig" "$p.sig$ao" ad_show "$ref" "$p.sig" && [ "$ref" = - ]; then
+        ad_show - "$p" >/dev/null; hs_r=$?
+        [ "$hs_r" -eq 0 ] || { [ "$hs_r" -eq 1 ] || echo '!'; continue; }
+      fi
       kind=hold; rec=$(field hold "$tmpd/m"); [ -n "$rec" ] || { kind=release; rec=$(field release "$tmpd/m"); }
       [ -n "$rec" ] || continue
       from=$(field from "$tmpd/m"); sent=$(field sent "$tmpd/m")
