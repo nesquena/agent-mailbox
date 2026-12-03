@@ -1709,6 +1709,33 @@ EOF
       ok "the packed-refs check alone refuses an unresolvable packed-refs entry without touching files" ||
       no "the packed-refs check alone didn't refuse an unresolvable entry (exit $rc)" "out=[$out] files=[$(ls "$cl7/mailbox" 2>&1)]"
   fi
+  # 3d-6: a git without symbolic-ref --no-recurse (exit 129) still refuses a dangling symbolic branch ref, rather than
+  # following it to the absent ref it names and clearing the clone
+  p7_reset loose; printf 'ref: refs/heads/does-not-exist\n' > "$cl7/.git/refs/heads/main"
+  mkdir -p "$T/p7old"
+  cat > "$T/p7old/git" <<EOF
+#!/bin/sh
+case " \$* " in (*" --no-recurse "*) echo "error: unknown option \\\`no-recurse'" >&2; exit 129 ;; esac
+exec '$p7_real_git' "\$@"
+EOF
+  chmod +x "$T/p7old/git"
+  out=$(PATH="$T/p7old:$PATH" p7am list 2>&1); rc=$?
+  [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -qF "can't read this copy's branch ref refs/heads/main in $cl7" && p7_intact &&
+    ok "without symbolic-ref --no-recurse, a dangling symbolic branch ref still stops sync without touching files" ||
+    no "without symbolic-ref --no-recurse, a dangling symbolic branch ref was misread (exit $rc)" "out=[$out] files=[$(ls "$cl7/mailbox" 2>&1)]"
+  # 3d-7: HEAD on another branch, or detached at a commit that can't be read, stops sync without touching files
+  p7_reset loose; git -C "$cl7" symbolic-ref HEAD refs/heads/other
+  out=$(p7am list 2>&1); rc=$?
+  git -C "$cl7" symbolic-ref HEAD refs/heads/main
+  [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -qF "this copy's HEAD in $cl7 points at refs/heads/other, not refs/heads/main" && p7_intact &&
+    ok "HEAD on another branch stops sync naming it, without touching files" ||
+    no "HEAD on another branch was read as unborn or misreported (exit $rc)" "out=[$out] files=[$(ls "$cl7/mailbox" 2>&1)]"
+  p7_reset loose; printf '2222222222222222222222222222222222222222\n' > "$cl7/.git/HEAD"
+  out=$(p7am list 2>&1); rc=$?
+  printf 'ref: refs/heads/main\n' > "$cl7/.git/HEAD"
+  [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -qF "can't read this copy's HEAD in $cl7 (it names a commit that can't be read)" && p7_intact &&
+    ok "a detached HEAD at a missing commit stops sync without touching files" ||
+    no "a detached HEAD at a missing commit was read as unborn or misreported (exit $rc)" "out=[$out] files=[$(ls "$cl7/mailbox" 2>&1)]"
   p7_reset loose
   # 3d-5: a genuinely unborn clone (fresh store with no commits yet, with staged debris) still works, even under GIT_TRACE=1
   S_UB2="$T/store-unborn-t32.git"; git init -q --bare "$S_UB2"; git --git-dir="$S_UB2" symbolic-ref HEAD refs/heads/main

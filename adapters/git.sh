@@ -828,18 +828,22 @@ ad_sync() {
   if as_h=$(ad_head_oid); then ad_git reset -q --hard "$as_h" 2>/dev/null
   else
     as_href=$(ad_git symbolic-ref --no-recurse -q HEAD 2>/dev/null); as_hrc=$?
-    [ "$as_hrc" = 129 ] && { as_href=$(ad_git symbolic-ref -q HEAD 2>/dev/null); as_hrc=$?; }
+    # a git without --no-recurse (exit 129) predates reftable, so HEAD is a file: read its own target, since a recursive
+    # lookup would follow a damaged branch ref to the ref it names
+    if [ "$as_hrc" = 129 ]; then
+      as_href=$(sed -n '1s/^ref: //p' "$AD_DIR/.git/HEAD" 2>/dev/null); as_hrc=1; [ -z "$as_href" ] || as_hrc=0
+    fi
     case "$as_hrc:$as_href" in
-      (0:refs/heads/*)
+      ("0:refs/heads/$BRANCH")
         ad_ref_state "$as_href"; as_rs=$?
         if [ "$as_rs" = 1 ]; then
           as_h=""; ad_git read-tree --empty 2>/dev/null || rm -f "$AD_DIR/.git/index"
         else
           die "can't read this copy's branch ref $as_href in $AD_DIR${rs_err:+ ($rs_err)}"
         fi ;;
-      (*)
-        if [ -n "$as_href" ]; then die "can't read this copy's branch ref $as_href in $AD_DIR (HEAD points outside refs/heads/)"
-        else die "can't read this copy's branch ref HEAD in $AD_DIR (git symbolic-ref exited $as_hrc)"; fi ;;
+      (0:*) die "this copy's HEAD in $AD_DIR points at $as_href, not refs/heads/$BRANCH" ;;
+      (1:) die "can't read this copy's HEAD in $AD_DIR (it names a commit that can't be read)" ;;
+      (*) die "can't read this copy's HEAD in $AD_DIR (git symbolic-ref exited $as_hrc)" ;;
     esac
   fi
   # (-x: files the store's own .gitignore names are debris too)
