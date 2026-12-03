@@ -39,8 +39,10 @@ ad_poll() { [ -f "$AD_DIR/$ROOT/store.md" ] || return 1
 # the peek fails, rather than reading an inbox it can't see as empty)
 ad_peek() { [ -f "$AD_DIR/$ROOT/store.md" ] || return 1; pl=""
   # refuse a symlinked inbox or parent folder inside the store, as send and consume do
-  ap_cur=$AD_DIR
-  for ap_part in $(printf '%s\n' "$1" | tr '/' ' '); do
+  ap_sub=$1 ap_cur=$AD_DIR
+  while [ -n "$ap_sub" ]; do
+    ap_part=${ap_sub%%/*}; [ "$ap_part" = "$ap_sub" ] && ap_sub="" || ap_sub=${ap_sub#*/}
+    [ -n "$ap_part" ] || continue
     ap_cur="$ap_cur/$ap_part"
     [ ! -L "$ap_cur" ] || { printf 'agent-mailbox: refusing to read through a symlink in the store: %s\n' "${ap_cur#"$AD_DIR"/}" >&2; return 1; }
   done

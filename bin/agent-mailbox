@@ -524,7 +524,9 @@ inbox_files() { inbox_ok "$1"; [ -d "$M/inbox/$1" ] || return 0
 # folder is a symlink, so a link a writer plants in a shared store can't redirect writes or reads outside it
 no_link() {
   nl_act=${2:-write}; sub=${1#"$AD_DIR"/}; cur=$AD_DIR
-  for part in $(echo "$sub" | tr '/' ' '); do
+  while [ -n "$sub" ]; do
+    part=${sub%%/*}; [ "$part" = "$sub" ] && sub="" || sub=${sub#*/}
+    [ -n "$part" ] || continue
     cur="$cur/$part"; [ -L "$cur" ] && die "refusing to $nl_act through a symlink in the store: $(rel "$cur")"
   done; return 0
 }
