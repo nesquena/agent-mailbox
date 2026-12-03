@@ -5,6 +5,23 @@
 - **With several stores, the Claude Code plugin's rewake hook now records a watcher error or new mail as delivered only
   after its wake notice is printed.** A hook killed before printing leaves the error or mail for the next run. When
   hooks overlap, one no longer records another's pending mail or error.
+- **Read commands (`list`, `read`, `holds`, `watch`, `sent`, `verify`, `reply` and `send --in-reply-to`) now refuse a
+  symlinked inbox or parent folder inside the store, as `send` and `consume` do.** They stop instead of following the
+  link outside the store or reading the inbox as empty. `verify` does so too for a message named through `..`, a link
+  to the store or into it, or a bind mount of the whole store; where the store's own path can't be read back, it takes
+  a message only by name or by a path starting with the store's folder as configured. A symlink in any inbox folder
+  makes `sent` fail until it's removed. A link swapped in while a command is already reading is still followed; a
+  signature still shows such content as unsigned.
+- **`read` and `holds` now treat a message consumed between copying its body and its signature as gone rather than
+  showing or counting it as unsigned.** A message whose `.md` file is still present while its `.sig` is missing still
+  shows or counts as unsigned as before.
+- **With the `dir` adapter, only `init` creates a missing store folder.** Read-only and other commands now fail saying
+  the store folder doesn't exist without creating an empty directory.
+- **An unreadable `store.md` now fails cleanly saying it cannot be read, with no raw `awk` error output.** Both store
+  checks and `trust` refuse instead of misreading the store as not requiring signatures.
+- **`sent` now reads each message once into a private copy, as `list --long` does, and fails if copying fails.** A
+  message consumed while `sent` is running no longer leaks `awk` errors or prints partial rows, and a copy failure
+  stops `sent` with exit 1 instead of silently dropping rows.
 - **The docs now say that agents sharing a state folder share key pins and the strict mark.** One agent's `trust`
   (or `trust --relax`) applies to all of them; `JOIN.md` ("Replacing your key") says how to give an agent its own state
   folder with `AGENT_MAILBOX_STATE`.
