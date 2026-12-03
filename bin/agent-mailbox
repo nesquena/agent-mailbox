@@ -1751,30 +1751,46 @@ doctor)
   fi
   # report the CLI version each configured Claude Code wake hook runs, warning when it is older than this CLI
   # (read-only and local: never executes the hook, target CLI, or git in hook folders; never changes doctor's exit status)
-  # ceiling: plain-text scans of the user's settings files (absolute hooks/claude-rewake.sh paths) and
-  # plugins/installed_plugins.json ("installPath" strings without JSON escapes); paths with $HOME or ~, project or
-  # managed settings, and enabledPlugins/scope filtering aren't parsed; parse the JSON if those setups need covering.
-  # A plugin from a local directory marketplace runs from that folder, not its installPath, so doctor reports the cached
-  # copy there
-  cdir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+  # ceiling: settings files are scanned for absolute hooks/claude-rewake.sh paths ($HOME, ~, project/managed settings
+  # aren't parsed); installed_plugins.json checks only user-scope agent-mailbox@<marketplace> entries whose key and
+  # absolute installPath contain no JSON escapes (plugins from a local-folder marketplace run from that folder and aren't
+  # checked, nor are project/local-scoped installs)
+  cdir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}" htab=$(printf '\t')
   hook_list=$(
     {
       for sf in "$cdir/settings.json" "$cdir/settings.local.json"; do
         [ -f "$sf" ] && [ -r "$sf" ] || continue
-        LC_ALL=C grep -Eo '["'\'']/[^"'\''\\]*hooks/claude-rewake\.sh' "$sf" 2>/dev/null | LC_ALL=C sed 's/^["'\'']/s:/'
-        LC_ALL=C grep -Eo '(^|[[:space:]"'\''=;&|(])/[^[:space:]"'\''\\;&|()<>]*hooks/claude-rewake\.sh' "$sf" 2>/dev/null | LC_ALL=C sed 's|^[^/]*|s:|'
+        LC_ALL=C grep -Eo '["'\'']/[^"'\''\\]*hooks/claude-rewake\.sh' "$sf" 2>/dev/null | LC_ALL=C sed "s/^[\"']/s$htab/"
+        LC_ALL=C grep -Eo '(^|[[:space:]"'\''=;&|(])/[^[:space:]"'\''\\;&|()<>]*hooks/claude-rewake\.sh' "$sf" 2>/dev/null | LC_ALL=C sed "s|^[^/]*|s$htab|"
       done
       plf="$cdir/plugins/installed_plugins.json"
-      if [ -f "$plf" ] && [ -r "$plf" ]; then
-        LC_ALL=C grep -Eo '"installPath"[[:space:]]*:[[:space:]]*"/[^"\\]*"' "$plf" 2>/dev/null |
-          LC_ALL=C sed 's/^"installPath"[[:space:]]*:[[:space:]]*"//; s/"$//; s|/*$|/hooks/claude-rewake.sh|; s/^/p:/'
-      fi
+      [ -f "$plf" ] && [ -r "$plf" ] && LC_ALL=C awk '{ b = b $0 "\n" } END {
+        d = 0; p = 0; pk = ""; ev = 0
+        while (match(b, /"([^"\\]|\\.)*"|[]{},:[]|[^] \t\r\n{},:"[]+/)) {
+          t = substr(b, RSTART, RLENGTH); b = substr(b, RSTART + RLENGTH)
+          if (substr(t, 1, 1) == "\"") {
+            v = substr(t, 2, length(t) - 2); e = index(v, "\\")
+            if (ev) { if (p && d == 4 && st[3] == "[" && st[4] == "{" && pk != "" && !e) { if (k[4] == "scope") sc = v; else if (k[4] == "installPath") ip = v }; ev = 0 }
+            else if (d >= 1 && st[d] == "{") k[d] = e ? "" : v
+          } else if (t == ":") ev = 1
+          else if (t == "{" || t == "[") {
+            d++; st[d] = t; k[d] = ""; ev = 0
+            if (d == 2 && t == "{" && st[1] == "{" && k[1] == "plugins") p = 1
+            else if (p && d == 3 && t == "[" && st[2] == "{") pk = (index(k[2], "agent-mailbox@") == 1 && length(k[2]) > 14 && k[2] !~ /[\t\r\n]/) ? k[2] : ""
+            else if (p && d == 4 && t == "{" && st[3] == "[" && pk != "") { sc = ""; ip = "" }
+          } else if (t == "}" || t == "]") {
+            if (p && d == 4 && t == "}" && st[3] == "[" && pk != "" && sc == "user" && ip ~ /^\// && ip !~ /[\t\r\n]/) { sub(/\/+$/, "", ip); printf "p\t%s\t%s/hooks/claude-rewake.sh\n", pk, ip }
+            if (d == 2 && p) p = 0; if (d == 3 && p) pk = ""; if (d > 0) d--; ev = 0
+          } else ev = 0
+        }
+      }' "$plf" 2>/dev/null
     } | LC_ALL=C sort -u
   )
   seen_hooks=""
   while IFS= read -r entry; do
     [ -n "$entry" ] || continue
-    hsrc=${entry%%:*} hp=${entry#*:}
+    hsrc=${entry%%"$htab"*} hp=${entry#*"$htab"} hpkey=""
+    [ "$hsrc" != p ] || { hpkey=${hp%%"$htab"*} hp=${hp#*"$htab"}; }
     [ -n "$hp" ] && [ -f "$hp" ] && [ -r "$hp" ] || continue
     pd=$(CDPATH= cd -P -- "$(dirname -- "$hp")/.." 2>/dev/null && pwd -P) || continue
     hcli="$pd/bin/agent-mailbox"; [ -f "$hcli" ] || [ ! -f "$pd/cli/agent-mailbox" ] || hcli="$pd/cli/agent-mailbox"
@@ -1805,7 +1821,9 @@ doctor)
         # a cli/ tree is the claude.ai zip, never a clone
         hfix="upload the latest release's claude-ai zip in its place"
       elif [ "$hsrc" = p ]; then
-        hfix="update the plugin: claude plugin marketplace update agent-mailbox, then claude plugin update agent-mailbox@agent-mailbox --scope user, and for an install in a project the same update with --scope project or --scope local, run in that project (installed_plugins.json lists them); or on claude.ai if synced"
+        hpk=$(printf '%s' "$hpkey" | clean "$CAP")
+        hmkt=$(printf '%s' "${hpkey#agent-mailbox@}" | clean "$CAP")
+        hfix="update the plugin: claude plugin marketplace update $(word "$hmkt"), then claude plugin update $(word "$hpk") --scope user (a plugin from a local-folder marketplace runs from that folder and isn't checked, nor are project-scoped installs); or on claude.ai if synced"
       else
         # explicit --git-dir / --work-tree so git never walks up into an enclosing repo even if .git is damaged, printed
         # only when pd has a .git of its own (a dir, or a worktree's file) and clean leaves pd unchanged (no line break,

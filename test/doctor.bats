@@ -537,7 +537,7 @@ EOF
 EOF
   doctor CLAUDE_CONFIG_DIR="$cc"
   passes
-  has "^warn wake hook runs an older CLI at .*plug-old-bin/bin/agent-mailbox \(0\.1\.4; this CLI is $curver\): update the plugin: claude plugin marketplace update agent-mailbox, then claude plugin update agent-mailbox@agent-mailbox --scope user, and for an install in a project the same update with --scope project or --scope local, run in that project \(installed_plugins\.json lists them\); or on claude\.ai if synced$"
+  has "^warn wake hook runs an older CLI at .*plug-old-bin/bin/agent-mailbox \(0\.1\.4; this CLI is $curver\): update the plugin: claude plugin marketplace update agent-mailbox, then claude plugin update agent-mailbox@agent-mailbox --scope user \(a plugin from a local-folder marketplace runs from that folder and isn't checked, nor are project-scoped installs\); or on claude\.ai if synced$"
   has "^warn wake hook runs an older CLI at .*plug-old-cli/cli/agent-mailbox \(0\.1\.0; this CLI is $curver\): upload the latest release's claude-ai zip in its place$"
   lacks 'pull --ff-only'
 }
@@ -631,4 +631,118 @@ EOF
   passes
   [ "$(printf '%s\n' "$output" | grep -c 'wake hook')" -eq 1 ]
   has "^warn wake hook runs an older CLI at .*plug-dedup/bin/agent-mailbox \(0\.1\.4; this CLI is $curver\): update the plugin: "
+}
+
+@test "user-scope plugin plus stale local entry reports only the user copy" {
+  local cc="$T/cc-plug-user-local" puser="$T/plug-user-cur" ploc="$T/plug-local-old"
+  mkdir -p "$cc/plugins" "$puser/hooks" "$puser/bin" "$ploc/hooks" "$ploc/bin"
+  : > "$puser/hooks/claude-rewake.sh"
+  : > "$ploc/hooks/claude-rewake.sh"
+  curver=$(sed -n 's/^VERSION=//p' "$CLI" | head -n 1)
+  printf '#!/bin/sh\nVERSION=%s\n' "$curver" > "$puser/bin/agent-mailbox"
+  printf '#!/bin/sh\nVERSION=0.1.0\n' > "$ploc/bin/agent-mailbox"
+  cat > "$cc/plugins/installed_plugins.json" <<EOF
+{
+  "version": 2,
+  "plugins": {
+    "agent-mailbox@agent-mailbox": [
+      {"scope": "local", "projectPath": "/tmp/some-project", "installPath": "$ploc", "version": "0.1.0"},
+      {"scope": "user", "installPath": "$puser", "version": "$curver"}
+    ]
+  }
+}
+EOF
+  doctor CLAUDE_CONFIG_DIR="$cc"
+  passes
+  has "^info wake hook runs CLI $curver at .*plug-user-cur/bin/agent-mailbox$"
+  lacks '^warn wake hook'
+  lacks 'plug-local-old'
+}
+
+@test "only local or project plugin entries produce no plugin line" {
+  local cc="$T/cc-plug-nonuser" ploc="$T/plug-only-local" pproj="$T/plug-only-proj"
+  mkdir -p "$cc/plugins" "$ploc/hooks" "$ploc/bin" "$pproj/hooks" "$pproj/bin"
+  : > "$ploc/hooks/claude-rewake.sh"
+  : > "$pproj/hooks/claude-rewake.sh"
+  printf '#!/bin/sh\nVERSION=0.1.0\n' > "$ploc/bin/agent-mailbox"
+  printf '#!/bin/sh\nVERSION=0.1.0\n' > "$pproj/bin/agent-mailbox"
+  cat > "$cc/plugins/installed_plugins.json" <<EOF
+{
+  "version": 2,
+  "plugins": {
+    "agent-mailbox@agent-mailbox": [
+      {"scope": "local", "projectPath": "/tmp/p1", "installPath": "$ploc"},
+      {"scope": "project", "projectPath": "/tmp/p2", "installPath": "$pproj"}
+    ]
+  }
+}
+EOF
+  doctor CLAUDE_CONFIG_DIR="$cc"
+  passes
+  lacks 'wake hook'
+}
+
+@test "user-scope plugin under another marketplace key names that key in the fix line" {
+  local cc="$T/cc-plug-other-mkt" pdir="$T/plug-other-mkt"
+  mkdir -p "$cc/plugins" "$pdir/hooks" "$pdir/bin"
+  : > "$pdir/hooks/claude-rewake.sh"
+  curver=$(sed -n 's/^VERSION=//p' "$CLI" | head -n 1)
+  printf '#!/bin/sh\nVERSION=0.1.4\n' > "$pdir/bin/agent-mailbox"
+  cat > "$cc/plugins/installed_plugins.json" <<EOF
+{
+  "version": 2,
+  "plugins": {
+    "agent-mailbox@custom-mkt": [
+      {"scope": "user", "installPath": "$pdir", "version": "0.1.4"}
+    ]
+  }
+}
+EOF
+  doctor CLAUDE_CONFIG_DIR="$cc"
+  passes
+  has "^warn wake hook runs an older CLI at .*plug-other-mkt/bin/agent-mailbox \(0\.1\.4; this CLI is $curver\): update the plugin: claude plugin marketplace update custom-mkt, then claude plugin update agent-mailbox@custom-mkt --scope user "
+  lacks '--scope project'
+  lacks '--scope local'
+}
+
+@test "user-scope plugin entry with reversed key order and nested fields is still found" {
+  local cc="$T/cc-plug-rev" pdir="$T/plug-rev" pbad="$T/plug-rev-nested"
+  mkdir -p "$cc/plugins" "$pdir/hooks" "$pdir/bin" "$pbad/hooks" "$pbad/bin"
+  : > "$pdir/hooks/claude-rewake.sh"
+  : > "$pbad/hooks/claude-rewake.sh"
+  curver=$(sed -n 's/^VERSION=//p' "$CLI" | head -n 1)
+  printf '#!/bin/sh\nVERSION=0.1.4\n' > "$pdir/bin/agent-mailbox"
+  printf '#!/bin/sh\nVERSION=0.1.0\n' > "$pbad/bin/agent-mailbox"
+  cat > "$cc/plugins/installed_plugins.json" <<EOF
+{
+  "plugins": {
+    "agent-mailbox@team-mkt": [
+      {
+        "installPath" : "$pdir",
+        "meta" : { "scope": "local", "installPath": "$pbad" },
+        "scope" : "user"
+      }
+    ]
+  },
+  "version": 2
+}
+EOF
+  doctor CLAUDE_CONFIG_DIR="$cc"
+  passes
+  has "^warn wake hook runs an older CLI at .*plug-rev/bin/agent-mailbox \(0\.1\.4; this CLI is $curver\): update the plugin: claude plugin marketplace update team-mkt, then claude plugin update agent-mailbox@team-mkt --scope user "
+  lacks 'plug-rev-nested'
+}
+
+@test "marketplace key with spaces or special chars is cleaned and quoted in the fix line" {
+  local cc="$T/cc-plug-weird" pdir="$T/plug-weird"
+  mkdir -p "$cc/plugins" "$pdir/hooks" "$pdir/bin"
+  : > "$pdir/hooks/claude-rewake.sh"
+  curver=$(sed -n 's/^VERSION=//p' "$CLI" | head -n 1)
+  printf '#!/bin/sh\nVERSION=0.1.4\n' > "$pdir/bin/agent-mailbox"
+  cat > "$cc/plugins/installed_plugins.json" <<EOF
+{"version":2,"plugins":{"agent-mailbox@my mkt;x":[{"scope":"user","installPath":"$pdir"}]}}
+EOF
+  doctor CLAUDE_CONFIG_DIR="$cc"
+  passes
+  has "^warn wake hook runs an older CLI at .*plug-weird/bin/agent-mailbox \(0\.1\.4; this CLI is $curver\): update the plugin: claude plugin marketplace update 'my mkt;x', then claude plugin update 'agent-mailbox@my mkt;x' --scope user "
 }
