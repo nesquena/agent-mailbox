@@ -3067,8 +3067,9 @@ EOF
       fi
     else
       git -C "$trcl" pack-refs --all
-      git -C "$trcl" update-ref refs/remotes/origin/main "$trc2"
     fi
+    # (newer git removes the emptied refs/remotes/origin folder when packing; each kind writes its file there)
+    mkdir -p "$trcl/.git/refs/remotes/origin"
   }
   for tr_case in garbage:packed empty:packed dangling-symref:packed dangling-symlink:packed missing-obj:packed \
                  tree:packed garbage:loose empty:loose dangling-symref:loose dangling-symlink:loose missing-obj:loose; do
