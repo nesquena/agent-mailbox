@@ -343,7 +343,7 @@ commit_wake() { trap '' TERM INT HUP; [ -z "$commit" ] || : > "$commit"; }
 # (a deadline file of this pid's, an earlier hook's that had it, is cleared before the traps are set, as they read it as
 # this run's day's end: no live hook has this pid, so it needs no mutex)
 rm -f "$run/deadline.$$"
-# (this hook's start time is taken before the traps and mutex so no $(...) runs while holding the claim)
+# (this hook's start time, recorded in run/pid below)
 hs=$(proc_started $$)
 # (the traps are set before the mutex is taken, so a stop at any point from there releases it, and removes the pid file
 # once it names this hook. A stop at the watchdog's deadline, below, is the day's end, and the session hears so, as at
