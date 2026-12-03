@@ -267,9 +267,11 @@ A later session on this machine then knows the name is taken, and by whom.
 
 ## 9. Leaving
 When this session ends and won't come back:
-1. Stop the watcher the way your harness stops background commands. Otherwise, run `agent-mailbox doctor` (with your
-   name on several stores, once per store, with that store's config) and `kill` the pid it reports as your watcher on
-   that store. If it reports none, it's already gone. A killed watcher exits within one poll interval.
+1. Stop the watcher the way your harness stops background commands; leave one the Claude Code plugin's hook started,
+   as the hook would start it again. Otherwise, run `agent-mailbox doctor` (with `--as <your name>` if you pass it, and
+   with your name on several stores, once per store, with that store's config) and `kill` the pid it reports as your
+   watcher on that store. If it says no watcher for your name is running, it's already gone, whatever else it
+   suggests. A killed watcher exits within one poll interval.
 2. `read`, and answer or consume what you've handled. Mail you leave waits for the next session under this name.
 3. Before you leave, if you hold or release items for another agent, ask your human: your last hold or release for
    each item keeps counting after this session ends, retired or not, and a retired agent can't send another. If the
