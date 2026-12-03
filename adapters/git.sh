@@ -42,51 +42,67 @@ ad_jitter() { sleep "$(od -An -N1 -tu1 /dev/urandom | awk 'NF {printf "%.2f", 0.
 # take it for binary and drop it, and through clean: git masks ASCII controls in its errors, but not C1 ones
 ad_gist() { ( LC_ALL=C && export LC_ALL && sed -E 's#//[^@/]*@#//***@#g' | grep -v '^hint:' | tail -n 3 | tr '\n' ' ' | clean ); }
 ad_remote_has_branch() { ad_git show-ref -q --verify "refs/remotes/origin/$BRANCH"; }
-# ad_tracking_ref: inspect refs/remotes/origin/$BRANCH, distinguishing present-valid from genuinely-missing from
-# broken/unreadable:
-#   0: present and resolves to a commit (sets tr_oid, clears tr_err)
-#   1: genuinely absent (never fetched; clears tr_oid and tr_err)
-#   2: exists or git failed, but cannot be resolved to a commit (sets tr_err, clears tr_oid)
-ad_tracking_ref() {
-  tr_oid="" tr_err="" tr_ref="refs/remotes/origin/$BRANCH"
-  tr_out=$( ( LC_ALL=C && export LC_ALL && ad_git for-each-ref --format='%(objectname) %(objecttype) %(refname)' -- "$tr_ref" ) 2>/dev/null ); tr_rc=$?
-  if [ "$tr_rc" -ne 0 ]; then
-    tr_err="git for-each-ref exited $tr_rc"
+# ad_ref_state <ref>: inspect <ref>, distinguishing present-valid from genuinely-missing from broken/unreadable:
+#   0: present and resolves to a commit (sets rs_oid, clears rs_err)
+#   1: genuinely absent (clears rs_oid and rs_err)
+#   2: exists or git failed, but cannot be resolved to a commit (sets rs_err, clears rs_oid)
+ad_ref_state() {
+  rs_oid="" rs_err="" rs_ref=$1
+  rs_out=$( ( LC_ALL=C && export LC_ALL && ad_git for-each-ref --format='%(objectname) %(objecttype) %(refname)' -- "$rs_ref" ) 2>/dev/null ); rs_rc=$?
+  if [ "$rs_rc" -ne 0 ]; then
+    rs_err="git for-each-ref exited $rs_rc"
     return 2
   fi
-  if [ -n "$tr_out" ]; then
-    set -f; set -- $tr_out; set +f
-    if [ $# -eq 3 ] && ad_is_oid "$1" && [ "$2" = commit ] && [ "$3" = "$tr_ref" ]; then
-      tr_rp=$( ( LC_ALL=C && export LC_ALL && ad_git rev-parse --verify "${tr_ref}^{commit}" ) 2>/dev/null ); tr_rrc=$?
-      if [ "$tr_rrc" = 0 ] && [ "$tr_rp" = "$1" ]; then
-        tr_oid=$1
+  if [ -n "$rs_out" ]; then
+    set -f; set -- $rs_out; set +f
+    if [ $# -eq 3 ] && ad_is_oid "$1" && [ "$2" = commit ] && [ "$3" = "$rs_ref" ]; then
+      rs_rp=$( ( LC_ALL=C && export LC_ALL && ad_git rev-parse --verify "${rs_ref}^{commit}" ) 2>/dev/null ); rs_rrc=$?
+      if [ "$rs_rrc" = 0 ] && [ "$rs_rp" = "$1" ]; then
+        rs_oid=$1
         return 0
       fi
-      tr_err="$tr_ref cannot be resolved consistently"
+      rs_err="$rs_ref cannot be resolved consistently"
       return 2
     fi
-    tr_err=$(printf '%s\n' "$tr_out" | ad_gist)
+    rs_err=$(printf '%s\n' "$rs_out" | ad_gist)
     return 2
   fi
-  # for-each-ref exited 0 with empty stdout: verify no broken loose ref, symlink, dangling symref, or packed-refs entry sits at $tr_ref
-  tr_f="$AD_DIR/.git/$tr_ref"
-  if [ -e "$tr_f" ] || [ -L "$tr_f" ]; then
-    tr_err="$tr_ref exists on disk but cannot be resolved"
+  # for-each-ref exited 0 with empty stdout: verify no broken loose ref, symlink, dangling symref, or packed-refs entry
+  # sits at $rs_ref (an empty directory at $rs_ref is what git reads as absent, so check -f || -L, not -e)
+  rs_f="$AD_DIR/.git/$rs_ref"
+  if [ -f "$rs_f" ] || [ -L "$rs_f" ]; then
+    rs_err="$rs_ref exists on disk but cannot be resolved"
     return 2
   fi
-  # (--no-recurse also catches a symref loop; plain symbolic-ref on older git, exit 129)
-  ad_git symbolic-ref --no-recurse -q "$tr_ref" >/dev/null 2>&1; tr_src=$?
-  [ "$tr_src" = 129 ] && { ad_git symbolic-ref -q "$tr_ref" >/dev/null 2>&1; tr_src=$?; }
-  if [ "$tr_src" = 0 ]; then
-    tr_err="$tr_ref is a dangling symbolic ref"
-    return 2
-  fi
+  # (--no-recurse also catches a symref loop; plain symbolic-ref on older git, exit 129;
+  # any exit other than 0 or 1 means git couldn't inspect the ref, e.g. an unsearchable refs folder)
+  ad_git symbolic-ref --no-recurse -q "$rs_ref" >/dev/null 2>&1; rs_src=$?
+  [ "$rs_src" = 129 ] && { ad_git symbolic-ref -q "$rs_ref" >/dev/null 2>&1; rs_src=$?; }
+  case "$rs_src" in
+    (0) rs_err="$rs_ref is a dangling symbolic ref"; return 2 ;;
+    (1) ;;
+    (*) rs_err="git symbolic-ref exited $rs_src"; return 2 ;;
+  esac
   if [ -f "$AD_DIR/.git/packed-refs" ] &&
-    awk -v r="$tr_ref" '$2 == r { found = 1; exit } END { exit !found }' "$AD_DIR/.git/packed-refs" 2>/dev/null; then
-    tr_err="$tr_ref is listed in packed-refs but cannot be resolved"
+    awk -v r="$rs_ref" '$2 == r { found = 1; exit } END { exit !found }' "$AD_DIR/.git/packed-refs" 2>/dev/null; then
+    rs_err="$rs_ref is listed in packed-refs but cannot be resolved"
+    return 2
+  fi
+  # a ref no listing shows that git still resolves (a reftable entry naming a missing object) is broken; rev-parse also
+  # finds other refs by a shorter name (refs/heads/refs/heads/main), so it counts only when it names this ref
+  if ad_git rev-parse -q --verify "$rs_ref" >/dev/null 2>&1; then
+    rs_full=$(ad_git rev-parse --symbolic-full-name "$rs_ref" 2>/dev/null) && [ "$rs_full" != "$rs_ref" ] && return 1
+    rs_err="$rs_ref names an object that can't be read"
     return 2
   fi
   return 1
+}
+# ad_tracking_ref: classify refs/remotes/origin/$BRANCH using ad_ref_state, exposing tr_oid, tr_err and tr_ref
+ad_tracking_ref() {
+  tr_ref="refs/remotes/origin/$BRANCH"
+  ad_ref_state "$tr_ref"; tr_rc=$?
+  tr_oid=$rs_oid tr_err=$rs_err
+  return "$tr_rc"
 }
 ad_ref_oid() { ad_git show-ref --verify -s "$1" 2>/dev/null; }
 ad_is_oid() { case $1 in (''|*[!0-9a-f]*) return 1 ;; esac; [ "${#1}" = 40 ] || [ "${#1}" = 64 ]; }
@@ -94,7 +110,9 @@ ad_is_oid() { case $1 in (''|*[!0-9a-f]*) return 1 ;; esac; [ "${#1}" = 40 ] || 
 # (empty/non-zero when HEAD is unborn, missing, or corrupt; uses show-ref --head when detached so reftable clones work)
 ad_head_oid() {
   if ho_ref=$(ad_git symbolic-ref -q HEAD 2>/dev/null); then
-    ad_ref_oid "$ho_ref"
+    ho_id=$(ad_ref_oid "$ho_ref") || return 1
+    ad_is_oid "$ho_id" || return 1
+    ad_git rev-parse -q --verify "${ho_id}^{commit}" 2>/dev/null
     return
   fi
   ho_id=$(ad_git show-ref --head 2>/dev/null | awk '$2 == "HEAD" { print $1; exit }')
@@ -298,9 +316,9 @@ ad_open() {
         (*"not a git repository"*) ;;
         (*) die "$(printf '%s\n' "$gerr" | grep -v '^[[:space:]]*$' | ad_gist)" ;;
       esac
-      die "the clone $AD_DIR is damaged: remove it and run again; anything it hadn't published goes with it, so check \`sent\` and send again what's missing"
+      die "the clone $AD_DIR is damaged: remove it and run again; anything it hadn't published goes with it"
     }
-    [ "$gd" = .git ] || die "the clone $AD_DIR is damaged: remove it and run again; anything it hadn't published goes with it, so check \`sent\` and send again what's missing"
+    [ "$gd" = .git ] || die "the clone $AD_DIR is damaged: remove it and run again; anything it hadn't published goes with it"
     ad_clean_refs
   fi
   if [ ! -d "$AD_DIR/.git" ]; then
@@ -815,7 +833,17 @@ ad_sync() {
   if [ -d "$AD_DIR/.git/rebase-merge" ] || [ -d "$AD_DIR/.git/rebase-apply" ]; then
     ad_git rebase --abort >/dev/null 2>&1 || rm -rf "$AD_DIR/.git/rebase-merge" "$AD_DIR/.git/rebase-apply"; fi
   if as_h=$(ad_head_oid); then ad_git reset -q --hard "$as_h" 2>/dev/null
-  else as_h=""; ad_git read-tree --empty 2>/dev/null || rm -f "$AD_DIR/.git/index"; fi
+  else
+    # only a truly unborn branch is read as empty: the branch ref absent, and HEAD on it. The branch ref is classified
+    # first, so git's own HEAD read below can't follow a damaged one to another name
+    ad_ref_state "refs/heads/$BRANCH"; as_rs=$?
+    [ "$as_rs" != 2 ] || die "can't read this copy's branch ref refs/heads/$BRANCH in $AD_DIR${rs_err:+ ($rs_err)}"
+    as_href=$(ad_git symbolic-ref -q HEAD 2>/dev/null)
+    [ "$as_href" = "refs/heads/$BRANCH" ] ||
+      die "this copy's HEAD in $AD_DIR isn't on refs/heads/$BRANCH${as_href:+ (it points at $as_href)}"
+    [ "$as_rs" = 1 ] || die "can't read this copy's branch ref refs/heads/$BRANCH in $AD_DIR"
+    as_h=""; ad_git read-tree --empty 2>/dev/null || rm -f "$AD_DIR/.git/index"
+  fi
   # (-x: files the store's own .gitignore names are debris too)
   ad_git clean -fdqx -- "$ROOT" 2>/dev/null
   # seed the stuck-ref record on first sync after upgrade so pre-existing set-aside refs aren't announced again;

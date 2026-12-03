@@ -1507,6 +1507,7 @@ EOF
   out=$(HOME="$T/p1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
     "$SH" "$CLI" agents 2>&1); rc=$?
   [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "is damaged: remove it and run again; anything it hadn't published goes with it" &&
+    ! printf '%s\n' "$out" | grep -Eq 'check `sent`|send again' &&
     [ "$(git -C "$T/p1" rev-parse HEAD)" = "$p1_head" ] &&
     [ "$(git -C "$T/p1" diff --cached --name-only)" = "base.txt" ] &&
     [ "$(cat "$T/p1/base.txt")" = "staged" ] &&
@@ -1526,6 +1527,7 @@ EOF
   out=$(HOME="$T/p2" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
     "$SH" "$CLI" agents 2>&1); rc=$?
   [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "is damaged: remove it and run again; anything it hadn't published goes with it" &&
+    ! printf '%s\n' "$out" | grep -Eq 'check `sent`|send again' &&
     [ "$(git -C "$T/p2" ls-files)" = ".myrc" ] &&
     ok "a damaged clone inside an unborn parent git repo fails cleanly without emptying its index" ||
     no "a damaged clone emptied the unborn parent repo's index or didn't report damaged (exit $rc)" \
@@ -1547,6 +1549,7 @@ EOF
   out=$(HOME="$T/p3" XDG_CONFIG_HOME= XDG_STATE_HOME="$T/p3/st:1" AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
     "$SH" "$CLI" agents 2>&1); rc=$?
   [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "is damaged: remove it and run again; anything it hadn't published goes with it" &&
+    ! printf '%s\n' "$out" | grep -Eq 'check `sent`|send again' &&
     [ "$(git -C "$T/p3" rev-parse HEAD)" = "$p3_head" ] &&
     [ "$(git -C "$T/p3" diff --cached --name-only)" = "base.txt" ] &&
     [ "$(cat "$T/p3/base.txt")" = "staged" ] &&
@@ -1584,9 +1587,210 @@ EOF
   : > "$cl6/.git/HEAD"
   out=$(HOME="$T/p6" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
     "$SH" "$CLI" agents 2>&1); rc=$?
-  [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "is damaged: remove it and run again" &&
+  [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "is damaged: remove it and run again; anything it hadn't published goes with it" &&
+    ! printf '%s\n' "$out" | grep -Eq 'check `sent`|send again' &&
     ok "a damaged clone with no repository above it is reported damaged" ||
     no "a damaged clone with no parent repo wasn't reported damaged (exit $rc)" "$out"
+  # case 3d: a damaged branch ref (garbage, empty, dangling symref, dangling symlink, missing object, tree,
+  # unreadable packed-refs, unsearchable refs/heads, or an unresolvable packed-refs entry) stops sync with exit 1
+  # naming the ref and clone without touching working files or the index (only a truly unborn branch clears them)
+  mkdir -p "$T/p7"
+  p7am() { HOME="$T/p7" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$SH" "$CLI" "$@"; }
+  p7am setup --store "$T/store.git" --name fi11 >/dev/null
+  p7am register --kind t --about t --no-key >/dev/null 2>&1
+  echo "keep me" | p7am send fi11 t32-mail - >/dev/null 2>&1
+  cl7=$(find "$T/p7/.local/state/agent-mailbox/checkouts" -maxdepth 1 -mindepth 1 -type d | head -n 1)
+  orig_ref=$(git -C "$cl7" rev-parse HEAD)
+  p7_tree=$(git -C "$cl7" rev-parse HEAD^{tree})
+  p7_real_git=$(command -v git)
+  p7_reset() {
+    chmod 755 "$cl7/.git/refs/heads" 2>/dev/null || :
+    chmod 644 "$cl7/.git/packed-refs" 2>/dev/null || :
+    mkdir -p "$cl7/.git/refs/heads"
+    rm -f "$cl7/.git/refs/heads/main"
+    printf '%s\n' "$orig_ref" > "$cl7/.git/refs/heads/main"
+    git -C "$cl7" reset -q --hard "$orig_ref"
+    if [ "${1:-}" = loose ]; then
+      if [ -f "$cl7/.git/packed-refs" ]; then
+        grep -v ' refs/heads/main$' "$cl7/.git/packed-refs" > "$T/p7-packed" || :
+        mv -f "$T/p7-packed" "$cl7/.git/packed-refs"
+      fi
+    else
+      git -C "$cl7" pack-refs --all
+    fi
+    mkdir -p "$cl7/.git/refs/heads"
+  }
+  p7_intact() {
+    [ -f "$cl7/mailbox/store.md" ] &&
+      [ -n "$(find "$cl7/mailbox/inbox/fi11" -name '*t32-mail.md' 2>/dev/null)" ] &&
+      git -C "$cl7" ls-files --error-unmatch mailbox/store.md >/dev/null 2>&1
+  }
+  # 3d-1: all 6 broken branch-ref kinds, both packed and loose (with precondition checks)
+  for br_case in garbage:packed empty:packed dangling-symref:packed dangling-symlink:packed missing-obj:packed tree:packed \
+                 garbage:loose empty:loose dangling-symref:loose dangling-symlink:loose missing-obj:loose tree:loose; do
+    br_kind=${br_case%:*} br_mode=${br_case#*:}
+    p7_reset "$br_mode"
+    if [ "$br_mode" = loose ] && grep -q ' refs/heads/main$' "$cl7/.git/packed-refs" 2>/dev/null; then
+      no "loose mode left a packed entry for the branch ref" "$(cat "$cl7/.git/packed-refs")"; continue
+    fi
+    if [ "$br_mode" = packed ] && ! grep -q ' refs/heads/main$' "$cl7/.git/packed-refs" 2>/dev/null; then
+      no "packed mode has no packed entry for the branch ref" "$(cat "$cl7/.git/packed-refs" 2>&1)"; continue
+    fi
+    br_rf="$cl7/.git/refs/heads/main"
+    case $br_kind in
+      (garbage) printf 'garbage\n' > "$br_rf" ;;
+      (empty) : > "$br_rf" ;;
+      (dangling-symref) printf 'ref: refs/heads/does-not-exist\n' > "$br_rf" ;;
+      (dangling-symlink) rm -f "$br_rf"; ln -s nowhere "$br_rf" ;;
+      (missing-obj) printf '1111111111111111111111111111111111111111\n' > "$br_rf" ;;
+      (tree) printf '%s\n' "$p7_tree" > "$br_rf" ;;
+    esac
+    out=$(p7am list 2>&1); rc=$?
+    if [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -qF "can't read this copy's branch ref refs/heads/main in $cl7" &&
+       ! printf '%s\n' "$out" | grep -q "check \`sent\`" && p7_intact; then
+      ok "ad_sync refuses $br_kind branch ref ($br_mode) naming ref and clone without touching files"
+    else
+      no "ad_sync mishandled $br_kind branch ref ($br_mode) (rc=$rc)" "out=[$out] files=[$(ls "$cl7/mailbox" 2>&1)]"
+    fi
+  done
+  # a following send on a corrupt branch ref also stops without touching working files
+  p7_reset loose; printf 'garbage\n' > "$cl7/.git/refs/heads/main"
+  out2=$(echo hi | p7am send fi11 t32-after - 2>&1); rc2=$?
+  [ "$rc2" = 1 ] && printf '%s\n' "$out2" | grep -qF "can't read this copy's branch ref refs/heads/main in $cl7" && p7_intact &&
+    ok "and a following send also fails naming ref and clone without touching files" ||
+    no "send after corrupt branch ref didn't fail cleanly (exit $rc2)" "out=[$out2]"
+  # 3d-2: unreadable packed-refs (after packing refs so loose refs/heads/main is absent)
+  p7_reset packed
+  if [ -e "$cl7/.git/refs/heads/main" ] || [ -L "$cl7/.git/refs/heads/main" ]; then
+    no "packed mode left a loose branch ref before unreadable packed-refs test" "$(ls -la "$cl7/.git/refs/heads")"
+  else
+    chmod 000 "$cl7/.git/packed-refs"
+    if [ -r "$cl7/.git/packed-refs" ]; then
+      chmod 644 "$cl7/.git/packed-refs"
+      sk "an unreadable packed-refs stops sync without touching files (chmod 000 doesn't stop this user)"
+    else
+      out=$(p7am list 2>&1); rc=$?
+      chmod 644 "$cl7/.git/packed-refs"
+      [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -qF "can't read this copy's branch ref refs/heads/main in $cl7" && p7_intact &&
+        ok "an unreadable packed-refs stops sync naming ref and clone without touching files" ||
+        no "an unreadable packed-refs wiped files or didn't name ref/clone (exit $rc)" "out=[$out] files=[$(ls "$cl7/mailbox" 2>&1)]"
+    fi
+  fi
+  # 3d-3: unsearchable refs/heads with no packed entry (symbolic-ref exits 128 -> broken, not unborn)
+  p7_reset loose; rm -f "$cl7/.git/refs/heads/main"
+  chmod 000 "$cl7/.git/refs/heads"
+  if [ -x "$cl7/.git/refs/heads" ]; then
+    chmod 755 "$cl7/.git/refs/heads"
+    mkdir -p "$T/p7wrap"
+    cat > "$T/p7wrap/git" <<EOF
+#!/bin/sh
+case " \$* " in (*" symbolic-ref "*" refs/heads/main "*) exit 128 ;; esac
+exec '$p7_real_git' "\$@"
+EOF
+    chmod +x "$T/p7wrap/git"
+    out=$(PATH="$T/p7wrap:$PATH" p7am list 2>&1); rc=$?
+  else
+    out=$(p7am list 2>&1); rc=$?
+    chmod 755 "$cl7/.git/refs/heads"
+  fi
+  [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -qF "can't read this copy's branch ref refs/heads/main in $cl7 (git symbolic-ref exited 128)" && p7_intact &&
+    ok "an unsearchable refs/heads dir (no packed entry) stops sync without touching files" ||
+    no "an unsearchable refs/heads dir was treated as unborn or misreported (exit $rc)" "out=[$out] files=[$(ls "$cl7/mailbox" 2>&1)]"
+  # 3d-4: packed-refs check alone refuses an unresolvable packed-refs entry (unsorted packed-refs using refs/heads/z1..z4,
+  # which ad_clean_refs leaves untouched, so for-each-ref returns empty/0 and symbolic-ref returns 1, with no loose file)
+  p7_reset loose; rm -f "$cl7/.git/refs/heads/main"
+  printf '# pack-refs with: peeled fully-peeled sorted \n%s refs/heads/z1\n%s refs/heads/z2\n%s refs/heads/z3\n%s refs/heads/z4\n%s refs/heads/main\n' \
+    "$orig_ref" "$orig_ref" "$orig_ref" "$orig_ref" "$orig_ref" > "$cl7/.git/packed-refs"
+  fer_pre=$(git -C "$cl7" for-each-ref --format='%(refname)' -- refs/heads/main 2>/dev/null); fer_prc=$?
+  git -C "$cl7" symbolic-ref --no-recurse -q refs/heads/main >/dev/null 2>&1; sr_prc=$?
+  if [ "$fer_prc" != 0 ] || [ -n "$fer_pre" ] || [ "$sr_prc" != 1 ] || [ -e "$cl7/.git/refs/heads/main" ]; then
+    no "packed-refs-alone precondition failed (fer=$fer_prc/[$fer_pre] sr=$sr_prc)" "$(cat "$cl7/.git/packed-refs")"
+  else
+    out=$(p7am list 2>&1); rc=$?
+    [ "$rc" = 1 ] &&
+      printf '%s\n' "$out" | grep -qF "can't read this copy's branch ref refs/heads/main in $cl7 (refs/heads/main is listed in packed-refs but cannot be resolved)" &&
+      p7_intact &&
+      ok "the packed-refs check alone refuses an unresolvable packed-refs entry without touching files" ||
+      no "the packed-refs check alone didn't refuse an unresolvable entry (exit $rc)" "out=[$out] files=[$(ls "$cl7/mailbox" 2>&1)]"
+  fi
+  # 3d-6: a git without symbolic-ref --no-recurse (exit 129) still refuses a dangling symbolic branch ref, rather than
+  # following it to the absent ref it names and clearing the clone
+  p7_reset loose; printf 'ref: refs/heads/does-not-exist\n' > "$cl7/.git/refs/heads/main"
+  mkdir -p "$T/p7old"
+  cat > "$T/p7old/git" <<EOF
+#!/bin/sh
+case " \$* " in (*" --no-recurse "*) echo "error: unknown option \\\`no-recurse'" >&2; exit 129 ;; esac
+exec '$p7_real_git' "\$@"
+EOF
+  chmod +x "$T/p7old/git"
+  out=$(PATH="$T/p7old:$PATH" p7am list 2>&1); rc=$?
+  [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -qF "can't read this copy's branch ref refs/heads/main in $cl7" && p7_intact &&
+    ok "without symbolic-ref --no-recurse, a dangling symbolic branch ref still stops sync without touching files" ||
+    no "without symbolic-ref --no-recurse, a dangling symbolic branch ref was misread (exit $rc)" "out=[$out] files=[$(ls "$cl7/mailbox" 2>&1)]"
+  # 3d-7: HEAD on another branch, or detached at a commit that can't be read, stops sync without touching files
+  p7_reset loose; git -C "$cl7" symbolic-ref HEAD refs/heads/other
+  out=$(p7am list 2>&1); rc=$?
+  git -C "$cl7" symbolic-ref HEAD refs/heads/main
+  [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -qF "this copy's HEAD in $cl7 isn't on refs/heads/main (it points at refs/heads/other)" && p7_intact &&
+    ok "HEAD on another branch stops sync naming it, without touching files" ||
+    no "HEAD on another branch was read as unborn or misreported (exit $rc)" "out=[$out] files=[$(ls "$cl7/mailbox" 2>&1)]"
+  p7_reset loose; printf '2222222222222222222222222222222222222222\n' > "$cl7/.git/HEAD"
+  out=$(p7am list 2>&1); rc=$?
+  printf 'ref: refs/heads/main\n' > "$cl7/.git/HEAD"
+  [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -qF "this copy's HEAD in $cl7 isn't on refs/heads/main" && p7_intact &&
+    ok "a detached HEAD at a missing commit stops sync without touching files" ||
+    no "a detached HEAD at a missing commit was read as unborn or misreported (exit $rc)" "out=[$out] files=[$(ls "$cl7/mailbox" 2>&1)]"
+  p7_reset loose
+  # 3d-5: a genuinely unborn clone (fresh store with no commits yet, with staged debris) still works, even under GIT_TRACE=1
+  S_UB2="$T/store-unborn-t32.git"; git init -q --bare "$S_UB2"; git --git-dir="$S_UB2" symbolic-ref HEAD refs/heads/main
+  mkdir -p "$T/p8"
+  p8am() { HOME="$T/p8" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$SH" "$CLI" "$@"; }
+  p8am setup --store "$S_UB2" --name fi12 >/dev/null
+  p8am agents >/dev/null 2>&1 || true
+  cl8=$(find "$T/p8/.local/state/agent-mailbox/checkouts" -maxdepth 1 -mindepth 1 -type d | head -n 1)
+  mkdir -p "$cl8/mailbox"; echo "debris" > "$cl8/mailbox/store.md"; git -C "$cl8" add mailbox/store.md
+  out=$(GIT_TRACE=1 p8am agents 2>&1); rc=$?
+  [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "no mailbox at 'mailbox/' yet" &&
+    [ ! -e "$cl8/mailbox/store.md" ] && [ -z "$(git -C "$cl8" diff --cached --name-only)" ] &&
+    ok "a genuinely unborn clone with staged leftovers still clears them and works (even under GIT_TRACE=1)" ||
+    no "a genuinely unborn clone didn't clear staged leftovers (exit $rc)" "out=[$(printf '%s\n' "$out" | grep -v '^[0-9:. ]*trace' | head -n 5)]"
+  expect "and init still succeeds on that genuinely unborn clone" 0 "initialized a mailbox at 'mailbox/'" p8am init --title fresh
+  # 3d-8: an unborn clone whose HEAD git reads as a symref but isn't written "ref: <name>" (a symlink, as
+  # core.preferSymlinkRefs writes it, or "ref:" with no space) is still unborn, with or without symbolic-ref --no-recurse
+  for ub_case in symlink:new symlink:old nospace:new nospace:old; do
+    ub_kind=${ub_case%:*} ub_git=${ub_case#*:}
+    S_UB3="$T/store-unborn-$ub_kind-$ub_git.git"; git init -q --bare "$S_UB3"; git --git-dir="$S_UB3" symbolic-ref HEAD refs/heads/main
+    mkdir -p "$T/p9-$ub_kind-$ub_git"
+    p9am() { HOME="$T/p9-$ub_kind-$ub_git" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$SH" "$CLI" "$@"; }
+    p9am setup --store "$S_UB3" --name fi13 >/dev/null
+    p9am agents >/dev/null 2>&1 || true
+    cl9=$(find "$T/p9-$ub_kind-$ub_git/.local/state/agent-mailbox/checkouts" -maxdepth 1 -mindepth 1 -type d | head -n 1)
+    rm -f "$cl9/.git/HEAD"
+    case $ub_kind in
+      (symlink) ln -s refs/heads/main "$cl9/.git/HEAD" ;;
+      (nospace) printf 'ref:refs/heads/main\n' > "$cl9/.git/HEAD" ;;
+    esac
+    ub_path=$PATH; [ "$ub_git" = new ] || ub_path="$T/p7old:$PATH"
+    out=$(PATH="$ub_path" p9am agents 2>&1); rc=$?
+    [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "no mailbox at 'mailbox/' yet" &&
+      ok "an unborn clone with a $ub_kind HEAD is still unborn ($ub_git git)" ||
+      no "an unborn clone with a $ub_kind HEAD was refused ($ub_git git, exit $rc)" "out=[$out]"
+  done
+  # 3d-9: a ref whose name ends in the branch's or tracking ref's full name (refs/heads/refs/heads/main) isn't that ref:
+  # the clone is still unborn
+  S_UB4="$T/store-unborn-stray.git"; git init -q --bare "$S_UB4"; git --git-dir="$S_UB4" symbolic-ref HEAD refs/heads/main
+  mkdir -p "$T/p10"
+  p10am() { HOME="$T/p10" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$SH" "$CLI" "$@"; }
+  p10am setup --store "$S_UB4" --name fi14 >/dev/null
+  p10am agents >/dev/null 2>&1 || true
+  cl10=$(find "$T/p10/.local/state/agent-mailbox/checkouts" -maxdepth 1 -mindepth 1 -type d | head -n 1)
+  st_c=$(git -C "$cl10" commit-tree "$(git -C "$cl10" hash-object -t tree -w /dev/null)" -m stray)
+  git -C "$cl10" update-ref refs/heads/refs/heads/main "$st_c"
+  git -C "$cl10" update-ref refs/heads/refs/remotes/origin/main "$st_c"
+  out=$(p10am agents 2>&1); rc=$?
+  [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "no mailbox at 'mailbox/' yet" &&
+    ok "a ref named like the branch or tracking ref under another folder leaves an unborn clone unborn" ||
+    no "a ref named like the branch or tracking ref under another folder refused an unborn clone (exit $rc)" "out=[$out]"
   # case 4: git keeps its usual repository-ownership check on clones owned by another account
   if [ "$(id -u)" = 0 ]; then
     mkdir -p "$T/p4"
@@ -3188,6 +3392,47 @@ EOF
   else
     no "the next command didn't publish the mail once (rc=$rc in store=$trn)" "$out"
   fi
+  # unsearchable refs/remotes/origin dir with no packed entry: symbolic-ref exits 128 -> broken (2), not absent (1)
+  tr_reset loose; rm -f "$trcl/.git/refs/remotes/origin/main"
+  chmod 000 "$trcl/.git/refs/remotes/origin"
+  if [ -x "$trcl/.git/refs/remotes/origin" ]; then
+    chmod 755 "$trcl/.git/refs/remotes/origin"
+    mkdir -p "$T/trwrap4"
+    cat > "$T/trwrap4/git" <<EOF
+#!/bin/sh
+case " \$* " in (*" symbolic-ref "*" refs/remotes/origin/main "*) exit 128 ;; esac
+exec '$REAL_GIT' "\$@"
+EOF
+    chmod +x "$T/trwrap4/git"
+    out=$(HOME="$W/home-tr2" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+      AGENT_MAILBOX_NAME= PATH="$T/trwrap4:$T/fast:$PATH" "$SH" "$CLI" send tr1 t-unsearchable "$T/m" 2>&1); rc=$?
+  else
+    out=$(as tr2 send tr1 t-unsearchable "$T/m" 2>&1); rc=$?
+    chmod 755 "$trcl/.git/refs/remotes/origin"
+  fi
+  trtip=$(git --git-dir="$T/tr.git" rev-parse refs/heads/main)
+  if [ "$rc" = 1 ] && [ "$trtip" = "$trc1" ] &&
+     printf '%s\n' "$out" | grep -qF "can't read this copy's tracking ref refs/remotes/origin/main in $trcl (git symbolic-ref exited 128)"; then
+    ok "ad_pull refuses an unsearchable tracking-ref dir (no packed entry) with exit 1 and keeps rewind"
+  else
+    no "ad_pull mishandled an unsearchable tracking-ref dir (rc=$rc tip=$trtip want=$trc1)" "$out"
+  fi
+  # an empty directory at refs/remotes/origin/main (no packed entry) is read as absent (first sync), as git sees it
+  tr_reset loose
+  git -C "$trcl" reset -q --hard "$trc1"
+  rm -f "$trcl/.git/refs/remotes/origin/main"
+  mkdir "$trcl/.git/refs/remotes/origin/main"
+  if [ ! -d "$trcl/.git/refs/remotes/origin/main" ] || grep -q ' refs/remotes/origin/main$' "$trcl/.git/packed-refs" 2>/dev/null; then
+    no "empty-dir tracking-ref precondition failed" "$(ls -ld "$trcl/.git/refs/remotes/origin/main" 2>&1)"
+  else
+    out=$(as tr2 list 2>&1); rc=$?
+    if [ "$rc" = 0 ] && ! printf '%s\n' "$out" | grep -q "can't read this copy's tracking ref" &&
+       { [ -f "$trcl/.git/refs/remotes/origin/main" ] || grep -q ' refs/remotes/origin/main$' "$trcl/.git/packed-refs" 2>/dev/null; }; then
+      ok "an empty directory at refs/remotes/origin/main is treated as a first sync, as git sees it"
+    else
+      no "an empty directory at refs/remotes/origin/main failed first sync (rc=$rc)" "$out"
+    fi
+  fi
   }
   section git-signal-push sec_git_signal_push git
 
@@ -4404,6 +4649,23 @@ exec "%s" "$@"
     [ "$(cat "$Crta/.git/HEAD" 2>/dev/null)" = "ref: refs/heads/.invalid" ] && [ "$ho_rt" = "$rt_tip" ] &&
       ok "(keeps working) ad_head_oid resolves detached HEAD on a reftable clone" ||
       no "ad_head_oid failed on reftable detached HEAD" "head=$(cat "$Crta/.git/HEAD" 2>/dev/null) got=$ho_rt want=$rt_tip"
+    # a reftable branch ref naming a missing commit has no file and no packed-refs line: sync still stops on it,
+    # leaving the clone's files, rather than reading the branch as unborn
+    rt_tree=$(git -C "$Crta" rev-parse "$rt_tip^{tree}")
+    rt_gone=$(git -C "$Crta" commit-tree "$rt_tree" -p "$rt_tip" -m gone)
+    git -C "$Crta" update-ref refs/heads/main "$rt_gone"
+    rt_obj="$Crta/.git/objects/$(printf '%s' "$rt_gone" | cut -c1-2)/$(printf '%s' "$rt_gone" | cut -c3-)"
+    if [ -f "$rt_obj" ] && rm -f "$rt_obj" && [ ! -e "$Crta/.git/refs/heads/main" ]; then
+      out=$(env GIT_DEFAULT_REF_FORMAT=reftable HOME="$W/home-rta" "$SH" "$CLI" list 2>&1); rc=$?
+      [ "$rc" = 1 ] &&
+        printf '%s\n' "$out" | grep -qF "can't read this copy's branch ref refs/heads/main in $Crta (" &&
+        [ -d "$Crta/mailbox/inbox" ] &&
+        ok "a reftable branch ref naming a missing commit stops sync without touching files" ||
+        no "a reftable branch ref naming a missing commit was read as unborn or misreported (exit $rc)" "out=[$out] files=[$(ls "$Crta/mailbox" 2>&1)]"
+    else
+      no "the reftable missing-commit setup didn't hold" "obj=$rt_obj loose-ref=$(ls "$Crta/.git/refs/heads" 2>&1)"
+    fi
+    git -C "$Crta" update-ref refs/heads/main "$rt_tip"
   else
     sk "(keeps working) reftable clone (requires git 2.45+ with reftable support)"
   fi
@@ -5683,6 +5945,49 @@ if up "$RXS/run/rx.pid"; then rxp=$(cut -d' ' -f1 "$RXS/run/rx.pid")
   kill "$rxp" 2>/dev/null
 else no "a reused pid whose start time differs doesn't stop the rewake hook" "rx watcher didn't start"; fi
 wait "$rxj" 2>/dev/null
+# the same in the form /proc gives (start ticks and boot id), where /proc is readable: the live value and the live
+# ticks alone count for both hooks; other ticks (alone or with this boot) or another boot don't
+if [ -r /proc/self/stat ] && [ -r /proc/sys/kernel/random/boot_id ]; then
+  rm -f "$RXS/run/rx.pid" "$RXS/run/rx@"*.pid
+  as rx watch 1 60 >/dev/null 2>&1 & rxp2j=$!
+  if up "$RXS/run/rx.pid"; then rxp2=$(cut -d' ' -f1 "$RXS/run/rx.pid")
+    if [ -r "/proc/$rxp2/stat" ] && [ -r /proc/sys/kernel/random/boot_id ]; then
+      r2t=$(awk '{ sub(/.*\) /, ""); print $20 }' "/proc/$rxp2/stat") r2b=$(cat /proc/sys/kernel/random/boot_id)
+      echo hi | as rx send rw rw-proc-start - >/dev/null 2>&1
+      for c in "count:$r2t $r2b" "count:$r2t" "skip:$((r2t + 1)) $r2b" "skip:$((r2t + 1))" \
+               "skip:$r2t 00000000-0000-0000-0000-000000000000"; do
+        cs=${c#*:}
+        for f in "$RS/run/rw.pid" ${rwsid:+"$RS/run/rw@$rwsid.pid"}; do echo "$rxp2 rw ${rwsid:-none} $cs" > "$f"; done
+        rm -f "$R1/out"
+        if [ -f "$R1/woke" ]; then { grep -v 'rw-proc-start\.md$' "$R1/woke" || :; } > "$R1/woke.tmp" && mv -f "$R1/woke.tmp" "$R1/woke"; fi
+        if [ "${c%%:*}" = count ]; then
+          expect "a pid file with /proc start '$cs' (the live one) makes the rewake hook stand aside" 0 '^$' \
+            rewake r1 AGENT_MAILBOX_REWAKE_MAX=60
+          if command -v jq >/dev/null 2>&1; then rm -f "$R1/declined" "$R1/last" "$R1/start" "$R1/pid"
+            for f in "$RS/run/rw.pid" ${rwsid:+"$RS/run/rw@$rwsid.pid"}; do echo "$rxp2 rw ${rwsid:-none} $cs" > "$f"; done
+            g=$(printf '{"session_id":"r1"}' | env HOME="$W/home-rw" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_STATE= \
+              "$SH" "$P/hooks/claude-watch-guard.sh" | jq -r '.reason // empty')
+            [ -z "$g" ] && ok "and satisfies the Stop guard ($cs)" || no "and satisfies the Stop guard ($cs)" "$g"
+          else sk "and satisfies the Stop guard ($cs) (no jq)"; fi
+        else
+          wakes "a pid file with /proc start '$cs' (not the live one) doesn't stop the rewake hook" "rw-proc-start.md" \
+            rewake r1 AGENT_MAILBOX_REWAKE_MAX=60
+          if command -v jq >/dev/null 2>&1; then rm -f "$R1/declined" "$R1/last" "$R1/start" "$R1/pid"
+            for f in "$RS/run/rw.pid" ${rwsid:+"$RS/run/rw@$rwsid.pid"}; do echo "$rxp2 rw ${rwsid:-none} $cs" > "$f"; done
+            g=$(printf '{"session_id":"r1"}' | env HOME="$W/home-rw" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_STATE= \
+              "$SH" "$P/hooks/claude-watch-guard.sh" | jq -r '.reason // empty')
+            case "$g" in (*"is not running"*) ok "nor does it satisfy the Stop guard ($cs)" ;;
+              (*) no "nor does it satisfy the Stop guard ($cs)" "$g" ;; esac
+          else sk "nor does it satisfy the Stop guard ($cs) (no jq)"; fi
+        fi
+      done
+    else sk "hooks /proc start ticks and boot id (no /proc/<pid>/stat here)"; fi
+    kill "$rxp2" 2>/dev/null
+  else no "hooks /proc start ticks and boot id" "rx watcher didn't start"; fi
+  wait "$rxp2j" 2>/dev/null
+else
+  sk "hooks /proc start ticks and boot id (no /proc here)"
+fi
 # legacy 3-field pid file (no start time, from an older CLI) still counts for both hooks
 rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid
 mwatch 30 > /dev/null 2>&1 & mw3=$!
@@ -6179,7 +6484,7 @@ if [ "$(grep -c 'kill -TERM \$\$' "$PH_P")" != 1 ]; then
   no "the hook copy for a TERM in the multi-store parent before finish 2 has its stop in place" "$(grep -n 'kill -TERM' "$PH_P")"
 else
   C1="$W/home-rw/.config/agent-mailbox/config"
-  rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid "$RS/rewake/rw/r9@$S1/pid" "$RS/rewake/rw/r9@$S2/pid" "$RS/rewake/rw/r9@$S1/error"
+  rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid "$RS/rewake/rw/r9@$S1/pid" "$RS/rewake/rw/r9@$S2/pid" "$RS/rewake/rw/r9@$S1/error" "$RS/rewake/rw/r9@$S1/error.cleared"
   mv "$C1" "$C1.off"
   out=$(rewake r9 RHOOK="$PH_P" AGENT_MAILBOX_REWAKE_MAX=60); rc=$?
   mv "$C1.off" "$C1"
@@ -6198,7 +6503,7 @@ if [ "$(grep -c 'kill -TERM "\$PPID"' "$PH_C")" != 1 ]; then
   no "the hook copy for a TERM from a committed store run has its stop in place" "$(grep -n 'kill -TERM' "$PH_C")"
 else
   C1="$W/home-rw/.config/agent-mailbox/config"
-  rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid "$RS/rewake/rw/r9@$S1/pid" "$RS/rewake/rw/r9@$S2/pid" "$RS/rewake/rw/r9@$S1/error"
+  rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid "$RS/rewake/rw/r9@$S1/pid" "$RS/rewake/rw/r9@$S2/pid" "$RS/rewake/rw/r9@$S1/error" "$RS/rewake/rw/r9@$S1/error.cleared"
   mv "$C1" "$C1.off"
   out=$(rewake r9 RHOOK="$PH_C" AGENT_MAILBOX_REWAKE_MAX=60); rc=$?
   mv "$C1.off" "$C1"
@@ -6238,7 +6543,7 @@ fi
 # multi-store pre-watch limit check: two stores both fail quickly (already reported), sleep past max, and hit the
 # top-of-loop limit check -> parent exits 2 with the daily-limit notice
 C1="$W/home-rw/.config/agent-mailbox/config"
-rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid "$RS/rewake/rw/r9@$S1/pid" "$RS/rewake/rw/r9@$S2/pid" "$RS/rewake/rw/r9@$S1/error" "$RS/rewake/rw/r9@$S2/error"
+rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid "$RS/rewake/rw/r9@$S1/pid" "$RS/rewake/rw/r9@$S2/pid" "$RS/rewake/rw/r9@$S1/error" "$RS/rewake/rw/r9@$S2/error" "$RS/rewake/rw/r9@$S1/error.cleared" "$RS/rewake/rw/r9@$S2/error.cleared"
 mv "$C1" "$C1.off"
 rewake r9 AGENT_MAILBOX_REWAKE_MAX=60 >/dev/null 2>&1 || :
 mv "$C1.off" "$C1"; mv "$C2" "$C2.off"
@@ -6252,7 +6557,7 @@ rm -f "$RS/rewake/rw/r9@$S1/error" "$RS/rewake/rw/r9@$S2/error"
   no "a multi-store hook hitting the top-of-loop limit check didn't exit 2 with the notice (exit $rc)" "$out"
 # multi-store still-failing daily limit: two stores both fail slowly past max (via $P2 FAKEHANG, after recording the
 # error once) -> parent exits 2 with the still-failing daily-limit notice
-rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid "$RS/rewake/rw/r9@$S1/pid" "$RS/rewake/rw/r9@$S2/pid" "$RS/rewake/rw/r9@$S1/error" "$RS/rewake/rw/r9@$S2/error"
+rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid "$RS/rewake/rw/r9@$S1/pid" "$RS/rewake/rw/r9@$S2/pid" "$RS/rewake/rw/r9@$S1/error" "$RS/rewake/rw/r9@$S2/error" "$RS/rewake/rw/r9@$S1/error.cleared" "$RS/rewake/rw/r9@$S2/error.cleared"
 (RWMAX=60 rewake r9 RHOOK="$P2/hooks/claude-rewake.sh" FAKEERR="$T/fakeerr" FAKEN="$T/faken" FAKEHANG=0) >/dev/null 2>&1 || :
 # seed both stores' error file so neither exits early on "can't go on"
 cp "$RS/rewake/rw/r9@$S1/error" "$RS/rewake/rw/r9@$S2/error" 2>/dev/null || cp "$RS/rewake/rw/r9@$S2/error" "$RS/rewake/rw/r9@$S1/error" 2>/dev/null || :
@@ -8437,26 +8742,30 @@ out=$(as wa1 watch 1 1 2>&1); rc=$?
 [ -n "$p4" ] && [ -z "$(printf '%s\n' "$out" | grep 'another watcher')" ] && [ "$rc" = 2 ] && printf '%s\n' "$out" | grep -q '^no mail for wa1 after 1s' &&
   ok "a reused pid whose start time differs doesn't count" ||
   no "a reused pid counted, or watch didn't run to its limit (exit $rc)" "$out"
-# the same in the form /proc gives (start ticks and boot id): the live watcher's own value counts, while other ticks on
+# the same in the form /proc gives (start ticks and boot id), where there is one: watch records exactly what /proc says;
+# the live value counts, as do the live ticks alone (a pid file whose boot id wasn't readable); other ticks, alone or on
 # this boot, or the same ticks on another boot, don't
-set -f; set -- $(cat "$R2/wa2.pid" 2>/dev/null); set +f
-if [ $# -eq 5 ] && [ -n "$p4" ] && case "$4" in (''|*[!0-9]*) false ;; esac; then
-  w4t=$4 w4b=$5
-  for c in "same:$w4t $w4b" "ticks:$((w4t + 1)) $w4b" "boot:$w4t 00000000-0000-0000-0000-000000000000"; do
+if [ -n "$p4" ] && [ -r "/proc/$p4/stat" ] && [ -r /proc/sys/kernel/random/boot_id ]; then
+  w4t=$(awk '{ sub(/.*\) /, ""); print $20 }' "/proc/$p4/stat") w4b=$(cat /proc/sys/kernel/random/boot_id)
+  [ "$(cut -d' ' -f4- "$R2/wa2.pid")" = "$w4t $w4b" ] &&
+    ok "watch records its start ticks and boot id as /proc gives them" ||
+    no "watch didn't record its start as /proc gives it (want: $w4t $w4b)" "$(cat "$R2/wa2.pid")"
+  for c in "count:$w4t $w4b" "count:$w4t" "skip:$((w4t + 1)) $w4b" "skip:$((w4t + 1))" \
+           "skip:$w4t 00000000-0000-0000-0000-000000000000"; do
     for f in "$R/wa1.pid" "$R/wa1@$sid.pid"; do echo "$p4 wa1 $sid ${c#*:}" > "$f"; done
     out=$(as wa1 watch 1 1 2>&1); rc=$?
-    if [ "${c%%:*}" = same ]; then
+    if [ "${c%%:*}" = count ]; then
       printf '%s\n' "$out" | grep -q "watch: another watcher for wa1 is running (pid $p4)" &&
-        ok "a pid file with the live start ticks and boot id counts" ||
-        no "a pid file with the live start ticks and boot id didn't count (exit $rc)" "$out"
+        ok "a pid file with start '${c#*:}' (the live one) counts" ||
+        no "a pid file with the live start '${c#*:}' didn't count (exit $rc)" "$out"
     else
       [ -z "$(printf '%s\n' "$out" | grep 'another watcher')" ] && [ "$rc" = 2 ] &&
-        ok "a pid file whose start differs in ${c%%:*} doesn't count" ||
-        no "a pid file whose start differs in ${c%%:*} counted, or watch didn't run to its limit (exit $rc)" "$out"
+        ok "a pid file with start '${c#*:}' (not the live one) doesn't count" ||
+        no "a pid file with start '${c#*:}' counted, or watch didn't run to its limit (exit $rc)" "$out"
     fi
   done
 else
-  sk "start ticks and boot id (no /proc start time here)"
+  sk "start ticks and boot id (no /proc here)"
 fi
 stopw "$p4"; gone "$j4"
 # a legacy 3-field pid file (no start time, from an older CLI) still counts as on main
