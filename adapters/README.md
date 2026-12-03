@@ -13,7 +13,9 @@ Choose one with `setup --adapter <name>`, or `AGENT_MAILBOX_ADAPTER`.
 ## The contract
 An adapter is a POSIX sh file, `adapters/<name>.sh`, that the CLI sources. It sees these variables: `STORE` (the
 configured address), `ROOT` (the mailbox's path inside the store), `BRANCH`, `STATE` (a private directory it may use),
-`STORE_ID` (a short hash of the store, root and branch), `ME` (the agent's name, possibly empty), `AD_INIT` (set
+`STORE_ID` (a short hash of the store, root and branch), `ME` (the agent's name, possibly empty), `AD_CREATE` (set only
+around `ad_open` during `init`: an adapter whose `AD_DIR` is the store itself creates the store folder only when
+`AD_CREATE` is set and fails otherwise; an adapter that mirrors the store to a local cache or clone ignores it), `AD_INIT` (set
 only while `init` publishes its own first commit: the git adapter drops that commit when another agent's init has
 taken the folder meanwhile; an adapter without races can ignore it), and `AD_STOP_ON_SIG` (set only around `watch`'s
 initial sync, so a stop signal during a leftover publish still exits 130 instead of 4). It can call the CLI's `die` and `warn`, and
@@ -26,7 +28,7 @@ rather than waiting for `ad_commit` (dir), so error messages after partial write
 
 | Function | Must |
 |---|---|
-| `ad_open` | Set `AD_DIR` to a local directory whose `$ROOT/` subtree mirrors the store, creating it if needed. Cheap when it already exists. An adapter whose `AD_DIR` one command at a time must work in (a clone) takes a lock here, held until the command exits, so commands under one name take turns. |
+| `ad_open` | Set `AD_DIR` to a local directory whose `$ROOT/` subtree mirrors the store, creating a local cache or clone directory if needed, or creating the store folder itself only when `AD_CREATE` is set (failing otherwise when the store folder doesn't exist). Cheap when it already exists. An adapter whose `AD_DIR` one command at a time must work in (a clone) takes a lock here, held until the command exits, so commands under one name take turns. |
 | `ad_unlock` | Release that lock early (`watch` does, after its first sync, since it then only peeks and polls). A no-op for an adapter without one. |
 | `ad_sync` | Bring `AD_DIR` up to date with the store. Publish anything an earlier `ad_commit` left unpublished, and when it did, an adapter that can tell sets `AD_PUBLISHED=1`. |
 | `ad_commit <message> <path>...` | Publish exactly these paths, relative to `AD_DIR`, as one atomic change: files that exist are added or updated, files that don't are removed. On a conflict with other writers, retry. Exit 4 when the change is saved locally but couldn't be published, so the next command retries it. When the paths came out as they were, publish nothing, and an adapter that can tell sets `AD_UNCHANGED=1`. |
