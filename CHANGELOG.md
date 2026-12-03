@@ -2,10 +2,10 @@
 
 ## Unreleased
 
-- **`doctor` now also checks the wake hook of a user-scope Claude Code plugin install (`plugins/installed_plugins.json`),
-  warning with `--scope user` update instructions naming the plugin's own marketplace key when it runs an older CLI.** A
-  plugin from a local-folder marketplace runs from that folder and isn't checked, and installs scoped to a project
-  aren't checked. (#228)
+- **`doctor` now also checks the wake hook of an enabled user-scope Claude Code plugin install
+  (`plugins/installed_plugins.json`), warning with `--scope user` update instructions naming the plugin's own marketplace
+  key when it runs an older CLI.** A plugin from a local-folder marketplace runs from that folder and isn't checked,
+  and neither are installs scoped to a project or plugin files over 1 MB. (#228)
 
 - **The Claude Code rewake hook's own lock now records its process start time, and both hooks check it so a reused pid
   no longer stops a new hook from starting or satisfies the Stop guard.**

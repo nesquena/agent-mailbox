@@ -783,3 +783,99 @@ EOF
   passes
   has "^warn wake hook runs an older CLI at .*plug-weird/bin/agent-mailbox \(0\.1\.4; this CLI is $curver\): update the plugin: claude plugin marketplace update 'my mkt;x', then claude plugin update 'agent-mailbox@my mkt;x' --scope user "
 }
+
+@test "a plugin disabled in the user's settings is skipped; an enabled one is still checked" {
+  local cc="$T/cc-plug-disabled" poff="$T/plug-disabled" pon="$T/plug-enabled"
+  mkdir -p "$cc/plugins" "$poff/hooks" "$poff/bin" "$pon/hooks" "$pon/bin"
+  : > "$poff/hooks/claude-rewake.sh"
+  : > "$pon/hooks/claude-rewake.sh"
+  printf '#!/bin/sh\nVERSION=0.1.0\n' > "$poff/bin/agent-mailbox"
+  printf '#!/bin/sh\nVERSION=0.1.0\n' > "$pon/bin/agent-mailbox"
+  cat > "$cc/plugins/installed_plugins.json" <<EOF
+{"version":2,"plugins":{
+  "agent-mailbox@agent-mailbox":[{"scope":"user","installPath":"$poff"}],
+  "agent-mailbox@other-mkt":[{"scope":"user","installPath":"$pon"}]}}
+EOF
+  cat > "$cc/settings.json" <<'EOF'
+{
+  "enabledPlugins": {
+    "agent-mailbox@agent-mailbox" :
+      false,
+    "agent-mailbox@other-mkt": true
+  }
+}
+EOF
+  doctor CLAUDE_CONFIG_DIR="$cc"
+  passes
+  lacks 'plug-disabled'
+  has "^warn wake hook runs an older CLI at .*plug-enabled/bin/agent-mailbox \(0\.1\.0; "
+}
+
+@test "a plugin from a local-folder marketplace is skipped; one from another source is still checked" {
+  local cc="$T/cc-plug-dirmkt" pdir="$T/plug-dirmkt" pgh="$T/plug-ghmkt"
+  mkdir -p "$cc/plugins" "$pdir/hooks" "$pdir/bin" "$pgh/hooks" "$pgh/bin"
+  : > "$pdir/hooks/claude-rewake.sh"
+  : > "$pgh/hooks/claude-rewake.sh"
+  printf '#!/bin/sh\nVERSION=0.1.0\n' > "$pdir/bin/agent-mailbox"
+  printf '#!/bin/sh\nVERSION=0.1.0\n' > "$pgh/bin/agent-mailbox"
+  cat > "$cc/plugins/installed_plugins.json" <<EOF
+{"version":2,"plugins":{
+  "agent-mailbox@local-dir":[{"scope":"user","installPath":"$pdir"}],
+  "agent-mailbox@gh-mkt":[{"scope":"user","installPath":"$pgh"}]}}
+EOF
+  cat > "$cc/plugins/known_marketplaces.json" <<'EOF'
+{
+  "gh-mkt": {
+    "source": {"source": "github", "repo": "o/r"},
+    "installLocation": "/tmp/m/gh}mkt",
+    "note": "\"local-dir\": {\"source\": \"directory\"}"
+  },
+  "local-dir": {
+    "installLocation": "/tmp/m/dir}{x",
+    "source": {
+      "source": "directory",
+      "path": "/tmp/m/dir}{x"
+    }
+  }
+}
+EOF
+  doctor CLAUDE_CONFIG_DIR="$cc"
+  passes
+  lacks 'plug-dirmkt'
+  has "^warn wake hook runs an older CLI at .*plug-ghmkt/bin/agent-mailbox \(0\.1\.0; .*claude plugin marketplace update gh-mkt, "
+}
+
+@test "another plugin's user entry, or an object after the agent-mailbox array, is never read as ours" {
+  local cc="$T/cc-plug-after" pother="$T/plug-after-other"
+  mkdir -p "$cc/plugins" "$pother/hooks" "$pother/bin"
+  : > "$pother/hooks/claude-rewake.sh"
+  printf '#!/bin/sh\nVERSION=0.1.0\n' > "$pother/bin/agent-mailbox"
+  cat > "$cc/plugins/installed_plugins.json" <<EOF
+{"version":2,"plugins":{
+  "agent-mailbox@agent-mailbox":[{"scope":"project","projectPath":"/tmp/p","installPath":"$pother"}],
+  "other-plugin@market":[{"scope":"user","installPath":"$pother"}],
+  "agent-mailbox@x":[{"scope":"project","installPath":"$pother"}],
+  "meta":{"scope":"user","installPath":"$pother"}}}
+EOF
+  doctor CLAUDE_CONFIG_DIR="$cc"
+  passes
+  lacks 'wake hook'
+}
+
+@test "an installed_plugins.json over 1 MB isn't read" {
+  local cc="$T/cc-plug-big" pdir="$T/plug-big"
+  mkdir -p "$cc/plugins" "$pdir/hooks" "$pdir/bin"
+  : > "$pdir/hooks/claude-rewake.sh"
+  printf '#!/bin/sh\nVERSION=0.1.0\n' > "$pdir/bin/agent-mailbox"
+  { printf '{"version":2,"plugins":{"agent-mailbox@agent-mailbox":[{"scope":"user","installPath":"%s"}]}}\n' "$pdir"
+    awk 'BEGIN { for (i = 0; i < 17000; i++) printf "%64s\n", "" }'; } > "$cc/plugins/installed_plugins.json"
+  doctor CLAUDE_CONFIG_DIR="$cc"
+  passes
+  lacks 'wake hook'
+  : > "$cc/plugins/installed_plugins.json.small"
+  head -n 1 "$cc/plugins/installed_plugins.json" > "$cc/plugins/installed_plugins.json.small"
+  mv -f "$cc/plugins/installed_plugins.json.small" "$cc/plugins/installed_plugins.json"
+  doctor CLAUDE_CONFIG_DIR="$cc"
+  passes
+  has "^warn wake hook runs an older CLI at .*plug-big/bin/agent-mailbox "
+}

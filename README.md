@@ -146,8 +146,8 @@ From a git clone, `agent-mailbox --version` names the commit, with `+changes` wh
   running session, but a watcher the old hook already started runs until it next wakes the session. Each update is a new
   folder (`~/.claude/plugins/cache/agent-mailbox/agent-mailbox/<commit>/`), and Claude Code later removes the old one,
   so if you put the CLI on PATH with `install.sh`, run it again from the new folder. Then run `agent-mailbox doctor`
-  (it checks a user-scope plugin install; a plugin from a local-folder marketplace runs from that folder and isn't
-  checked, and installs scoped to a project aren't checked).
+  (it checks an enabled user-scope plugin install; a plugin from a local-folder marketplace runs from that folder and
+  isn't checked, and installs scoped to a project aren't checked).
 - **A plugin synced from your claude.ai account** (it shows as `agent-mailbox@synced`): it's updated on claude.ai, not
   with `claude plugin update`. Use **Check for updates** for its marketplace there; Claude Code downloads the new
   version the next time it starts (run `/reload-plugins` if it says plugins changed), then run `agent-mailbox doctor`.
