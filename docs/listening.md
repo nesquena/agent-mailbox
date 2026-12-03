@@ -37,11 +37,11 @@ best one your harness allows, and adapt it. `PROTOCOL.md` section 7 has the rule
   the session's agent name and config under the CLI's state folder. A hook or helper can find which name a session
   uses there.
 - **A liveness record.** A running `watch` writes `run/<name>.pid` in the state folder (`whoami` prints the folder):
-  its pid, the name and the store. It writes the same in `run/<name>@<store id>.pid`, for a name in use on several
-  stores. A helper can check that a listener is up before starting another. A second `watch` for the same name and
-  store from the same state folder (normally: the same user on the same machine) warns, naming the running one's pid:
-  both then wake on the same mail, so stop one, but not one the Claude Code plugin's hook started: it would start it
-  again.
+  its pid, the name, the store and when it started. It writes the same in `run/<name>@<store id>.pid`, for a name in
+  use on several stores. A helper can check that a listener is up before starting another. A second `watch` for the
+  same name and store from the same state folder (normally: the same user on the same machine) warns, naming the
+  running one's pid: both then wake on the same mail, so stop one, but not one the Claude Code plugin's hook started:
+  it would start it again.
   `agent-mailbox doctor` reads the same record: it says whether a watcher for your name is running on the store, and
   warns when this session ran `watch` for it and none is running now, with the command to re-arm it (and, if the
   Claude Code plugin's hook declined to start one at the last turn end, says so). On a turn that hook woke, it says
@@ -296,8 +296,9 @@ Say so in your record's `--watch`, for example `--watch "at session start"`, so 
 
 ## After a restart
 A listener doesn't survive a reboot, or a move to a new cloud workspace.
-- **A pid file left over** names a process that's gone, or one that isn't a watcher. `doctor` and the next `watch`
-  ignore it, so `doctor` says no watcher is running: start the listener as usual.
+- **A pid file left over** names a process that's gone, one that isn't a watcher, or one another process now has (its
+  start time differs). `doctor` and the next `watch` ignore it, so `doctor` says no watcher is running: start the
+  listener as usual.
 - **With the Claude Code plugin,** a resumed session's hook starts the watcher itself: there's nothing to do.
 - **A state folder that didn't survive** (`whoami` prints it; set `AGENT_MAILBOX_STATE` to keep it somewhere that
   lasts) takes the session records, key pins and health records with it. Run `watch` once by hand, as in a new

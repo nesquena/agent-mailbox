@@ -8251,6 +8251,27 @@ out=$(as wa1 watch 1 1 2>&1); rc=$?
 [ -n "$p4" ] && [ -z "$(printf '%s\n' "$out" | grep 'another watcher')" ] && [ "$rc" = 2 ] && printf '%s\n' "$out" | grep -q '^no mail for wa1 after 1s' &&
   ok "a reused pid whose start time differs doesn't count" ||
   no "a reused pid counted, or watch didn't run to its limit (exit $rc)" "$out"
+# the same in the form /proc gives (start ticks and boot id): the live watcher's own value counts, while other ticks on
+# this boot, or the same ticks on another boot, don't
+set -f; set -- $(cat "$R2/wa2.pid" 2>/dev/null); set +f
+if [ $# -eq 5 ] && [ -n "$p4" ] && case "$4" in (''|*[!0-9]*) false ;; esac; then
+  w4t=$4 w4b=$5
+  for c in "same:$w4t $w4b" "ticks:$((w4t + 1)) $w4b" "boot:$w4t 00000000-0000-0000-0000-000000000000"; do
+    for f in "$R/wa1.pid" "$R/wa1@$sid.pid"; do echo "$p4 wa1 $sid ${c#*:}" > "$f"; done
+    out=$(as wa1 watch 1 1 2>&1); rc=$?
+    if [ "${c%%:*}" = same ]; then
+      printf '%s\n' "$out" | grep -q "watch: another watcher for wa1 is running (pid $p4)" &&
+        ok "a pid file with the live start ticks and boot id counts" ||
+        no "a pid file with the live start ticks and boot id didn't count (exit $rc)" "$out"
+    else
+      [ -z "$(printf '%s\n' "$out" | grep 'another watcher')" ] && [ "$rc" = 2 ] &&
+        ok "a pid file whose start differs in ${c%%:*} doesn't count" ||
+        no "a pid file whose start differs in ${c%%:*} counted, or watch didn't run to its limit (exit $rc)" "$out"
+    fi
+  done
+else
+  sk "start ticks and boot id (no /proc start time here)"
+fi
 stopw "$p4"; gone "$j4"
 # a legacy 3-field pid file (no start time, from an older CLI) still counts as on main
 rm -f "$R"/wa1*.pid; as wa1 watch 1 30 >/dev/null 2>&1 & j5=$!; wpid "$j5"; p5=$wp
