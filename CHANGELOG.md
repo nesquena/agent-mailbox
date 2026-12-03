@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **With the git adapter, a broken or unreadable local tracking ref now stops the command with an error naming the ref
+  and the clone.** Before, a dangling ref or a failed read was taken as a first sync, which could miss a rewind of the
+  store's branch and republish the commits it dropped; other broken refs stopped later with a raw git error.
+
 - **Each release now ships an `agent-mailbox-<version>-claude-ai.zip` plugin archive for claude.ai ("My Uploads"), and
   the Claude Code hooks now run the CLI from `cli/agent-mailbox` through `sh` when execute bits are missing.** Download
   the zip from a GitHub release (or build it with `sh scripts/claude-ai-package.sh <ref> <out-dir>`), upload it under
