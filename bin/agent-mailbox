@@ -1750,20 +1750,29 @@ doctor)
     fi
   fi
   # report the CLI version each configured Claude Code wake hook runs, warning when it is older than this CLI
-  # (read-only and local: never executes the hook or target CLI, never changes doctor's exit status)
-  # ceiling: a plain-text scan of the user settings files for an absolute path ending in hooks/claude-rewake.sh; a
-  # path written with $HOME or ~, or set in project or managed settings, isn't found; parse the hook commands if
-  # those setups need covering
+  # (read-only and local: never executes the hook, target CLI, or git in hook folders; never changes doctor's exit status)
+  # ceiling: plain-text scans of the user's settings files (absolute hooks/claude-rewake.sh paths) and
+  # plugins/installed_plugins.json ("installPath" strings without JSON escapes); paths with $HOME or ~, project or
+  # managed settings, and enabledPlugins/scope filtering aren't parsed; parse the JSON if those setups need covering
   cdir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
   hook_list=$(
-    for sf in "$cdir/settings.json" "$cdir/settings.local.json"; do
-      [ -f "$sf" ] && [ -r "$sf" ] || continue
-      LC_ALL=C grep -Eo '["'\'']/[^"'\''\\]*hooks/claude-rewake\.sh' "$sf" 2>/dev/null | LC_ALL=C sed 's/^["'\'']//'
-      LC_ALL=C grep -Eo '(^|[[:space:]"'\''=;&|(])/[^[:space:]"'\''\\;&|()<>]*hooks/claude-rewake\.sh' "$sf" 2>/dev/null | LC_ALL=C sed 's|^[^/]*||'
-    done | LC_ALL=C sort -u
+    {
+      for sf in "$cdir/settings.json" "$cdir/settings.local.json"; do
+        [ -f "$sf" ] && [ -r "$sf" ] || continue
+        LC_ALL=C grep -Eo '["'\'']/[^"'\''\\]*hooks/claude-rewake\.sh' "$sf" 2>/dev/null | LC_ALL=C sed 's/^["'\'']/s:/'
+        LC_ALL=C grep -Eo '(^|[[:space:]"'\''=;&|(])/[^[:space:]"'\''\\;&|()<>]*hooks/claude-rewake\.sh' "$sf" 2>/dev/null | LC_ALL=C sed 's|^[^/]*|s:|'
+      done
+      plf="$cdir/plugins/installed_plugins.json"
+      if [ -f "$plf" ] && [ -r "$plf" ]; then
+        LC_ALL=C grep -Eo '"installPath"[[:space:]]*:[[:space:]]*"/[^"\\]*"' "$plf" 2>/dev/null |
+          LC_ALL=C sed 's/^"installPath"[[:space:]]*:[[:space:]]*"//; s/"$//; s|/*$|/hooks/claude-rewake.sh|; s/^/p:/'
+      fi
+    } | LC_ALL=C sort -u
   )
   seen_hooks=""
-  while IFS= read -r hp; do
+  while IFS= read -r entry; do
+    [ -n "$entry" ] || continue
+    hsrc=${entry%%:*} hp=${entry#*:}
     [ -n "$hp" ] && [ -f "$hp" ] && [ -r "$hp" ] || continue
     pd=$(CDPATH= cd -P -- "$(dirname -- "$hp")/.." 2>/dev/null && pwd -P) || continue
     hcli="$pd/bin/agent-mailbox"; [ -f "$hcli" ] || [ ! -f "$pd/cli/agent-mailbox" ] || hcli="$pd/cli/agent-mailbox"
@@ -1775,6 +1784,7 @@ doctor)
       printf 'info wake hook runs this CLI (%s) at %s\n' "$VERSION" "$hcdisp"
       continue
     fi
+    # ceiling: matches dotted numeric X.Y.Z only; pre-release suffixes (e.g. 0.2.0-rc1) aren't matched and report can't tell
     hver=""
     [ -f "$hcli" ] && [ -r "$hcli" ] &&
       hver=$(sed -n 's/^VERSION=\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)$/\1/p' "$hcli" 2>/dev/null | head -n 1)
@@ -1789,20 +1799,25 @@ doctor)
         if (xi < yi) exit 0; if (xi > yi) exit 1
       }
       exit 1 }'; then
-      # explicit --git-dir / --work-tree so git never walks up into an enclosing repo even if .git is damaged, printed
-      # only when pd has a .git of its own (a dir, or a worktree's file) and clean leaves pd unchanged (no line break,
-      # control byte or cap); checked directly without running git in an unowned folder
-      hup="git pull --ff-only in that clone"
-      case "$pd" in
-        (*"$NL"*) ;;
-        (*) if { [ -d "$pd/.git" ] || [ -f "$pd/.git" ]; } &&
-               [ "$(printf '%s' "$pd" | clean "$CAP")" = "$pd" ]; then
-              hup="git --git-dir=$(word "$pd/.git") --work-tree=$(word "$pd") pull --ff-only"
-            fi ;;
-      esac
-      hfix="fast-forward that clone ($hup)"
-      # a cli/ tree is the claude.ai zip, never a clone
-      [ "$hcli" != "$pd/cli/agent-mailbox" ] || hfix="upload the latest release's claude-ai zip in its place"
+      if [ "$hcli" = "$pd/cli/agent-mailbox" ]; then
+        # a cli/ tree is the claude.ai zip, never a clone
+        hfix="upload the latest release's claude-ai zip in its place"
+      elif [ "$hsrc" = p ]; then
+        hfix="update the plugin (claude plugin marketplace update agent-mailbox && claude plugin update agent-mailbox@agent-mailbox, or on claude.ai if synced)"
+      else
+        # explicit --git-dir / --work-tree so git never walks up into an enclosing repo even if .git is damaged, printed
+        # only when pd has a .git of its own (a dir, or a worktree's file) and clean leaves pd unchanged (no line break,
+        # control byte or cap); checked directly without running git in an unowned folder
+        hup="git pull --ff-only in that clone"
+        case "$pd" in
+          (*"$NL"*) ;;
+          (*) if { [ -d "$pd/.git" ] || [ -f "$pd/.git" ]; } &&
+                 [ "$(printf '%s' "$pd" | clean "$CAP")" = "$pd" ]; then
+                hup="git --git-dir=$(word "$pd/.git") --work-tree=$(word "$pd") pull --ff-only"
+              fi ;;
+        esac
+        hfix="fast-forward that clone ($hup)"
+      fi
       printf 'warn wake hook runs an older CLI at %s (%s; this CLI is %s): %s\n' "$hcdisp" "$hver" "$VERSION" "$hfix"
     else
       printf 'info wake hook runs CLI %s at %s\n' "$hver" "$hcdisp"

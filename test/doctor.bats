@@ -513,3 +513,108 @@ EOF
   has "^info wake hook at .*copy-missing/bin/agent-mailbox: can't tell which CLI version it runs$"
   lacks '^warn wake hook'
 }
+
+@test "installed plugin with an older CLI warns with plugin update advice (bin/) and zip advice (cli/)" {
+  local cc="$T/cc-plug-old" pbin="$T/plug-old-bin" pcli="$T/plug-old-cli"
+  mkdir -p "$cc/plugins" "$pbin/hooks" "$pbin/bin" "$pcli/hooks" "$pcli/cli"
+  : > "$pbin/hooks/claude-rewake.sh"
+  : > "$pcli/hooks/claude-rewake.sh"
+  curver=$(sed -n 's/^VERSION=//p' "$CLI" | head -n 1)
+  printf '#!/bin/sh\nVERSION=0.1.4\n' > "$pbin/bin/agent-mailbox"
+  printf '#!/bin/sh\nVERSION=0.1.0\n' > "$pcli/cli/agent-mailbox"
+  cat > "$cc/plugins/installed_plugins.json" <<EOF
+{
+  "version": 2,
+  "plugins": {
+    "agent-mailbox@agent-mailbox": [
+      {"scope": "user", "installPath": "$pbin", "version": "0.1.4"}
+    ],
+    "agent-mailbox@synced": [
+      {"scope": "user", "installPath": "$pcli/", "version": "0.1.0"}
+    ]
+  }
+}
+EOF
+  doctor CLAUDE_CONFIG_DIR="$cc"
+  passes
+  has "^warn wake hook runs an older CLI at .*plug-old-bin/bin/agent-mailbox \(0\.1\.4; this CLI is $curver\): update the plugin \(claude plugin marketplace update agent-mailbox && claude plugin update agent-mailbox@agent-mailbox, or on claude\.ai if synced\)$"
+  has "^warn wake hook runs an older CLI at .*plug-old-cli/cli/agent-mailbox \(0\.1\.0; this CLI is $curver\): upload the latest release's claude-ai zip in its place$"
+  lacks 'pull --ff-only'
+}
+
+@test "installed plugin with the same CLI version reports info, no warning" {
+  local cc="$T/cc-plug-same" pdir="$T/plug-samever"
+  mkdir -p "$cc/plugins" "$pdir/hooks" "$pdir/bin"
+  : > "$pdir/hooks/claude-rewake.sh"
+  curver=$(sed -n 's/^VERSION=//p' "$CLI" | head -n 1)
+  printf '#!/bin/sh\nVERSION=%s\n' "$curver" > "$pdir/bin/agent-mailbox"
+  cat > "$cc/plugins/installed_plugins.json" <<EOF
+{"version":2,"plugins":{"agent-mailbox@agent-mailbox":[{"scope":"user","installPath":"$pdir"}]}}
+EOF
+  doctor CLAUDE_CONFIG_DIR="$cc"
+  passes
+  has "^info wake hook runs CLI $curver at .*plug-samever/bin/agent-mailbox$"
+  lacks '^warn wake hook'
+}
+
+@test "installed plugin with a wake hook but no CLI reports can't tell as info, no warning" {
+  local cc="$T/cc-plug-nocli" pdir="$T/plug-nocli"
+  mkdir -p "$cc/plugins" "$pdir/hooks"
+  : > "$pdir/hooks/claude-rewake.sh"
+  cat > "$cc/plugins/installed_plugins.json" <<EOF
+{"version":2,"plugins":{"agent-mailbox@agent-mailbox":[{"scope":"user","installPath":"$pdir"}]}}
+EOF
+  doctor CLAUDE_CONFIG_DIR="$cc"
+  passes
+  has "^info wake hook at .*plug-nocli/bin/agent-mailbox: can't tell which CLI version it runs$"
+  lacks '^warn wake hook'
+}
+
+@test "installed plugin installPath with no wake hook file is ignored" {
+  local cc="$T/cc-plug-nohook" other="$T/other-plugin"
+  mkdir -p "$cc/plugins" "$other/bin"
+  printf '#!/bin/sh\nVERSION=0.1.0\n' > "$other/bin/agent-mailbox"
+  cat > "$cc/plugins/installed_plugins.json" <<EOF
+{"version":2,"plugins":{"other@market":[{"scope":"user","installPath":"$other"}]}}
+EOF
+  doctor CLAUDE_CONFIG_DIR="$cc"
+  passes
+  lacks 'wake hook'
+}
+
+@test "missing or unreadable installed_plugins.json changes nothing" {
+  local cc="$T/cc-plug-missing"
+  mkdir -p "$cc/plugins"
+  doctor CLAUDE_CONFIG_DIR="$cc"
+  passes
+  lacks 'wake hook'
+  printf '{"version":2,"plugins":{}}\n' > "$cc/plugins/installed_plugins.json"
+  chmod 000 "$cc/plugins/installed_plugins.json"
+  if cat "$cc/plugins/installed_plugins.json" >/dev/null 2>&1; then
+    chmod 644 "$cc/plugins/installed_plugins.json"
+    skip "this user reads mode-000 files"
+  fi
+  doctor CLAUDE_CONFIG_DIR="$cc"
+  chmod 644 "$cc/plugins/installed_plugins.json"
+  passes
+  lacks 'wake hook'
+}
+
+@test "plugin hook and settings hook pointing at the same CLI print once" {
+  local cc="$T/cc-plug-dedup" pdir="$T/plug-dedup" plink="$T/plug-dedup-link"
+  mkdir -p "$cc/plugins" "$pdir/hooks" "$pdir/bin"
+  : > "$pdir/hooks/claude-rewake.sh"
+  curver=$(sed -n 's/^VERSION=//p' "$CLI" | head -n 1)
+  printf '#!/bin/sh\nVERSION=0.1.4\n' > "$pdir/bin/agent-mailbox"
+  ln -s "$pdir" "$plink"
+  cat > "$cc/plugins/installed_plugins.json" <<EOF
+{"version":2,"plugins":{"agent-mailbox@agent-mailbox":[{"scope":"user","installPath":"$pdir"}]}}
+EOF
+  cat > "$cc/settings.json" <<EOF
+{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"sh '$plink/hooks/claude-rewake.sh'"}]}]}}
+EOF
+  doctor CLAUDE_CONFIG_DIR="$cc"
+  passes
+  [ "$(printf '%s\n' "$output" | grep -c 'wake hook')" -eq 1 ]
+  has "^warn wake hook runs an older CLI at .*plug-dedup/bin/agent-mailbox \(0\.1\.4; this CLI is $curver\): update the plugin "
+}

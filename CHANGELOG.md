@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **`doctor` now also checks Claude Code plugin installs (`plugins/installed_plugins.json`), warning with plugin update
+  instructions when a plugin's wake hook runs an older CLI and deduplicating hooks that point to the same CLI.** (#228)
+
 - **With the git adapter, a broken or unreadable local tracking ref now stops the command with an error naming the ref
   and the clone.** Before, a dangling ref or a failed read was taken as a first sync, which could miss a rewind of the
   store's branch and republish the commits it dropped; other broken refs stopped later with a raw git error.
