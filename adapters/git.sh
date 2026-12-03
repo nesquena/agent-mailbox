@@ -88,7 +88,10 @@ ad_ref_state() {
     rs_err="$rs_ref is listed in packed-refs but cannot be resolved"
     return 2
   fi
+  # a ref no listing shows that git still resolves (a reftable entry naming a missing object) is broken; rev-parse also
+  # finds other refs by a shorter name (refs/heads/refs/heads/main), so it counts only when it names this ref
   if ad_git rev-parse -q --verify "$rs_ref" >/dev/null 2>&1; then
+    rs_full=$(ad_git rev-parse --symbolic-full-name "$rs_ref" 2>/dev/null) && [ "$rs_full" != "$rs_ref" ] && return 1
     rs_err="$rs_ref names an object that can't be read"
     return 2
   fi

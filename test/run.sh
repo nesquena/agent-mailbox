@@ -1772,6 +1772,21 @@ EOF
       ok "an unborn clone with a $ub_kind HEAD is still unborn ($ub_git git)" ||
       no "an unborn clone with a $ub_kind HEAD was refused ($ub_git git, exit $rc)" "out=[$out]"
   done
+  # 3d-9: a ref whose name ends in the branch's or tracking ref's full name (refs/heads/refs/heads/main) isn't that ref:
+  # the clone is still unborn
+  S_UB4="$T/store-unborn-stray.git"; git init -q --bare "$S_UB4"; git --git-dir="$S_UB4" symbolic-ref HEAD refs/heads/main
+  mkdir -p "$T/p10"
+  p10am() { HOME="$T/p10" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$SH" "$CLI" "$@"; }
+  p10am setup --store "$S_UB4" --name fi14 >/dev/null
+  p10am agents >/dev/null 2>&1 || true
+  cl10=$(find "$T/p10/.local/state/agent-mailbox/checkouts" -maxdepth 1 -mindepth 1 -type d | head -n 1)
+  st_c=$(git -C "$cl10" commit-tree "$(git -C "$cl10" hash-object -t tree -w /dev/null)" -m stray)
+  git -C "$cl10" update-ref refs/heads/refs/heads/main "$st_c"
+  git -C "$cl10" update-ref refs/heads/refs/remotes/origin/main "$st_c"
+  out=$(p10am agents 2>&1); rc=$?
+  [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "no mailbox at 'mailbox/' yet" &&
+    ok "a ref named like the branch or tracking ref under another folder leaves an unborn clone unborn" ||
+    no "a ref named like the branch or tracking ref under another folder refused an unborn clone (exit $rc)" "out=[$out]"
   # case 4: git keeps its usual repository-ownership check on clones owned by another account
   if [ "$(id -u)" = 0 ]; then
     mkdir -p "$T/p4"

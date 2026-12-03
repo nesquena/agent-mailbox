@@ -4,7 +4,7 @@
 
 - **With the git adapter, a damaged local branch ref now stops sync with an error naming the ref and the clone, instead
   of clearing the clone's index and working files.** Only a truly unborn branch is still read as empty; a HEAD that
-  isn't on the branch also stops sync.
+  isn't on the branch and names no readable commit also stops sync.
 
 - **With the git adapter, a broken or unreadable local tracking ref now stops the command with an error naming the ref
   and the clone.** Before, a dangling ref or a failed read was taken as a first sync, which could miss a rewind of the
