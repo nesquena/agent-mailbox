@@ -36,6 +36,7 @@ dir-interrupted-write 5
 second-watcher 6
 listener-health 30
 dir-store-gone 26
+dir-read-consistency 8
 dir-watch-reads 12
 dir-unreadable 14
 claude-ai-package 8
