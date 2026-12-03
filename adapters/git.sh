@@ -394,10 +394,8 @@ ad_pull() {
   case $tr in
     (0) seen=1; pre=$tr_oid ;;
     (1) ;;
-    # (returns 3, as for foreign history, so a push retrying doesn't add "don't resend" to this advice)
-    (*) printf "can't read this copy's tracking ref refs/remotes/origin/%s in %s%s: if that's transient, run \`list\`, which publishes what this copy wrote and hadn't published; if not, remove %s and run \`list\` (what this copy hadn't published goes with it); then check \`sent\` and send again what's missing\n" \
-          "$BRANCH" "$AD_DIR" "${tr_err:+ ($tr_err)}" "$AD_DIR"
-        return 3 ;;
+    (*) printf "can't read this copy's tracking ref refs/remotes/origin/%s in %s%s\n" "$BRANCH" "$AD_DIR" "${tr_err:+ ($tr_err)}"
+        return 1 ;;
   esac
   # durable checkpoint: a leftover $fetched tip that HEAD contains and the tracking ref doesn't is a store tip an earlier
   # command already took in (fast-forwarded, rebased or replayed a rewind onto) and was stopped before recording; it is
@@ -663,8 +661,7 @@ ad_push() {
     ad_jitter
     [ -z "${ap_sig:-}" ] || ad_sig_stop
     rerr=$(ad_pull); pr=$?
-    # (a clone whose history the store doesn't share, or whose tracking ref it can't read: its own message says what to
-    # do, and what goes with the clone)
+    # (a clone whose history the store doesn't share: its own message says what to do, and what goes with the clone)
     [ "$pr" != 3 ] || die "$(printf '%s\n' "$rerr" | ad_gist)"
     [ -z "${ap_sig:-}" ] || ad_sig_stop
     if [ "$pr" = 2 ]; then
@@ -851,7 +848,7 @@ ad_sync() {
       [ -n "$as_h" ] || return 0
       warn "publishing $(ad_git rev-list --count "$as_h") commit(s) left from an earlier command, to a store with no $BRANCH yet" ;;
     (*)
-      die "can't read this copy's tracking ref refs/remotes/origin/$BRANCH in $AD_DIR${tr_err:+ ($tr_err)}: if that's transient, run \`list\`, which publishes what this copy wrote and hadn't published; if not, remove $AD_DIR and run \`list\` (what this copy hadn't published goes with it); then check \`sent\` and send again what's missing" ;;
+      die "can't read this copy's tracking ref refs/remotes/origin/$BRANCH in $AD_DIR${tr_err:+ ($tr_err)}" ;;
   esac
   AD_LEFTOVER=1 ap_sig=""; ad_push; AD_LEFTOVER= AD_PUBLISHED=1 ap_sig=""
 }

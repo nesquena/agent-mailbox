@@ -2,9 +2,9 @@
 
 ## Unreleased
 
-- **With the git adapter, a corrupt or unreadable local tracking ref now fails clearly (naming the clone and how to
-  recover) instead of being treated as a first sync.** A broken tracking ref or transient git ref-read error can no
-  longer hide a store branch rewind and republish dropped commits.
+- **With the git adapter, a broken or unreadable local tracking ref now stops the command with an error naming the ref
+  and the clone.** Before, a dangling ref or a failed read was taken as a first sync, which could miss a rewind of the
+  store's branch and republish the commits it dropped; other broken refs stopped later with a raw git error.
 
 - **With several stores, the Claude Code plugin's rewake hook now records a watcher error or new mail as delivered only
   after its wake notice is printed.** A hook killed before printing leaves the error or mail for the next run. When

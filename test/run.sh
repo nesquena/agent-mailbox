@@ -3120,10 +3120,6 @@ EOF
   else
     no "ad_pull mishandled transient tracking-ref error (rc=$rc tip=$trtip want=$trc1 fired=$(ls "$T/trwrap/fired" 2>&1))" "$out"
   fi
-  printf '%s\n' "$out" | grep -q "if that's transient, run .list., which publishes what this copy wrote" &&
-    printf '%s\n' "$out" | grep -q "(what this copy hadn't published goes with it); then check .sent. and send again" &&
-    ok "the unreadable-tracking-ref advice says what list publishes and that removing the clone loses the rest" ||
-    no "the unreadable-tracking-ref advice doesn't say what list publishes or what removing the clone loses" "$out"
   # the same failure on the leftover check's read (the second read of the tracking ref in one sync) stops too
   tr_reset
   mkdir -p "$T/trwrap2"; rm -f "$T/trwrap2/n"
@@ -3158,8 +3154,8 @@ EOF
   else
     no "control rewind with healthy tracking ref misbehaved (rc=$rc tip=$trtip)" "$out"
   fi
-  # a push that's rejected and then can't read the tracking ref on its retry gives only the clone advice (exit 1), not
-  # "don't resend" with it; the mail is written locally, and the advised `list` publishes it once
+  # a push that's rejected and then can't read the tracking ref on its retry stops with exit 4 (written locally, not
+  # published, don't resend), naming the ref; the next command publishes the mail once
   mkdir -p "$T/trwrap3"; rm -f "$T/trwrap3/rejected"
   cat > "$T/trwrap3/git" <<EOF
 #!/bin/sh
@@ -3178,19 +3174,19 @@ EOF
   out=$(HOME="$W/home-tr2" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
     AGENT_MAILBOX_NAME= PATH="$T/trwrap3:$T/fast:$PATH" "$SH" "$CLI" send tr1 t-retry "$T/m" 2>&1); rc=$?
   trtip=$(git --git-dir="$T/tr.git" rev-parse refs/heads/main)
-  if [ -f "$T/trwrap3/rejected" ] && [ "$rc" = 1 ] && [ "$trtip" = "$trtip0" ] &&
+  if [ -f "$T/trwrap3/rejected" ] && [ "$rc" = 4 ] && [ "$trtip" = "$trtip0" ] &&
      printf '%s\n' "$out" | grep -qF "can't read this copy's tracking ref refs/remotes/origin/main in $trcl" &&
-     ! printf '%s\n' "$out" | grep -q "don't resend\|not published"; then
-    ok "a push retry that can't read the tracking ref gives only the clone advice, exit 1"
+     printf '%s\n' "$out" | grep -q "written locally, not published.*don't resend"; then
+    ok "a push retry that can't read the tracking ref stops with exit 4, written locally, not published"
   else
     no "a push retry that can't read the tracking ref misreported (rc=$rc tip=$trtip was=$trtip0)" "$out"
   fi
   out=$(as tr2 list 2>&1); rc=$?
   trn=$(git --git-dir="$T/tr.git" log --format=%s refs/heads/main | grep -c 't-retry')
   if [ "$rc" = 0 ] && printf '%s\n' "$out" | grep -q "publishing 1 commit(s) left from an earlier command" && [ "$trn" = 1 ]; then
-    ok "the advised list publishes the mail the failed retry wrote, once"
+    ok "the next command publishes the mail the failed retry wrote, once"
   else
-    no "the advised list didn't publish the mail once (rc=$rc in store=$trn)" "$out"
+    no "the next command didn't publish the mail once (rc=$rc in store=$trn)" "$out"
   fi
   }
   section git-signal-push sec_git_signal_push git
