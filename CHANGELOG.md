@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Each release now ships an `agent-mailbox-<version>-claude-ai.zip` plugin archive for claude.ai ("My Uploads"), and
+  the Claude Code hooks now run the CLI from `cli/agent-mailbox` through `sh` when execute bits are missing.** Download
+  the zip from a GitHub release (or build it with `sh scripts/claude-ai-package.sh <ref> <out-dir>`), upload it under
+  My Uploads on claude.ai, and replace it with each new release's zip (account uploads don't update themselves). Both
+  hooks, and `doctor`'s re-arm command, now also print `sh <path>` when the CLI isn't executable. The package script
+  refuses to build a zip when common local settings (such as a git attribute like `eol=crlf`) change its files; build
+  local zips from a fresh clone.
+
 - **Notices about an unpublished local commit and CLI help now say to run a syncing command (such as `agents` or
   `list`) with the same name to publish it, rather than to re-run a command, and `JOIN.md` and `docs/listening.md`
   now match `watch`'s exit codes.** Local-only commands such as `whoami` do not publish; `JOIN.md` notes that `watch` exits

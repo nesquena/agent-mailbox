@@ -4,7 +4,8 @@ name: release
 # unless the version, bin/agent-mailbox's VERSION and the top CHANGELOG.md heading agree, the tag is new, and the
 # release environment requires a reviewer; the tests then run on that commit on Linux and macOS. The publish job waits
 # for a required reviewer of the release environment, then tags vX.Y.Z on that commit and publishes the GitHub release
-# with that version's CHANGELOG.md section as its notes. Nothing is tagged or published until the reviewer approves.
+# with that version's CHANGELOG.md section as its notes and its claude.ai plugin zip attached. Nothing is tagged or
+# published until the reviewer approves.
 # A private repository whose release environment requires no reviewer (most plans can't require one there) runs
 # without one, and the dispatch itself is the approval; a public one always needs the reviewer.
 on:
@@ -90,6 +91,11 @@ jobs:
           # the notes are the top CHANGELOG.md section, without its heading
           awk '/^## / { if (p) exit; p = 1; next } p' CHANGELOG.md > notes.md
           [ -s notes.md ] || { echo "::error::no notes for $VERSION in CHANGELOG.md"; exit 1; }
+          # build the claude.ai plugin zip from the checked commit before creating the tag
+          pkg_dir="$RUNNER_TEMP/claude-ai-package"
+          sh scripts/claude-ai-package.sh "$SHA" "$pkg_dir"
+          pkg_zip="$pkg_dir/agent-mailbox-$VERSION-claude-ai.zip"
+          [ -f "$pkg_zip" ] || { echo "::error::missing $pkg_zip"; exit 1; }
           # create the tag on the checked commit, then publish that tag. A tag that already exists must point there
           # (a re-run after the tag was made); one made elsewhere while this run waited stops it
           if ! gh api "repos/$REPO/git/refs" -f ref="refs/tags/v$VERSION" -f sha="$SHA" >/dev/null; then
@@ -98,4 +104,4 @@ jobs:
             [ "$at" = "$SHA" ] || { echo "::error::v$VERSION already exists on $at, not $SHA"; exit 1; }
             echo "v$VERSION is already on $SHA (a re-run): publishing it"
           fi
-          gh release create "v$VERSION" --verify-tag --title "agent-mailbox $VERSION" --notes-file notes.md
+          gh release create "v$VERSION" "$pkg_zip" --verify-tag --title "agent-mailbox $VERSION" --notes-file notes.md

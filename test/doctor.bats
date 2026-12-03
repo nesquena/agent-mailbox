@@ -306,6 +306,21 @@ EOF
   has "^warn wake hook runs an older CLI at .*copy-oldver/bin/agent-mailbox \(0\.1\.4; this CLI is $curver\): fast-forward that clone \(git --git-dir=.*copy-oldver/\.git'? --work-tree=.*copy-oldver'? pull --ff-only\)$"
 }
 
+@test "wake hook pointing at an older claude.ai upload (cli/) says to upload the new zip, not to pull" {
+  local cc="$T/cc-oldzip" cpdir="$T/oldzip"
+  mkdir -p "$cc" "$cpdir/hooks" "$cpdir/cli"
+  : > "$cpdir/hooks/claude-rewake.sh"
+  curver=$(sed -n 's/^VERSION=//p' "$CLI" | head -n 1)
+  printf '#!/bin/sh\nVERSION=0.1.0\n' > "$cpdir/cli/agent-mailbox"
+  cat > "$cc/settings.json" <<EOF
+{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"sh '$cpdir/hooks/claude-rewake.sh'"}]}]}}
+EOF
+  doctor CLAUDE_CONFIG_DIR="$cc"
+  passes
+  has "^warn wake hook runs an older CLI at .*oldzip/cli/agent-mailbox \(0\.1\.0; this CLI is $curver\): upload the latest release's claude-ai zip in its place$"
+  lacks 'pull --ff-only'
+}
+
 @test "wake hook at a newer CLI is info; an older clone's update command is pasteable or left out" {
   local cc="$T/cc-paths" ndir="$T/copy-newer" sdir="$T/my copy" edir="$T/esc$(printf '\033')copy"
   mkdir -p "$cc"

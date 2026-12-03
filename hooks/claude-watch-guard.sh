@@ -96,10 +96,19 @@ LIST
 pick "$miss"
 # word <text>: <text> as one shell word, quoted unless it's only characters the shell reads literally
 word() { case "$1" in (*[!A-Za-z0-9_./@%+:,-]*|'') printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")" ;; (*) printf '%s' "$1" ;; esac; }
-# (a plugin folder whose path can't be read back comes back empty from some shells' pwd: then name the CLI plainly)
-pd=$(CDPATH= cd -P -- "$(dirname "$0")/.." && pwd -P) && [ -n "$pd" ] && cli="$pd/bin/agent-mailbox" || cli=agent-mailbox
-command -v agent-mailbox >/dev/null 2>&1 && cli=agent-mailbox
-cli=$(word "$cli")
+# (a plugin folder whose path can't be read back comes back empty from some shells' pwd: then name the CLI plainly.
+# claude.ai plugin uploads rename bin/ to cli/ and arrive without execute bits: fall back to cli/, and prefix sh when
+# the CLI isn't executable)
+cli=agent-mailbox cli_sh=""
+if ! command -v agent-mailbox >/dev/null 2>&1; then
+  pd=$(CDPATH= cd -P -- "$(dirname "$0")/.." && pwd -P) || pd=""
+  if [ -n "$pd" ]; then
+    if [ -f "$pd/bin/agent-mailbox" ]; then cli="$pd/bin/agent-mailbox"
+    elif [ -f "$pd/cli/agent-mailbox" ]; then cli="$pd/cli/agent-mailbox"; fi
+  fi
+  [ "$cli" = agent-mailbox ] || [ -x "$cli" ] || cli_sh=sh
+fi
+cli="${cli_sh:+$cli_sh }$(word "$cli")"
 # ceiling: the config record and the name are two files, so a stale config record (session-configs/<id>, left by a
 # newer CLI before an older one rewrote only the name, or by another watcher in the same session) can pair with a
 # newer name; the commands then name that config. Upgrade path: one record holding both, once no reader of the

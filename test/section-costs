@@ -39,4 +39,5 @@ dir-store-gone 26
 dir-read-consistency 8
 dir-watch-reads 12
 dir-unreadable 14
+claude-ai-package 8
 bats 42
