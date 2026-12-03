@@ -2114,7 +2114,7 @@ exec "$real" "$@"
   out=$(echo delsend | env PATH="$T/delpush:$PATH" HOME="$W/home-rw1" "$SH" "$CLI" send rw2 del-mid - 2>&1); rc=$?
   [ "$rc" = 4 ] &&
     printf '%s\n' "$out" | grep -q "the store no longer has the branch main" &&
-    printf '%s\n' "$out" | grep -q "keep .* and re-run" &&
+    printf '%s\n' "$out" | grep -q "keep .* and run a syncing command" &&
     printf '%s\n' "$out" | grep -q "delete .* and send again" &&
     ! printf '%s\n' "$out" | grep -q "don't resend" &&
     ! git --git-dir="$S" show-ref -q --verify refs/heads/main &&
@@ -8581,6 +8581,19 @@ if [ -n "$DL" ] && mkdir "$DL/st" 2>/dev/null && ln -s "$DL/st" "$T/dstore" &&
   expect "and by name" 0 "^verified" as dd1 verify "$dm"
   expect "and a path elsewhere, which it can't check, is refused" 1 "can't check the path of .*deep-outside\.md" \
     as dd1 verify "$T/deep-outside.md"
+  # fallback path calls no_link: symlinks named with a space or '*' must still be refused (no word splitting or globbing)
+  mkdir -p "$T/deep-ext" "$T/dstore/plain dir"
+  cp "$T/dstore/mailbox/inbox/dd1/$dm" "$T/dstore/mailbox/inbox/dd1/$dm.sig" "$T/deep-ext/" 2>/dev/null || true
+  cp "$T/dstore/mailbox/inbox/dd1/$dm" "$T/dstore/mailbox/inbox/dd1/$dm.sig" "$T/dstore/plain dir/" 2>/dev/null || true
+  ln -s "$T/deep-ext" "$T/dstore/sp ace"
+  ln -s "$T/deep-ext" "$T/dstore/*"
+  expect "fallback verify refuses a symlink with a space in its name" 1 "refusing to read through a symlink in the store: sp ace" \
+    as dd1 verify "$T/dstore/sp ace/$dm"
+  expect "fallback verify refuses a symlink named '*'" 1 "refusing to read through a symlink in the store: \*" \
+    as dd1 verify "$T/dstore/*/$dm"
+  expect "fallback verify still allows a plain folder with a space in its name" 0 "^verified" \
+    as dd1 verify "$T/dstore/plain dir/$dm"
+  rm -f "$T/dstore/sp ace" "$T/dstore/*"; rm -rf "$T/dstore/plain dir" "$T/deep-ext"
   chmod 700 "$DB"
 else
   [ ! -d "$DB" ] || chmod 700 "$DB"
@@ -8828,6 +8841,60 @@ out=$(PATH="$T/fcat:$PATH" HOME="$W/home-dc1" XDG_CONFIG_HOME= XDG_STATE_HOME= A
 [ "$rc" = 1 ] && ! printf '%s\n' "$out" | grep -q "to dc3" &&
   ok "sent with a copy failure on an earlier inbox exits 1 instead of printing only later inboxes" ||
   no "sent printed partial rows after a copy failure on an earlier inbox (exit $rc)" "$out"
+# 9. no_link and dir ad_peek walk components without word splitting or globbing (spaces, '*', '?', '[a]')
+mkdir -p "$T/nl-store/mailbox" "$T/nl-ext" "$T/nl-cwd"
+: > "$T/nl-store/mailbox/store.md"; : > "$T/nl-cwd/a"; : > "$T/nl-cwd/decoy"
+ln -s "$T/nl-ext" "$T/nl-store/sp ace"
+ln -s "$T/nl-ext" "$T/nl-store/*"
+ln -s "$T/nl-ext" "$T/nl-store/?"
+ln -s "$T/nl-ext" "$T/nl-store/[a]"
+mkdir -p "$T/nl-store/plain dir" "$T/nl-store/plain_star"
+nl_fn=$(sed -n '/^no_link()/,/^}/p' "$CLI")
+rel_fn=$(sed -n '/^rel()/p' "$CLI")
+for badname in "sp ace" "*" "?" "[a]"; do
+  for verb in write read; do
+    out=$(cd "$T/nl-cwd" && AD_DIR="$T/nl-store" "$SH" -c "die() { printf 'agent-mailbox: %s\n' \"\$*\" >&2; exit 1; }; $rel_fn; $nl_fn; no_link \"\$1\" \"\$2\"" sh "$T/nl-store/$badname/sub/m.md" "$verb" 2>&1); rc=$?
+    [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -qF "refusing to $verb through a symlink in the store: $badname" &&
+      ok "no_link ($verb) refuses symlink named '$badname'" ||
+      no "no_link ($verb) followed symlink named '$badname' (exit $rc)" "$out"
+  done
+  out=$(cd "$T/nl-cwd" && AD_DIR="$T/nl-store" ROOT=mailbox "$SH" -c 'die() { exit 1; }; warn() { :; }; . "$1"; ad_peek "$2"' sh "$ROOTDIR/adapters/dir.sh" "$badname/sub" 2>&1); rc=$?
+  [ "$rc" != 0 ] && printf '%s\n' "$out" | grep -qF "refusing to read through a symlink in the store: $badname" &&
+    ok "dir ad_peek refuses symlink named '$badname'" ||
+    no "dir ad_peek followed symlink named '$badname' (exit $rc)" "$out"
+done
+out=$(cd "$T/nl-cwd" && AD_DIR="$T/nl-store" "$SH" -c "die() { printf 'agent-mailbox: %s\n' \"\$*\" >&2; exit 1; }; $rel_fn; $nl_fn; no_link \"\$1\" write && no_link \"\$2\" read" sh "$T/nl-store/plain dir/m.md" "$T/nl-store/plain_star/m.md" 2>&1); rc=$?
+[ "$rc" = 0 ] && ok "no_link allows plain folders (including spaces)" || no "no_link refused plain folders (exit $rc)" "$out"
+# end-to-end send, consume, and verify with space/'*' symlinks and a store path holding spaces/'*'
+NLST="$T/sp ace*store"
+as nl1 setup --store "$NLST" --adapter dir --name nl1 >/dev/null 2>&1
+as nl2 setup --store "$NLST" --adapter dir --name nl2 >/dev/null 2>&1
+as nl1 init >/dev/null 2>&1
+as nl1 register --kind t --about t --no-key >/dev/null 2>&1
+as nl2 register --kind t --about t --no-key >/dev/null 2>&1
+echo "plain ok" | as nl1 send nl2 p1 - >/dev/null 2>&1
+nlm=$(as nl2 list 2>/dev/null | sed 's#.*/##' | head -n 1)
+[ -n "$nlm" ] && ok "send works in a dir store whose path has a space and '*'" || no "send failed in a space/'*' dir store"
+mkdir -p "$NLST/plain dir" "$T/nl-vext"
+cp "$NLST/mailbox/inbox/nl2/$nlm" "$NLST/plain dir/$nlm"
+cp "$NLST/mailbox/inbox/nl2/$nlm" "$T/nl-vext/$nlm"
+ln -s "$T/nl-vext" "$NLST/sp ace"
+ln -s "$T/nl-vext" "$NLST/*"
+expect "verify refuses a symlink named 'sp ace' inside the store" 1 "refusing to read through a symlink in the store: sp ace" \
+  as nl2 verify "$NLST/sp ace/$nlm"
+expect "verify refuses a symlink named '*' inside the store" 1 "refusing to read through a symlink in the store: \*" \
+  as nl2 verify "$NLST/*/$nlm"
+expect "verify allows a plain file under a folder with a space inside the store" 6 "^unsigned$" \
+  as nl2 verify "$NLST/plain dir/$nlm"
+rm -f "$NLST/sp ace" "$NLST/*"
+mv "$NLST/mailbox/inbox/nl2" "$T/nl-vext/nl2_real"
+ln -s "$T/nl-vext/nl2_real" "$NLST/mailbox/inbox/nl2"
+expect "send refuses a symlinked inbox in a space/'*' store" 1 "refusing to write through a symlink in the store: mailbox/inbox/nl2" \
+  sh -c "echo hi | HOME='$W/home-nl1' '$SH' '$CLI' send nl2 p2 -"
+expect "consume refuses a symlinked inbox in a space/'*' store" 1 "refusing to write through a symlink in the store: mailbox/inbox/nl2" \
+  as nl2 consume "$nlm"
+rm -f "$NLST/mailbox/inbox/nl2"; mv "$T/nl-vext/nl2_real" "$NLST/mailbox/inbox/nl2"
+expect "consume works once the inbox is a plain folder again" 0 "^consumed$" as nl2 consume "$nlm"
 }
 section dir-read-consistency sec_dir_read_consistency dir
 sec_dir_watch_reads() {

@@ -10,6 +10,12 @@
   refuses to build a zip when common local settings (such as a git attribute like `eol=crlf`) change its files; build
   local zips from a fresh clone.
 
+- **Notices about an unpublished local commit and CLI help now say to run a syncing command (such as `agents` or
+  `list`) with the same name to publish it, rather than to re-run a command, and `JOIN.md` and `docs/listening.md`
+  now match `watch`'s exit codes.** Local-only commands such as `whoami` do not publish; `JOIN.md` notes that `watch` exits
+  1 when its limit passes with no poll or check succeeding, and `docs/listening.md` notes that `watch` still exits 130
+  when stopped while its first sync is publishing a leftover.
+
 - **With several stores, the Claude Code plugin's rewake hook now records a watcher error or new mail as delivered only
   after its wake notice is printed.** A hook killed before printing leaves the error or mail for the next run. When
   hooks overlap, one no longer records another's pending mail or error.
@@ -23,9 +29,9 @@
   symlinked inbox or parent folder inside the store, as `send` and `consume` do.** They stop instead of following the
   link outside the store or reading the inbox as empty. `verify` does so too for a message named through `..`, a link
   to the store or into it, or a bind mount of the whole store; where the store's own path can't be read back, it takes
-  a message only by name or by a path starting with the store's folder as configured. A symlink in any inbox folder
-  makes `sent` fail until it's removed. A link swapped in while a command is already reading is still followed; a
-  signature still shows such content as unsigned.
+  a message only by name or by a path starting with the store's folder as configured. An inbox folder that is a symlink
+  makes `sent` fail until it's removed (`sent <to>` checks only that inbox). A link swapped in while a command is already
+  reading is still followed; a signature still shows such content as unsigned.
 - **`read` and `holds` now treat a message consumed between copying its body and its signature as gone rather than
   showing or counting it as unsigned.** A message whose `.md` file is still present while its `.sig` is missing still
   shows or counts as unsigned as before.
