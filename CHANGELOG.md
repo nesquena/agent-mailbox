@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **The Claude Code rewake hook's own lock now records its process start time, and both hooks check it so a reused pid
+  no longer stops a new hook from starting or satisfies the Stop guard.**
+
 - **A reused pid no longer counts as this agent's watcher, because `watch` records its process start time in its pid
   files and `doctor`, `watch`, and the Claude Code hooks check it.**
 

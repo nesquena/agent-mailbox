@@ -84,14 +84,32 @@ ppid() { q=$(ps -o ppid= -p "$1" 2>/dev/null | tr -d ' ')
 live() { kill -0 "$1" 2>/dev/null || return 1
   st=$(sed -n 's/.*) \([A-Za-z]\) .*/\1/p' "/proc/$1/stat" 2>/dev/null); [ -n "$st" ] || st=$(ps -o stat= -p "$1" 2>/dev/null)
   case "$st" in (Z*|' Z'*) return 1 ;; esac; }
-# mine: the pid file (pid, session id, Claude Code's pid) names a live claude-rewake.sh, not this one, for this
-# session, whose Claude Code is still alive
+# proc_started / same_start: match a pid's start time against what a lock or watcher pid file recorded
+proc_started() {
+  if [ -r "/proc/$1/stat" ]; then
+    ps_s=$(cat "/proc/$1/stat" 2>/dev/null) || return 0; ps_s=${ps_s##*')'}
+    set -f; set -- $ps_s; set +f; [ $# -ge 20 ] || return 0
+    eval "ps_s=\${20}"; ps_b=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
+    printf '%s\n' "$ps_s${ps_b:+ $ps_b}"; return 0
+  fi
+  LC_ALL=C TZ=UTC0 ps -o lstart= -p "$1" 2>/dev/null | tr -s ' ' | sed 's/^ //; s/ $//'
+}
+same_start() {
+  [ -n "$1" ] && [ -n "$2" ] || return 1
+  [ "$1" = "$2" ] && return 0
+  case "${1%% *}" in (''|*[!0-9]*) return 1 ;; esac; case "${2%% *}" in (''|*[!0-9]*) return 1 ;; esac
+  { [ "${1#* }" = "$1" ] || [ "${2#* }" = "$2" ]; } && [ "${1%% *}" = "${2%% *}" ]
+}
+# mine: the pid file (pid, session id, Claude Code's pid, and optionally this hook's start time) names a live
+# claude-rewake.sh, not this one, for this session, whose Claude Code is still alive and whose start matches
 mine() {
-  set -- $(cat "$run/pid" 2>/dev/null)
-  case "${1:-}" in ''|*[!0-9]*) return 1 ;; esac
-  [ "$1" != $$ ] && [ "${2:-}" = "$sid" ] && live "$1" || return 1
-  [ -z "${3:-}" ] || live "$3" || return 1
-  case "$(args "$1")" in (*claude-rewake.sh*) return 0 ;; (*) return 1 ;; esac
+  set -f; set -- $(cat "$run/pid" 2>/dev/null); set +f
+  mp=${1:-} ms=${2:-} mc=${3:-}; [ $# -lt 4 ] && mt="" || { shift 3; mt="$*"; }
+  case "$mp" in ''|*[!0-9]*) return 1 ;; esac
+  [ "$mp" != $$ ] && [ "$ms" = "$sid" ] && live "$mp" || return 1
+  [ -z "$mc" ] || [ "$mc" = - ] || live "$mc" || return 1
+  [ -z "$mt" ] || same_start "$(proc_started "$mp")" "$mt" || return 1
+  case "$(args "$mp")" in (*claude-rewake.sh*) return 0 ;; (*) return 1 ;; esac
 }
 # several stores: one run of this hook for each (its stdin this stop's input), its stderr kept; the first to exit 2
 # ends the others, and everything any of them said is passed on. A run whose parent is gone (this one, killed) stops
@@ -285,21 +303,6 @@ rm -f "$run/declined"
 # for a run that watches one of several stores, only a watcher on that store counts (its own pid file)
 # (or the name's own pid file when it names this store, as an older CLI's watcher writes only that). The recorded start
 # time (when present) keeps a pid reused by another agent's watcher from counting as this one's
-proc_started() {
-  if [ -r "/proc/$1/stat" ]; then
-    ps_s=$(cat "/proc/$1/stat" 2>/dev/null) || return 0; ps_s=${ps_s##*')'}
-    set -f; set -- $ps_s; set +f; [ $# -ge 20 ] || return 0
-    eval "ps_s=\${20}"; ps_b=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
-    printf '%s\n' "$ps_s${ps_b:+ $ps_b}"; return 0
-  fi
-  LC_ALL=C TZ=UTC0 ps -o lstart= -p "$1" 2>/dev/null | tr -s ' ' | sed 's/^ //; s/ $//'
-}
-same_start() {
-  [ -n "$1" ] && [ -n "$2" ] || return 1
-  [ "$1" = "$2" ] && return 0
-  case "${1%% *}" in (''|*[!0-9]*) return 1 ;; esac; case "${2%% *}" in (''|*[!0-9]*) return 1 ;; esac
-  { [ "${1#* }" = "$1" ] || [ "${2#* }" = "$2" ]; } && [ "${1%% *}" = "${2%% *}" ]
-}
 set -f; set -- $(cat "$state/run/$name@$store.pid" 2>/dev/null || cat "$state/run/$name.pid" 2>/dev/null); set +f
 wp=${1:-}; [ -z "$store" ] || [ "${3:-}" = "$store" ] || wp=""
 [ $# -lt 4 ] && wt="" || { shift 3; wt="$*"; }
@@ -340,6 +343,8 @@ commit_wake() { trap '' TERM INT HUP; [ -z "$commit" ] || : > "$commit"; }
 # (a deadline file of this pid's, an earlier hook's that had it, is cleared before the traps are set, as they read it as
 # this run's day's end: no live hook has this pid, so it needs no mutex)
 rm -f "$run/deadline.$$"
+# (this hook's start time is taken before the traps and mutex so no $(...) runs while holding the claim)
+hs=$(proc_started $$)
 # (the traps are set before the mutex is taken, so a stop at any point from there releases it, and removes the pid file
 # once it names this hook. A stop at the watchdog's deadline, below, is the day's end, and the session hears so, as at
 # the limit: the watchdog writes deadline.<this hook's pid>, so a deadline file an earlier run's watchdog wrote, even
@@ -363,7 +368,7 @@ if mine; then held="" ours=""; unclaim; exit 0; fi
 rm -f "$run/deadline"
 # (a stop between clearing held and the unclaim, one builtin's time, leaves the mutex, which the next hook clears after
 # a minute; clearing held after the unclaim instead would let cleanup remove a mutex another hook had just taken)
-printf '%s %s %s\n' $$ "$sid" "$ccpid" > "$run/pid.new" && mv -f "$run/pid.new" "$run/pid"; held=""; unclaim
+printf '%s %s %s%s\n' $$ "$sid" "${ccpid:--}" "${hs:+ $hs}" > "$run/pid.new" && mv -f "$run/pid.new" "$run/pid"; held=""; unclaim
 set -- --as "$name"; [ -z "$conf" ] || set -- --config "$conf" "$@"
 # word <text>: <text> as one shell word, quoted unless it's only characters the shell reads literally
 word() { case "$1" in (*[!A-Za-z0-9_./@%+:,-]*|'') printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")" ;; (*) printf '%s' "$1" ;; esac; }

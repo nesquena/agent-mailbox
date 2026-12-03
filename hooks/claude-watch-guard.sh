@@ -82,11 +82,13 @@ live() { kill -0 "$1" 2>/dev/null || return 1
   st=$(sed -n 's/.*) \([A-Za-z]\) .*/\1/p' "/proc/$1/stat" 2>/dev/null); [ -n "$st" ] || st=$(ps -o stat= -p "$1" 2>/dev/null)
   case "$st" in (Z*|' Z'*) return 1 ;; esac; }
 rewaking() {
-  set -- $(cat "$dir/pid" 2>/dev/null); rp=${1:-}
+  set -f; set -- $(cat "$dir/pid" 2>/dev/null); set +f
+  rp=${1:-} rs=${2:-} rc=${3:-}; [ $# -lt 4 ] && rt="" || { shift 3; rt="$*"; }
   case "$rp" in ''|*[!0-9]*) return 1 ;; esac
-  [ "${2:-}" = "$sid" ] || return 1
-  [ -z "${3:-}" ] || live "$3" || return 1
+  [ "$rs" = "$sid" ] || return 1
+  [ -z "$rc" ] || [ "$rc" = - ] || live "$rc" || return 1
   live "$rp" || return 1
+  [ -z "$rt" ] || same_start "$(proc_started "$rp")" "$rt" || return 1
   if [ -r "/proc/$rp/cmdline" ]; then a=$(tr '\0' ' ' < "/proc/$rp/cmdline"); else a=$(ps -p "$rp" -o args= 2>/dev/null); fi
   case "$a" in *claude-rewake.sh*) return 0 ;; *) return 1 ;; esac
 }
