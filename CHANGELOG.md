@@ -5,6 +5,10 @@
 - **The Claude Code rewake hook's own lock now records its process start time, and both hooks check it so a reused pid
   no longer stops a new hook from starting or satisfies the Stop guard.**
 
+- **`JOIN.md`'s "Leaving" step now has you stop your watcher by the pid `doctor` reports.** For a watcher started by
+  this version, which records its start time, a stale pid file whose pid now belongs to another agent's watcher no
+  longer leads you to stop that watcher.
+
 - **A reused pid no longer counts as this agent's watcher, because `watch` records its process start time in its pid
   files and `doctor`, `watch`, and the Claude Code hooks check it.**
 
