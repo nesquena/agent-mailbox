@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **`doctor` no longer says no watcher is running after a second watcher for the same name stops while the first still
+  runs.** When a second watcher exits, it now restores the earlier watcher's pid files if that watcher is still running,
+  instead of removing them.
+
 - **The Claude Code rewake hook's own lock now records its process start time, and both hooks check it so a reused pid
   no longer stops a new hook from starting or satisfies the Stop guard.**
 
