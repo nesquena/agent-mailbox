@@ -45,13 +45,32 @@ pick() { store=${1%% *}; r=${1#* }; name=${r%% *}; conf=${r#"$name" }
   [ "$store" != - ] || store=""; dir="$state/rewake/$name/$sid${store:+@$store}"; }
 pick "$(printf '%s\n' "$list" | head -n 1)"
 printf '%s\n' "$name" | grep -Eq '^[a-z0-9][a-z0-9.-]{0,62}$' || exit 0
+# proc_started / same_start: match a pid's start time against what `watch` wrote in its pid file
+proc_started() {
+  if [ -r "/proc/$1/stat" ]; then
+    ps_s=$(cat "/proc/$1/stat" 2>/dev/null) || return 0; ps_s=${ps_s##*')'}
+    set -f; set -- $ps_s; set +f; [ $# -ge 20 ] || return 0
+    eval "ps_s=\${20}"; ps_b=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
+    printf '%s\n' "$ps_s${ps_b:+ $ps_b}"; return 0
+  fi
+  LC_ALL=C TZ=UTC0 ps -o lstart= -p "$1" 2>/dev/null | tr -s ' ' | sed 's/^ //; s/ $//'
+}
+same_start() {
+  [ -n "$1" ] && [ -n "$2" ] || return 1
+  [ "$1" = "$2" ] && return 0
+  case "${1%% *}" in (''|*[!0-9]*) return 1 ;; esac; case "${2%% *}" in (''|*[!0-9]*) return 1 ;; esac
+  { [ "${1#* }" = "$1" ] || [ "${2#* }" = "$2" ]; } && [ "${1%% *}" = "${2%% *}" ]
+}
 # (for a store, only a watcher on that store counts: its own pid file, or the name's when it names the store, as an
-# older CLI's watcher writes only that)
+# older CLI's watcher writes only that; the recorded start time, when present, rejects a reused pid)
 alive() {
-  set -- $(cat "$state/run/$name@$store.pid" 2>/dev/null || cat "$state/run/$name.pid" 2>/dev/null); pid=${1:-}
+  set -f; set -- $(cat "$state/run/$name@$store.pid" 2>/dev/null || cat "$state/run/$name.pid" 2>/dev/null); set +f
+  pid=${1:-}
   [ -z "$store" ] || [ "${3:-}" = "$store" ] || return 1
+  [ $# -lt 4 ] && pst="" || { shift 3; pst="$*"; }
   case "$pid" in ''|*[!0-9]*) return 1 ;; esac
   kill -0 "$pid" 2>/dev/null || return 1
+  [ -z "$pst" ] || same_start "$(proc_started "$pid")" "$pst" || return 1
   if [ -r "/proc/$pid/cmdline" ]; then args=$(tr '\0' ' ' < "/proc/$pid/cmdline"); else args=$(ps -p "$pid" -o args= 2>/dev/null); fi
   case "$args" in *agent-mailbox*watch*) return 0 ;; *) return 1 ;; esac
 }

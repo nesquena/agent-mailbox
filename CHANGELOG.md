@@ -2,10 +2,12 @@
 
 ## Unreleased
 
-- **With the git adapter on reftable clones (git 2.45–2.55), a damaged branch or tracking ref naming a missing object
-  now still stops sync even when another ref shares its name suffix (such as `refs/heads/refs/heads/main`).** Before,
-  git's ambiguity warning left `rev-parse --symbolic-full-name` empty, which was read as an absent ref instead of a
-  broken one.
+- **With the git adapter on reftable clones, a damaged branch or tracking ref naming a missing object now stops sync
+  even when another ref shares its name suffix (such as `refs/heads/refs/heads/main`).** Before, such a ref was read
+  as absent instead of broken.
+
+- **A reused pid no longer counts as this agent's watcher, because `watch` records its process start time in its pid
+  files and `doctor`, `watch`, and the Claude Code hooks check it.**
 
 - **With the git adapter, the damaged-clone error and `docs/security.md` no longer say to check `sent` and send again
   what's missing.** `sent` lists only mail that's still waiting, so that advice could send a second copy of mail the
