@@ -1507,6 +1507,7 @@ EOF
   out=$(HOME="$T/p1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
     "$SH" "$CLI" agents 2>&1); rc=$?
   [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "is damaged: remove it and run again; anything it hadn't published goes with it" &&
+    ! printf '%s\n' "$out" | grep -Eq 'check `sent`|send again' &&
     [ "$(git -C "$T/p1" rev-parse HEAD)" = "$p1_head" ] &&
     [ "$(git -C "$T/p1" diff --cached --name-only)" = "base.txt" ] &&
     [ "$(cat "$T/p1/base.txt")" = "staged" ] &&
@@ -1526,6 +1527,7 @@ EOF
   out=$(HOME="$T/p2" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
     "$SH" "$CLI" agents 2>&1); rc=$?
   [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "is damaged: remove it and run again; anything it hadn't published goes with it" &&
+    ! printf '%s\n' "$out" | grep -Eq 'check `sent`|send again' &&
     [ "$(git -C "$T/p2" ls-files)" = ".myrc" ] &&
     ok "a damaged clone inside an unborn parent git repo fails cleanly without emptying its index" ||
     no "a damaged clone emptied the unborn parent repo's index or didn't report damaged (exit $rc)" \
@@ -1547,6 +1549,7 @@ EOF
   out=$(HOME="$T/p3" XDG_CONFIG_HOME= XDG_STATE_HOME="$T/p3/st:1" AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
     "$SH" "$CLI" agents 2>&1); rc=$?
   [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "is damaged: remove it and run again; anything it hadn't published goes with it" &&
+    ! printf '%s\n' "$out" | grep -Eq 'check `sent`|send again' &&
     [ "$(git -C "$T/p3" rev-parse HEAD)" = "$p3_head" ] &&
     [ "$(git -C "$T/p3" diff --cached --name-only)" = "base.txt" ] &&
     [ "$(cat "$T/p3/base.txt")" = "staged" ] &&
@@ -1584,7 +1587,8 @@ EOF
   : > "$cl6/.git/HEAD"
   out=$(HOME="$T/p6" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
     "$SH" "$CLI" agents 2>&1); rc=$?
-  [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "is damaged: remove it and run again" &&
+  [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "is damaged: remove it and run again; anything it hadn't published goes with it" &&
+    ! printf '%s\n' "$out" | grep -Eq 'check `sent`|send again' &&
     ok "a damaged clone with no repository above it is reported damaged" ||
     no "a damaged clone with no parent repo wasn't reported damaged (exit $rc)" "$out"
   # case 4: git keeps its usual repository-ownership check on clones owned by another account

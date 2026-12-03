@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **The damaged-clone error and `docs/security.md` no longer advise checking `sent` and resending missing mail.**
+  `sent` hides mail the recipient has already consumed; the message still says to remove the clone and run again, and
+  that anything it hadn't published goes with it.
+
 - **With the git adapter, a broken or unreadable local tracking ref now stops the command with an error naming the ref
   and the clone.** Before, a dangling ref or a failed read was taken as a first sync, which could miss a rewind of the
   store's branch and republish the commits it dropped; other broken refs stopped later with a raw git error.

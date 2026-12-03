@@ -298,9 +298,9 @@ ad_open() {
         (*"not a git repository"*) ;;
         (*) die "$(printf '%s\n' "$gerr" | grep -v '^[[:space:]]*$' | ad_gist)" ;;
       esac
-      die "the clone $AD_DIR is damaged: remove it and run again; anything it hadn't published goes with it, so check \`sent\` and send again what's missing"
+      die "the clone $AD_DIR is damaged: remove it and run again; anything it hadn't published goes with it"
     }
-    [ "$gd" = .git ] || die "the clone $AD_DIR is damaged: remove it and run again; anything it hadn't published goes with it, so check \`sent\` and send again what's missing"
+    [ "$gd" = .git ] || die "the clone $AD_DIR is damaged: remove it and run again; anything it hadn't published goes with it"
     ad_clean_refs
   fi
   if [ ! -d "$AD_DIR/.git" ]; then
