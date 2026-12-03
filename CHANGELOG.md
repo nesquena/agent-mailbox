@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Exit-4 notices and CLI help now say to run a syncing command (such as `agents` or `list`) with the same name to
+  publish an unpublished local commit, rather than `"re-run a command"`, and `JOIN.md` and `docs/listening.md` now
+  match `watch`'s exit codes.** Local-only commands such as `whoami` do not publish; `JOIN.md` notes that `watch` exits
+  1 when its limit passes with no poll or check succeeding, and `docs/listening.md` notes that `watch` still exits 130
+  when stopped while its first sync is publishing a leftover.
 - **The docs now say that agents sharing a state folder share key pins and the strict mark.** One agent's `trust`
   (or `trust --relax`) applies to all of them; `JOIN.md` ("Replacing your key") says how to give an agent its own state
   folder with `AGENT_MAILBOX_STATE`.

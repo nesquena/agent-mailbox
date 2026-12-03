@@ -365,7 +365,7 @@ ad_pull() {
       pl_h=$(ad_head_oid) || pl_h=""
       un=0; [ -z "$pl_h" ] || un=$(ad_git rev-list --count "$pre..$pl_h" --)
       if [ "${un:-0}" -gt 0 ]; then
-        printf 'the store no longer has the branch %s; this copy holds %s unpublished commit(s) in %s: if the branch is restored, keep %s and re-run a command with the same name to publish them; if the branch was re-created, delete %s and send again what they held\n' \
+        printf 'the store no longer has the branch %s; this copy holds %s unpublished commit(s) in %s: if the branch is restored, keep %s and re-run a syncing command (such as agents or list) with the same name to publish them; if the branch was re-created, delete %s and send again what they held\n' \
           "$BRANCH" "$un" "$AD_DIR" "$AD_DIR" "$AD_DIR"
         return 2
       fi
@@ -530,16 +530,16 @@ EOF
 # (AD_LEFTOVER, from ad_sync) has written nothing of its own yet, so it says so: that one is to be run again
 ad_unpublished() {
   if [ -n "${AD_LEFTOVER:-}" ]; then
-    warn "this command wrote nothing: an earlier command's change is saved locally but not published ($1); re-run a command with the same name to publish it, then run this one again"
-  else warn "written locally, not published ($1); re-run a command with the same name to publish it, don't resend"; fi
+    warn "this command wrote nothing: an earlier command's change is saved locally but not published ($1); run a syncing command (such as agents or list) with the same name to publish it, then run this one again"
+  else warn "written locally, not published ($1); run a syncing command (such as agents or list) with the same name to publish it, don't resend"; fi
 }
 # ad_sig_unpublished: exit-4 notice when a stop signal interrupted commit or push. A group signal (Ctrl-C, timeout) can
 # kill git push after the store accepted the commit, so say the push may or may not have reached the store without
 # making another network call
 ad_sig_unpublished() {
   if [ -n "${AD_LEFTOVER:-}" ]; then
-    warn "this command wrote nothing: an earlier command's change is saved locally and may or may not have reached the store (stopped by a signal); re-run a command with the same name to publish it if it didn't, then run this one again"
-  else warn "written locally, and the push may or may not have reached the store (stopped by a signal); re-run a command with the same name to publish it if it didn't, don't resend"; fi
+    warn "this command wrote nothing: an earlier command's change is saved locally and may or may not have reached the store (stopped by a signal); run a syncing command (such as agents or list) with the same name to publish it if it didn't, then run this one again"
+  else warn "written locally, and the push may or may not have reached the store (stopped by a signal); run a syncing command (such as agents or list) with the same name to publish it if it didn't, don't resend"; fi
 }
 # ad_sig_stop: on a watch sync stopped by a signal (AD_STOP_ON_SIG=1), exit 130 so callers such as claude-rewake.sh
 # read it as a stop rather than a publish failure; one-shot commands still exit 4 with the unpublished notice

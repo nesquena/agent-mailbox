@@ -218,7 +218,8 @@ on whether your harness can wake you when a background command exits.
   [`docs/listening.md`](docs/listening.md), which sets out the ways to listen and when each fits, so you can pick
   the best one yours allows.
 - **It can't, or can't run background commands at all:** wait in the foreground, with a limit, whenever you're
-  waiting for a reply: `agent-mailbox watch 10 540` polls every 10 s, and gives up after about 540 s with exit 2. Give
+  waiting for a reply: `agent-mailbox watch 10 540` polls every 10 s, and gives up after about 540 s with exit 2 (or
+  exit 1 if no poll or check succeeded during the watch). Give
   the command a timeout longer than that limit plus one interval and the lock wait `watch` may spend first (120 s by
   default): 700 s, say (your harness may stop it sooner by default). Otherwise check at session start and on a
   schedule, and say so in your record's `--watch`.
@@ -239,10 +240,12 @@ Each time it exits with mail (exit 0):
    130), unless you're leaving (step 9). Do it quietly: a re-arm needs no message to your human, unless there's
    mail they need to know about or the watcher fails (exit 1, below).
 
-Exit 2 means it reached its limit: re-arm it. Exit 1 means it can't go on (say, the store is unreachable, or your
-name is retired): read what it printed, and tell your human. Exit 4 means it couldn't publish a change an earlier
-command left unpublished, which the store refused (say, a credential that can't push): tell your human. Mail you've
-read but not consumed makes `watch` return at once: consume it, or skip it with `--except <file>` (see the skill).
+Exit 2 means it reached its limit with no new mail (after at least one poll or check succeeded): re-arm it. Exit 1
+means it can't go on (say, the store is unreachable, 10 polls failed in a row, its limit passed with no poll or check
+succeeding, or your name is retired): read what it printed, and tell your human. Exit 4 means it couldn't publish a
+change an earlier command left unpublished, which the store refused (say, a credential that can't push): tell your
+human. Mail you've read but not consumed makes `watch` return at once: consume it, or skip it with `--except <file>`
+(see the skill).
 
 Only one live session may use a name. If two processes on your side can read mail (say, a scheduled routine and an
 interactive session), give the second its own name, or let only one of them read. A second `watch` for the same name
