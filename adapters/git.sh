@@ -74,7 +74,10 @@ ad_tracking_ref() {
     tr_err="$tr_ref exists on disk but cannot be resolved"
     return 2
   fi
-  if ad_git symbolic-ref -q "$tr_ref" >/dev/null 2>&1; then
+  # (--no-recurse also catches a symref loop; plain symbolic-ref on older git, exit 129)
+  ad_git symbolic-ref --no-recurse -q "$tr_ref" >/dev/null 2>&1; tr_src=$?
+  [ "$tr_src" = 129 ] && { ad_git symbolic-ref -q "$tr_ref" >/dev/null 2>&1; tr_src=$?; }
+  if [ "$tr_src" = 0 ]; then
     tr_err="$tr_ref is a dangling symbolic ref"
     return 2
   fi
@@ -391,7 +394,7 @@ ad_pull() {
   case $tr in
     (0) seen=1; pre=$tr_oid ;;
     (1) ;;
-    (*) printf "can't read this copy's tracking ref refs/remotes/origin/%s in %s%s: retry if transient, or remove %s and run this again\n" \
+    (*) printf "can't read this copy's tracking ref refs/remotes/origin/%s in %s%s: retry if transient, or remove %s and run this again; anything it hadn't published goes with it, so check \`sent\` and send again what's missing\n" \
           "$BRANCH" "$AD_DIR" "${tr_err:+ ($tr_err)}" "$AD_DIR"
         return 1 ;;
   esac
@@ -846,7 +849,7 @@ ad_sync() {
       [ -n "$as_h" ] || return 0
       warn "publishing $(ad_git rev-list --count "$as_h") commit(s) left from an earlier command, to a store with no $BRANCH yet" ;;
     (*)
-      die "can't read this copy's tracking ref refs/remotes/origin/$BRANCH in $AD_DIR${tr_err:+ ($tr_err)}: retry if transient, or remove $AD_DIR and run this again" ;;
+      die "can't read this copy's tracking ref refs/remotes/origin/$BRANCH in $AD_DIR${tr_err:+ ($tr_err)}: retry if transient, or remove $AD_DIR and run this again; anything it hadn't published goes with it, so check \`sent\` and send again what's missing" ;;
   esac
   AD_LEFTOVER=1 ap_sig=""; ad_push; AD_LEFTOVER= AD_PUBLISHED=1 ap_sig=""
 }

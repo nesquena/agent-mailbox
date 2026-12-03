@@ -3100,6 +3100,31 @@ EOF
   else
     no "ad_pull mishandled transient tracking-ref error (rc=$rc tip=$trtip want=$trc1 fired=$(ls "$T/trwrap/fired" 2>&1))" "$out"
   fi
+  printf '%s\n' "$out" | grep -q "anything it hadn't published goes with it, so check .sent. and send again" &&
+    ok "the unreadable-tracking-ref advice warns that removing the clone loses what it hadn't published" ||
+    no "the unreadable-tracking-ref advice doesn't warn about unpublished commits" "$out"
+  # the same failure on the leftover check's read (the second read of the tracking ref in one sync) stops too
+  tr_reset
+  mkdir -p "$T/trwrap2"; rm -f "$T/trwrap2/n"
+  cat > "$T/trwrap2/git" <<EOF
+#!/bin/sh
+case " \$* " in
+  (*" for-each-ref "*" refs/remotes/origin/main "*|*" show-ref -q --verify refs/remotes/origin/main "*)
+    echo x >> "$T/trwrap2/n"
+    if [ "\$(grep -c . "$T/trwrap2/n")" = 2 ]; then echo "fatal: simulated transient error" >&2; exit 128; fi ;;
+esac
+exec '$REAL_GIT' "\$@"
+EOF
+  chmod +x "$T/trwrap2/git"
+  out=$(HOME="$W/home-tr2" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+    AGENT_MAILBOX_NAME= PATH="$T/trwrap2:$T/fast:$PATH" "$SH" "$CLI" list 2>&1); rc=$?
+  trtip=$(git --git-dir="$T/tr.git" rev-parse refs/heads/main)
+  if [ "$rc" = 1 ] && [ "$trtip" = "$trc1" ] && ! printf '%s\n' "$out" | grep -q "publishing" &&
+     printf '%s\n' "$out" | grep -qF "can't read this copy's tracking ref refs/remotes/origin/main in $trcl"; then
+    ok "a tracking-ref read that fails at the leftover check stops with exit 1 and publishes nothing"
+  else
+    no "a failing leftover-check read of the tracking ref went on (rc=$rc tip=$trtip want=$trc1 reads=$(grep -c . "$T/trwrap2/n" 2>&1))" "$out"
+  fi
   # control: healthy tracking ref spots the rewind, drops trc2, and sends cleanly
   tr_reset
   out=$(as tr2 send tr1 t-ctrl "$T/m" 2>&1); rc=$?
