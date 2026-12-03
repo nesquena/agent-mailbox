@@ -2114,7 +2114,7 @@ exec "$real" "$@"
   out=$(echo delsend | env PATH="$T/delpush:$PATH" HOME="$W/home-rw1" "$SH" "$CLI" send rw2 del-mid - 2>&1); rc=$?
   [ "$rc" = 4 ] &&
     printf '%s\n' "$out" | grep -q "the store no longer has the branch main" &&
-    printf '%s\n' "$out" | grep -q "keep .* and re-run" &&
+    printf '%s\n' "$out" | grep -q "keep .* and run a syncing command" &&
     printf '%s\n' "$out" | grep -q "delete .* and send again" &&
     ! printf '%s\n' "$out" | grep -q "don't resend" &&
     ! git --git-dir="$S" show-ref -q --verify refs/heads/main &&
@@ -2883,6 +2883,165 @@ EOF
     ok "TERM during ad_ambiguous_refs exits 4 with signal notice before attempting push" ||
     no "TERM during ad_ambiguous_refs did not stop cleanly before push (exit $rc)" "$out"
   expect "and follow-up publishes the saved init cleanly" 0 "publishing 1 commit" as sp3 agents
+  # 14. ad_push lease check: an error (exit 128) in merge-base --is-ancestor or reading the tracking ref must never
+  #     drop --force-with-lease and push over a rewound store
+  git init -q --bare "$T/lease.git"; git --git-dir="$T/lease.git" symbolic-ref HEAD refs/heads/main
+  for a in sp4 sp5; do as $a setup --store "$T/lease.git" --name $a >/dev/null; done
+  as sp4 init >/dev/null; for a in sp4 sp5; do as $a register --kind t --about t --no-key >/dev/null 2>&1; done
+  as sp4 send sp5 drop1 "$T/m" >/dev/null 2>&1
+  lc1=$(git --git-dir="$T/lease.git" rev-parse refs/heads/main)
+  as sp4 send sp5 drop2 "$T/m" >/dev/null 2>&1
+  lc2=$(git --git-dir="$T/lease.git" rev-parse refs/heads/main)
+  # 14a. merge-base --is-ancestor exits 128 while store rewinds to lc1: must exit 4 and not restore lc2
+  mkdir -p "$T/gmb128"; : > "$T/gmb128/arm"
+  cat > "$T/gmb128/git" <<EOF
+#!/bin/sh
+case " \$* " in
+  (*" merge-base --is-ancestor $lc2 "*)
+    case " \$* " in
+      (*" $lc2 $lc2 "*) ;;
+      (*)
+        if [ -f "$T/gmb128/arm" ]; then
+          rm -f "$T/gmb128/arm"
+          '$REAL_GIT' --git-dir="$T/lease.git" update-ref refs/heads/main "$lc1"
+          echo "fatal: simulated bad object" >&2
+          exit 128
+        fi ;;
+    esac ;;
+esac
+exec '$REAL_GIT' "\$@"
+EOF
+  chmod +x "$T/gmb128/git"
+  out=$(HOME="$W/home-sp4" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+    AGENT_MAILBOX_NAME= PATH="$T/gmb128:$T/fast:$PATH" "$SH" "$CLI" send sp5 lease-err "$T/m" 2>&1); rc=$?
+  ltip=$(git --git-dir="$T/lease.git" rev-parse refs/heads/main)
+  [ ! -e "$T/gmb128/arm" ] && [ "$rc" = 4 ] && [ "$ltip" = "$lc1" ] &&
+    printf '%s\n' "$out" | grep -q "can't check the store's branch before pushing" &&
+    ok "merge-base exit 128 aborts push with exit 4 and never restores rewound store" ||
+    no "merge-base exit 128 pushed over rewound store or wrong exit (rc=$rc tip=$ltip want=$lc1 arm=$(ls "$T/gmb128/arm" 2>&1))" "$out"
+  # 14b. tracking-ref lookup exits 128 in ad_push while store rewinds to lc1: must exit 4 and not restore lc2
+  git --git-dir="$T/lease.git" update-ref refs/heads/main "$lc2"
+  cl4=$(find "$W/home-sp4/.local/state/agent-mailbox/checkouts" -maxdepth 1 -mindepth 1 -type d | head -n 1)
+  git -C "$cl4" reset -q --hard "$lc2"; git -C "$cl4" update-ref refs/remotes/origin/main "$lc2"
+  mkdir -p "$T/gref128"; rm -f "$T/gref128/arm" "$T/gref128/fired"
+  cat > "$T/gref128/git" <<EOF
+#!/bin/sh
+case " \$* " in
+  (*" commit -q -m "*)
+    : > "$T/gref128/arm" ;;
+  (*" show-ref --verify -s refs/remotes/origin/main"*|*" for-each-ref "*" refs/remotes/origin/main"*|*" rev-parse -q --verify refs/remotes/origin/main^{commit}"*)
+    if [ -f "$T/gref128/arm" ]; then
+      rm -f "$T/gref128/arm"; : > "$T/gref128/fired"
+      '$REAL_GIT' --git-dir="$T/lease.git" update-ref refs/heads/main "$lc1"
+      echo "fatal: simulated tracking ref error" >&2
+      exit 128
+    fi ;;
+esac
+exec '$REAL_GIT' "\$@"
+EOF
+  chmod +x "$T/gref128/git"
+  out=$(HOME="$W/home-sp4" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+    AGENT_MAILBOX_NAME= PATH="$T/gref128:$T/fast:$PATH" "$SH" "$CLI" send sp5 ref-err "$T/m" 2>&1); rc=$?
+  ltip=$(git --git-dir="$T/lease.git" rev-parse refs/heads/main)
+  [ -f "$T/gref128/fired" ] && ! git --git-dir="$T/lease.git" merge-base --is-ancestor "$lc2" "$ltip" &&
+    ok "a tracking-ref lookup that fails never pushes the rewound store's dropped commit back" ||
+    no "a tracking-ref lookup that fails pushed the dropped commit back (rc=$rc tip=$ltip lc2=$lc2 fired=$(ls "$T/gref128/fired" 2>&1))" "$out"
+  # 15a. watch TERMed during merge-base --is-ancestor (wrapper exits 128) on leftover push: exits 130 and pushes nothing
+  git --git-dir="$T/lease.git" update-ref refs/heads/main "$lc2"
+  git -C "$cl4" reset -q --hard "$lc2"; git -C "$cl4" update-ref refs/remotes/origin/main "$lc2"
+  printf '#!/bin/sh\nexit 1\n' > "$T/lease.git/hooks/pre-receive"; chmod +x "$T/lease.git/hooks/pre-receive"
+  fast sp4 send sp5 lease-left "$T/m" >/dev/null 2>&1 || :
+  rm -f "$T/lease.git/hooks/pre-receive"
+  lc3=$(git -C "$cl4" rev-parse HEAD)
+  mkdir -p "$T/gmbterm"; : > "$T/gmbterm/arm"
+  cat > "$T/gmbterm/git" <<EOF
+#!/bin/sh
+case " \$* " in
+  (*" merge-base --is-ancestor $lc2 $lc3"*)
+    if [ -f "$T/gmbterm/arm" ]; then
+      rm -f "$T/gmbterm/arm"
+      '$REAL_GIT' --git-dir="$T/lease.git" update-ref refs/heads/main "$lc1"
+      kill -TERM "\$(cat "$T/gmbterm/pid")" 2>/dev/null || :
+      exit 128
+    fi ;;
+esac
+exec '$REAL_GIT' "\$@"
+EOF
+  chmod +x "$T/gmbterm/git"
+  out=$(env HOME="$W/home-sp4" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+    AGENT_MAILBOX_NAME= PATH="$T/gmbterm:$T/fast:$PATH" "$SH" -c 'echo $$ > "$1"; shift; exec "$@"' sh "$T/gmbterm/pid" \
+    "$SH" "$CLI" watch 1 5 2>&1); rc=$?
+  ltip=$(git --git-dir="$T/lease.git" rev-parse refs/heads/main)
+  [ ! -e "$T/gmbterm/arm" ] && [ "$rc" = 130 ] && [ "$ltip" = "$lc1" ] &&
+    ! printf '%s\n' "$out" | grep -q "this command wrote nothing" &&
+    ok "watch TERMed during merge-base (exit 128) exits 130 and pushes nothing over rewound store" ||
+    no "watch TERMed during merge-base (exit 128) misbehaved (rc=$rc tip=$ltip want=$lc1 arm=$(ls "$T/gmbterm/arm" 2>&1))" "$out"
+  # 15b. watch TERMed right as merge-base succeeds (exit 0): pre-push ap_sig guard stops before push and exits 130
+  git --git-dir="$T/lease.git" update-ref refs/heads/main "$lc2"
+  git -C "$cl4" reset -q --hard "$lc3"; git -C "$cl4" update-ref refs/remotes/origin/main "$lc2"
+  mkdir -p "$T/gmbterm0"; : > "$T/gmbterm0/arm"
+  cat > "$T/gmbterm0/git" <<EOF
+#!/bin/sh
+case " \$* " in
+  (*" merge-base --is-ancestor $lc2 $lc3"*)
+    if [ -f "$T/gmbterm0/arm" ]; then
+      rm -f "$T/gmbterm0/arm"
+      kill -TERM "\$(cat "$T/gmbterm0/pid")" 2>/dev/null || :
+    fi ;;
+esac
+exec '$REAL_GIT' "\$@"
+EOF
+  chmod +x "$T/gmbterm0/git"
+  out=$(env HOME="$W/home-sp4" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+    AGENT_MAILBOX_NAME= PATH="$T/gmbterm0:$T/fast:$PATH" "$SH" -c 'echo $$ > "$1"; shift; exec "$@"' sh "$T/gmbterm0/pid" \
+    "$SH" "$CLI" watch 1 5 2>&1); rc=$?
+  ltip=$(git --git-dir="$T/lease.git" rev-parse refs/heads/main)
+  [ ! -e "$T/gmbterm0/arm" ] && [ "$rc" = 130 ] && [ "$ltip" = "$lc2" ] &&
+    ! printf '%s\n' "$out" | grep -q "this command wrote nothing" &&
+    ok "watch TERMed as merge-base succeeds stops before push and exits 130" ||
+    no "watch TERMed as merge-base succeeded still pushed or wrong exit (rc=$rc tip=$ltip want=$lc2 arm=$(ls "$T/gmbterm0/arm" 2>&1))" "$out"
+  # 16a. watch TERMed during retry ad_jitter exits 130 without retrying push
+  printf '#!/bin/sh\nexit 1\n' > "$T/store.git/hooks/pre-receive"; chmod +x "$T/store.git/hooks/pre-receive"
+  fast sp1 send sp2 sigwjit "$T/m" >/dev/null 2>&1 || :
+  mkdir -p "$T/wj"; rm -f "$T/wj/pushes" "$T/wj/slept"; : > "$T/wj/arm"
+  printf '#!/bin/sh\necho x >> "%s"\nexit 1\n' "$T/wj/pushes" > "$T/store.git/hooks/pre-receive"
+  chmod +x "$T/store.git/hooks/pre-receive"
+  printf '#!/bin/sh\nif [ -f "%s" ]; then rm -f "%s"; : > "%s"; kill -TERM "$(cat "%s")" 2>/dev/null || :; exit 0; fi\nexit 0\n' \
+    "$T/wj/arm" "$T/wj/arm" "$T/wj/slept" "$T/wj/pid" > "$T/wj/sleep"
+  chmod +x "$T/wj/sleep"
+  out=$(env HOME="$W/home-sp1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+    AGENT_MAILBOX_NAME= PATH="$T/wj:$PATH" "$SH" -c 'echo $$ > "$1"; shift; exec "$@"' sh "$T/wj/pid" \
+    "$SH" "$CLI" watch 1 5 2>&1); rc=$?
+  np=$(grep -c . "$T/wj/pushes" 2>/dev/null || echo 0)
+  [ -f "$T/wj/slept" ] && [ "$rc" = 130 ] && [ "$np" = 1 ] && ! printf '%s\n' "$out" | grep -q "this command wrote nothing" &&
+    ok "watch TERMed during retry jitter exits 130 without retrying push" ||
+    no "watch TERMed during retry jitter misbehaved (rc=$rc pushes=$np slept=$(ls "$T/wj/slept" 2>&1))" "$out"
+  # 16b. watch TERMed during retry ad_pull exits 130 without retrying push
+  mkdir -p "$T/wp"; rm -f "$T/wp/pushes" "$T/wp/arm" "$T/wp/pulled"
+  printf '#!/bin/sh\necho x >> "%s"\n: > "%s"\nexit 1\n' "$T/wp/pushes" "$T/wp/arm" > "$T/store.git/hooks/pre-receive"
+  chmod +x "$T/store.git/hooks/pre-receive"
+  cat > "$T/wp/git" <<EOF
+#!/bin/sh
+case " \$* " in
+  (*" fetch "*)
+    if [ -f "$T/wp/arm" ]; then
+      rm -f "$T/wp/arm"; : > "$T/wp/pulled"
+      kill -TERM "\$(cat "$T/wp/pid")" 2>/dev/null || :
+      exit 1
+    fi ;;
+esac
+exec '$REAL_GIT' "\$@"
+EOF
+  chmod +x "$T/wp/git"
+  out=$(env HOME="$W/home-sp1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+    AGENT_MAILBOX_NAME= PATH="$T/wp:$T/fast:$PATH" "$SH" -c 'echo $$ > "$1"; shift; exec "$@"' sh "$T/wp/pid" \
+    "$SH" "$CLI" watch 1 5 2>&1); rc=$?
+  np=$(grep -c . "$T/wp/pushes" 2>/dev/null || echo 0)
+  rm -f "$T/store.git/hooks/pre-receive"
+  [ -f "$T/wp/pulled" ] && [ "$rc" = 130 ] && [ "$np" = 1 ] && ! printf '%s\n' "$out" | grep -q "this command wrote nothing" &&
+    ok "watch TERMed during retry ad_pull exits 130 without retrying push" ||
+    no "watch TERMed during retry ad_pull misbehaved (rc=$rc pushes=$np pulled=$(ls "$T/wp/pulled" 2>&1))" "$out"
+  as sp1 agents >/dev/null 2>&1
   }
   section git-signal-push sec_git_signal_push git
 
@@ -4607,7 +4766,7 @@ for a in rw rx; do as $a setup --store "$T/store" --adapter dir --name $a >/dev/
 as rw init >/dev/null; for a in rw rx; do as $a register --kind t --about t --no-key >/dev/null; done
 RS="$W/home-rw/.local/state/agent-mailbox"
 # woken <file>: the hook recorded <file> as mail it woke a session for (its notice names no file)
-woken() { find "$RS/rewake" \( -name woke -o -name pending \) -type f -exec cat {} + 2>/dev/null | grep -qF -- "$1"; }
+woken() { find "$RS/rewake" -name woke -type f -exec cat {} + 2>/dev/null | grep -qF -- "$1"; }
 # wakes <description> <file> <command...>: the command wakes the session for new mail (exit 2), and <file> is recorded.
 # The mail is there before the hook starts, so its run's limit is a minute, not the usual 2 s: on a loaded machine the
 # watcher's first check can take longer than 2 s, and the run ends as soon as it finds the mail anyway
@@ -5571,15 +5730,6 @@ if command -v jq >/dev/null 2>&1; then rm -f "$RS/rewake/rw/r9@$S1/pid" "$RS/rew
   wakes "a stop the guard kept going isn't taken for one Claude Code waited at" "rx-b.md" \
     rewakej '{"session_id":"r9","prompt_id":"p-B","stop_hook_active":true}'
 else sk "a stop the guard kept going isn't taken for one Claude Code waited at (no jq)"; fi
-# another hook holding one store (its mail pending, not yet passed on): a wake on the other store doesn't record that
-# mail as woken for, which is the other hook's to do
-# (its output goes nowhere, and it's stopped with its sleep, by its pid: a sleep left behind would hold the run's output
-# open for up to a minute after the run ends, and names nothing of the run's for the exit cleanup to find)
-"$SH" -c 'sleep 60; :' claude-rewake.sh > /dev/null 2>&1 & oh=$!; echo "$oh r9" > "$RS/rewake/rw/r9@$S1/pid"; echo x-other.md > "$RS/rewake/rw/r9@$S1/pending"
-echo hi | as rz send rw rz-o - >/dev/null 2>&1
-wakes "a wake on one store wakes for its mail" "rz-o.md" rewake r9
-expect "and leaves another hook's pending mail to that hook" 1 - grep -qx x-other.md "$RS/rewake/rw/r9@$S1/woke"
-kill_tree "$oh"; wait "$oh" 2>/dev/null; rm -f "$RS/rewake/rw/r9@$S1/pid" "$RS/rewake/rw/r9@$S1/pending"
 # the hook stopped just as a store's run has found mail: that mail is passed on, or wakes the next run, never neither
 for f in $(as rw list 2>/dev/null | sed 's#.*/##'); do echo "$f" >> "$RS/rewake/rw/r9@$S1/woke"; done
 : > "$T/bg.out"; rewake r9 AGENT_MAILBOX_REWAKE_MAX=60 CCOUT="$T/bg.out" & bg=$!
@@ -5603,11 +5753,205 @@ if up "$RS/rewake/rw/r9@$S1/pid"; then sleep 2; echo hi | as rx send rw rx-3 - >
     ("2 "*"new mail for rw"*) grep -q rx-3 "$RS/rewake/rw/r9@$S1/woke" && ok "and the other store's mail still wakes it" ||
       no "and the other store's mail still wakes it" "$(cat "$RS/rewake/rw/r9@$S1/woke")" ;; (*) no "and the other store's mail still wakes it" "$rc $(cat "$T/bg.out")" ;; esac
 else no "and the other store's mail still wakes it" "it didn't start"; kill "$bg" 2>/dev/null; wait "$bg" 2>/dev/null; fi
-mv "$C2.off" "$C2"
+# deterministic kill/pause copies of the multi-store hook (injected right before finish prints $each/err.*):
+# - killing right before printing leaves neither error nor mail promoted so the next run announces it
+# - concurrent hooks can't overwrite or delete each other's pending error
+mkdir -p "$T/plug-ms/hooks"; [ -e "$T/plug-ms/bin" ] || ln -s "$P/bin" "$T/plug-ms/bin"
+[ -L "$T/plug-ms/adapters" ] || ln -s "$P/adapters" "$T/plug-ms/adapters"
+PH_K="$T/plug-ms/hooks/claude-rewake-kill.sh"
+PH_A="$T/plug-ms/hooks/claude-rewake-pause.sh"
+awk '/for f in "\$each"\/err\.\*;/ { print "      kill -KILL $$"; print; next } { print }' \
+  "$P/hooks/claude-rewake.sh" > "$PH_K"
+awk '/for f in "\$each"\/err\.\*;/ { print "      if [ -n \"${PA_READY:-}\" ]; then : > \"$PA_READY\"; while [ ! -f \"$PA_GO\" ]; do sleep 0.1; done; fi"; print; next } { print }' \
+  "$P/hooks/claude-rewake.sh" > "$PH_A"
+if [ "$(grep -c 'kill -KILL \$\$' "$PH_K")" != 1 ] || [ "$(grep -c 'PA_READY' "$PH_A")" != 1 ]; then
+  no "multi-store kill/pause hook copies have their checkpoints in place" "$(grep -n 'kill -KILL\|PA_READY' "$PH_K" "$PH_A")"
+else
+  # (a) error wake killed right before finish prints $each/err.*: error isn't recorded, next run announces it once
+  rm -f "$RS/rewake/rw/r9@$S1/pid" "$RS/rewake/rw/r9@$S2/pid" "$RS/rewake/rw/r9@$S2/error" "$RS/rewake/rw/r9@$S2/error.cleared" "$T/kerr.out"
+  mkdir -p "$T/kerrtmp"
+  rewake r9 RHOOK="$PH_K" AGENT_MAILBOX_REWAKE_MAX=60 TMPDIR="$T/kerrtmp" CCOUT="$T/kerr.out" >/dev/null 2>&1; krc=$?
+  [ "$krc" != 2 ] && ! grep -q "can't go on" "$T/kerr.out" 2>/dev/null && [ ! -e "$RS/rewake/rw/r9@$S2/error" ] &&
+    ok "an error wake killed right before printing records no error" ||
+    no "an error wake killed right before printing recorded error or exited 2 (rc=$krc)" "$(cat "$T/kerr.out" 2>/dev/null; ls "$RS/rewake/rw/r9@$S2")"
+  expect "and the next run still announces that error" 2 "can't go on" rewake r9 AGENT_MAILBOX_REWAKE_MAX=5
+  expect "and then records it in error once announced" 0 - test -s "$RS/rewake/rw/r9@$S2/error"
+  expect "and does not announce the same error a second time" 2 "daily limit" rewake r9 AGENT_MAILBOX_REWAKE_MAX=2
+  # (b) mail wake killed right before finish prints $each/err.* leaves woke unpromoted so the next run wakes
+  mv "$C2.off" "$C2"
+  rm -f "$RS/rewake/rw/r9@$S2/error" "$T/kmail.out"
+  mkdir -p "$T/kmailtmp"
+  echo hi | as rz send rw rz-kmail - >/dev/null 2>&1
+  rewake r9 RHOOK="$PH_K" AGENT_MAILBOX_REWAKE_MAX=60 TMPDIR="$T/kmailtmp" CCOUT="$T/kmail.out" >/dev/null 2>&1; kmrc=$?
+  [ "$kmrc" != 2 ] && ! grep -q "new mail" "$T/kmail.out" 2>/dev/null &&
+    ! grep -q rz-kmail "$RS/rewake/rw/r9@$S2/woke" 2>/dev/null &&
+    ok "a mail wake killed right before printing leaves woke unpromoted" ||
+    no "a mail wake killed right before printing promoted woke too early (rc=$kmrc)" "$(cat "$T/kmail.out" 2>/dev/null; cat "$RS/rewake/rw/r9@$S2/woke" 2>/dev/null; ls "$RS/rewake/rw/r9@$S2")"
+  wakes "and the next run still wakes for that mail" "rz-kmail.md" rewake r9
+  # (d) concurrent-hook race A: Hook B hits a different error E2 and dies before printing while Hook A's finish is paused
+  #     before promoting E1; Hook A must promote only E1, so Hook C still announces E2
+  mv "$C2" "$C2.off"
+  rm -f "$RS/rewake/rw/r9@$S2/error" "$RS/rewake/rw/r9@$S2/error.cleared" "$T/pa.ready" "$T/pa.go" "$T/pa.out" "$T/pb.out"
+  mkdir -p "$T/kbtmp"
+  rewake r9 RHOOK="$PH_A" PA_READY="$T/pa.ready" PA_GO="$T/pa.go" AGENT_MAILBOX_REWAKE_MAX=60 CCOUT="$T/pa.out" >/dev/null 2>&1 & pA=$!
+  n=0; while [ $n -lt 150 ] && [ ! -f "$T/pa.ready" ]; do sleep 0.1; n=$((n+1)); done
+  if [ -f "$T/pa.ready" ]; then
+    printf 'adapter=nosuchadapter\nstore=%s\nname=rw\n' "$T/store2" > "$C2"
+    rewake r9 RHOOK="$PH_K" AGENT_MAILBOX_REWAKE_MAX=60 TMPDIR="$T/kbtmp" CCOUT="$T/pb.out" >/dev/null 2>&1
+    : > "$T/pa.go"; wait "$pA"; rcA=$?
+    [ "$rcA" = 2 ] && grep -q "can't go on" "$T/pa.out" &&
+      ok "paused hook A still announces its own error E1" ||
+      no "paused hook A failed to announce E1 (rc=$rcA)" "$(cat "$T/pa.out" 2>/dev/null)"
+    expect "and a newer killed hook's distinct error E2 is not suppressed by hook A's finish" 2 "can't go on" \
+      rewake r9 AGENT_MAILBOX_REWAKE_MAX=5
+    rm -f "$C2"
+  else
+    no "paused hook A reached finish checkpoint (race A)" "$(cat "$T/pa.out" 2>/dev/null)"
+    kill_tree "$pA"; wait "$pA" 2>/dev/null
+  fi
+  # (e) concurrent-hook race B: Hook B starts up while Hook A's finish is paused before promoting E1; Hook B's startup
+  #     must not delete Hook A's pending error, so Hook A still records E1 and Hook C does not repeat it
+  rm -f "$RS/rewake/rw/r9@$S2/error" "$RS/rewake/rw/r9@$S2/error.cleared" "$T/pa2.ready" "$T/pa2.go" "$T/pa2.out" "$T/pb2.out"
+  rewake r9 RHOOK="$PH_A" PA_READY="$T/pa2.ready" PA_GO="$T/pa2.go" AGENT_MAILBOX_REWAKE_MAX=60 CCOUT="$T/pa2.out" >/dev/null 2>&1 & pA=$!
+  n=0; while [ $n -lt 150 ] && [ ! -f "$T/pa2.ready" ]; do sleep 0.1; n=$((n+1)); done
+  if [ -f "$T/pa2.ready" ]; then
+    mv "$C2.off" "$C2"
+    rewake r9 AGENT_MAILBOX_REWAKE_MAX=60 CCOUT="$T/pb2.out" >/dev/null 2>&1 & pB=$!
+    if up "$RS/rewake/rw/r9@$S2/pid"; then
+      hpB=$(ps -o ppid= -p "$(cut -d' ' -f1 "$RS/rewake/rw/r9@$S2/pid")" | tr -d ' ')
+      kill -TERM "$hpB" 2>/dev/null; wait "$pB" 2>/dev/null
+    else kill_tree "$pB"; wait "$pB" 2>/dev/null; fi
+    : > "$T/pa2.go"; wait "$pA"; rcA=$?
+    mv "$C2" "$C2.off"
+    [ "$rcA" = 2 ] && grep -q "can't go on" "$T/pa2.out" && [ -s "$RS/rewake/rw/r9@$S2/error" ] &&
+      ok "a newer hook starting up does not delete an older hook's pending error" ||
+      no "a newer hook starting up deleted the older hook's pending error (rc=$rcA)" "$(cat "$T/pa2.out" 2>/dev/null; ls "$RS/rewake/rw/r9@$S2")"
+    expect "so the error announced by the older hook is not announced twice" 2 "daily limit" \
+      rewake r9 AGENT_MAILBOX_REWAKE_MAX=2
+  else
+    no "paused hook A reached finish checkpoint (race B)" "$(cat "$T/pa2.out" 2>/dev/null)"
+    kill_tree "$pA"; wait "$pA" 2>/dev/null
+  fi
+  # (f) concurrent-hook mail race: Hook A finds M1 and pauses before printing; M2 arrives and Hook B finds M1+M2 then
+  #     is killed before printing; Hook A's finish must record only M1 in woke so Hook C still wakes for M2
+  mv "$C2.off" "$C2"
+  rm -f "$RS/rewake/rw/r9@$S1/pid" "$RS/rewake/rw/r9@$S2/pid" "$RS/rewake/rw/r9@$S2/error" "$RS/rewake/rw/r9@$S2/pending" "$T/ma.ready" "$T/ma.go" "$T/ma.out" "$T/mb.out"
+  for f in $(as rw list 2>/dev/null | sed 's#.*/##'); do echo "$f" >> "$RS/rewake/rw/r9@$S1/woke"; done
+  for f in $(am2 list 2>/dev/null | sed 's#.*/##'); do echo "$f" >> "$RS/rewake/rw/r9@$S2/woke"; done
+  echo hi | as rz send rw rz-m1 - >/dev/null 2>&1
+  rewake r9 RHOOK="$PH_A" PA_READY="$T/ma.ready" PA_GO="$T/ma.go" AGENT_MAILBOX_REWAKE_MAX=60 CCOUT="$T/ma.out" >/dev/null 2>&1 & pA=$!
+  n=0; while [ $n -lt 150 ] && [ ! -f "$T/ma.ready" ]; do sleep 0.1; n=$((n+1)); done
+  if [ -f "$T/ma.ready" ]; then
+    echo hi | as rz send rw rz-m2 - >/dev/null 2>&1
+    mkdir -p "$T/mbtmp"
+    rewake r9 RHOOK="$PH_K" AGENT_MAILBOX_REWAKE_MAX=60 TMPDIR="$T/mbtmp" CCOUT="$T/mb.out" >/dev/null 2>&1
+    : > "$T/ma.go"; wait "$pA"; rcA=$?
+    [ "$rcA" = 2 ] && grep -q "new mail" "$T/ma.out" &&
+      grep -q rz-m1 "$RS/rewake/rw/r9@$S2/woke" && ! grep -q rz-m2 "$RS/rewake/rw/r9@$S2/woke" &&
+      ok "paused hook A records only its own mail M1, never a killed hook B's newer mail M2" ||
+      no "paused hook A recorded M2 or failed to record M1 (rc=$rcA)" "$(cat "$T/ma.out" 2>/dev/null; cat "$RS/rewake/rw/r9@$S2/woke" 2>/dev/null)"
+    wakes "and the next run still wakes for M2" "rz-m2.md" rewake r9
+  else
+    no "paused hook A reached finish checkpoint (mail race)" "$(cat "$T/ma.out" 2>/dev/null)"
+    kill_tree "$pA"; wait "$pA" 2>/dev/null
+  fi
+  # (g) an older hook's staged error doesn't overwrite a newer hook's wake: hook A's run stages error E1 and A pauses
+  #     before recording it; the store recovers and hook B wakes for its mail, which clears the error; A must not
+  #     record E1 then, so E1 recurring later is announced again
+  for f in $(as rw list 2>/dev/null | sed 's#.*/##'); do echo "$f" >> "$RS/rewake/rw/r9@$S1/woke"; done
+  for f in $(am2 list 2>/dev/null | sed 's#.*/##'); do echo "$f" >> "$RS/rewake/rw/r9@$S2/woke"; done
+  mv "$C2" "$C2.off"
+  rm -f "$RS/rewake/rw/r9@$S1/pid" "$RS/rewake/rw/r9@$S2/pid" "$RS/rewake/rw/r9@$S2/error" "$RS/rewake/rw/r9@$S2/error.cleared" "$T/ga.ready" "$T/ga.go" "$T/ga.out"
+  rewake r9 RHOOK="$PH_A" PA_READY="$T/ga.ready" PA_GO="$T/ga.go" AGENT_MAILBOX_REWAKE_MAX=60 CCOUT="$T/ga.out" >/dev/null 2>&1 & pA=$!
+  n=0; while [ $n -lt 150 ] && [ ! -f "$T/ga.ready" ]; do sleep 0.1; n=$((n+1)); done
+  if [ -f "$T/ga.ready" ]; then
+    mv "$C2.off" "$C2"
+    echo hi | as rz send rw rz-g1 - >/dev/null 2>&1
+    wakes "a newer hook wakes for the recovered store's mail while an older hook holds its error" "rz-g1.md" rewake r9
+    : > "$T/ga.go"; wait "$pA"; rcA=$?
+    [ "$rcA" = 2 ] && grep -q "can't go on" "$T/ga.out" && [ ! -e "$RS/rewake/rw/r9@$S2/error" ] &&
+      ok "the older hook announces its error but doesn't record it over the newer wake" ||
+      no "the older hook recorded its error over the newer wake (rc=$rcA)" "$(cat "$T/ga.out" 2>/dev/null; cat "$RS/rewake/rw/r9@$S2/error" 2>/dev/null)"
+    mv "$C2" "$C2.off"
+    expect "so the same error recurring is announced again" 2 "can't go on" rewake r9 AGENT_MAILBOX_REWAKE_MAX=5
+    mv "$C2.off" "$C2"
+  else
+    no "paused hook A reached finish checkpoint (error after a newer wake)" "$(cat "$T/ga.out" 2>/dev/null)"
+    kill_tree "$pA"; wait "$pA" 2>/dev/null; mv "$C2.off" "$C2"
+  fi
+  # (h) of two overlapping hooks' different errors, the newer one stays recorded whichever hook finishes first: hook A
+  #     stages E1 (no config), hook B stages E2 (an adapter that doesn't exist) a second later (a shell whose test
+  #     compares whole seconds can't order two in one second); A records, then B, and (h2) B, then A; when the store
+  #     fails with E1 again, that's announced
+  for f in $(as rw list 2>/dev/null | sed 's#.*/##'); do echo "$f" >> "$RS/rewake/rw/r9@$S1/woke"; done
+  for f in $(am2 list 2>/dev/null | sed 's#.*/##'); do echo "$f" >> "$RS/rewake/rw/r9@$S2/woke"; done
+  mv "$C2" "$C2.off"
+  rm -f "$RS/rewake/rw/r9@$S1/pid" "$RS/rewake/rw/r9@$S2/pid" "$RS/rewake/rw/r9@$S2/error" "$RS/rewake/rw/r9@$S2/error.cleared" \
+    "$T/ha.ready" "$T/ha.go" "$T/hb.ready" "$T/hb.go" "$T/ha.out" "$T/hb.out"
+  rewake r9 RHOOK="$PH_A" PA_READY="$T/ha.ready" PA_GO="$T/ha.go" AGENT_MAILBOX_REWAKE_MAX=60 CCOUT="$T/ha.out" >/dev/null 2>&1 & pA=$!
+  n=0; while [ $n -lt 150 ] && [ ! -f "$T/ha.ready" ]; do sleep 0.1; n=$((n+1)); done
+  sleep 1
+  printf 'adapter=nosuchadapter\nstore=%s\nname=rw\n' "$T/store2" > "$C2"
+  rewake r9 RHOOK="$PH_A" PA_READY="$T/hb.ready" PA_GO="$T/hb.go" AGENT_MAILBOX_REWAKE_MAX=60 CCOUT="$T/hb.out" >/dev/null 2>&1 & pB=$!
+  n=0; while [ $n -lt 150 ] && [ ! -f "$T/hb.ready" ]; do sleep 0.1; n=$((n+1)); done
+  if [ -f "$T/ha.ready" ] && [ -f "$T/hb.ready" ]; then
+    : > "$T/ha.go"; wait "$pA"; : > "$T/hb.go"; wait "$pB"
+    grep -q nosuchadapter "$RS/rewake/rw/r9@$S2/error" 2>/dev/null &&
+      ok "of two overlapping hooks' errors the newer stays recorded when the older hook finishes first" ||
+      no "the older hook's error stayed recorded over the newer one" "$(cat "$RS/rewake/rw/r9@$S2/error" 2>&1)"
+    rm -f "$C2"
+    expect "so the older error recurring is announced" 2 "can't go on" rewake r9 AGENT_MAILBOX_REWAKE_MAX=5
+  else
+    no "paused hooks A and B reached their finish checkpoints (two errors)" "$(cat "$T/ha.out" "$T/hb.out" 2>/dev/null)"
+    kill_tree "$pA"; kill_tree "$pB"; wait "$pA" "$pB" 2>/dev/null; rm -f "$C2"
+  fi
+  mv "$C2.off" "$C2"
+  for f in $(as rw list 2>/dev/null | sed 's#.*/##'); do echo "$f" >> "$RS/rewake/rw/r9@$S1/woke"; done
+  for f in $(am2 list 2>/dev/null | sed 's#.*/##'); do echo "$f" >> "$RS/rewake/rw/r9@$S2/woke"; done
+  mv "$C2" "$C2.off"
+  rm -f "$RS/rewake/rw/r9@$S1/pid" "$RS/rewake/rw/r9@$S2/pid" "$RS/rewake/rw/r9@$S2/error" "$RS/rewake/rw/r9@$S2/error.cleared" \
+    "$T/ha.ready" "$T/ha.go" "$T/hb.ready" "$T/hb.go" "$T/ha.out" "$T/hb.out"
+  rewake r9 RHOOK="$PH_A" PA_READY="$T/ha.ready" PA_GO="$T/ha.go" AGENT_MAILBOX_REWAKE_MAX=60 CCOUT="$T/ha.out" >/dev/null 2>&1 & pA=$!
+  n=0; while [ $n -lt 150 ] && [ ! -f "$T/ha.ready" ]; do sleep 0.1; n=$((n+1)); done
+  sleep 1
+  printf 'adapter=nosuchadapter\nstore=%s\nname=rw\n' "$T/store2" > "$C2"
+  rewake r9 RHOOK="$PH_A" PA_READY="$T/hb.ready" PA_GO="$T/hb.go" AGENT_MAILBOX_REWAKE_MAX=60 CCOUT="$T/hb.out" >/dev/null 2>&1 & pB=$!
+  n=0; while [ $n -lt 150 ] && [ ! -f "$T/hb.ready" ]; do sleep 0.1; n=$((n+1)); done
+  if [ -f "$T/ha.ready" ] && [ -f "$T/hb.ready" ]; then
+    : > "$T/hb.go"; wait "$pB"; : > "$T/ha.go"; wait "$pA"
+    grep -q nosuchadapter "$RS/rewake/rw/r9@$S2/error" 2>/dev/null &&
+      ok "of two overlapping hooks' errors the newer stays recorded when the older hook finishes last" ||
+      no "the older hook, finishing last, recorded its error over the newer one" "$(cat "$RS/rewake/rw/r9@$S2/error" 2>&1)"
+    rm -f "$C2"
+    expect "so the older error recurring is announced (h2)" 2 "can't go on" rewake r9 AGENT_MAILBOX_REWAKE_MAX=5
+  else
+    no "paused hooks A and B reached their finish checkpoints (two errors, h2)" "$(cat "$T/ha.out" "$T/hb.out" 2>/dev/null)"
+    kill_tree "$pA"; kill_tree "$pB"; wait "$pA" "$pB" 2>/dev/null; rm -f "$C2"
+  fi
+  mv "$C2.off" "$C2"
+  # (i) a record dated in the future (a clock that was ahead, then set back) doesn't silence errors: the error is
+  #     recorded once and not announced at every run after
+  mv "$C2" "$C2.off"
+  rm -f "$RS/rewake/rw/r9@$S1/pid" "$RS/rewake/rw/r9@$S2/pid" "$RS/rewake/rw/r9@$S2/error"
+  : > "$T/now"; fut=$(date -d '+1 hour' +%Y%m%d%H%M.%S 2>/dev/null || date -v+1H +%Y%m%d%H%M.%S)
+  touch -t "$fut" "$RS/rewake/rw/r9@$S2/error.cleared"
+  if [ "$RS/rewake/rw/r9@$S2/error.cleared" -nt "$T/now" ]; then
+    expect "an error is announced while a record is dated in the future" 2 "can't go on" rewake r9 AGENT_MAILBOX_REWAKE_MAX=5
+    out=$(RWMAX=5 rewake r9 AGENT_MAILBOX_REWAKE_MAX=5 2>&1)
+    printf '%s\n' "$out" | grep -q "can't go on" &&
+      no "the same error was announced again at the next run (a future-dated record silenced its recording)" "$out" ||
+      ok "and recorded, so the next run doesn't announce it again"
+  else
+    sk "a record dated in the future (touch -t can't set one here)"
+  fi
+  rm -f "$RS/rewake/rw/r9@$S2/error.cleared"
+  mv "$C2.off" "$C2"
+fi
+[ ! -e "$C2.off" ] || mv "$C2.off" "$C2"
 # a TERM landing in the multi-store parent after a store's run has committed its wake, before finish 2 runs, still
-# exits 2 with the error notice (otherwise finish 0 exits 0 while $run/error is already written, so the error is never
-# announced)
-mkdir -p "$T/plug-ms/hooks"; ln -sf "$P/bin" "$T/plug-ms/bin"; ln -sf "$P/adapters" "$T/plug-ms/adapters"
+# exits 2 with the error notice (otherwise finish 0 exits 0 with nothing printed, so the error is never announced)
+mkdir -p "$T/plug-ms/hooks"; [ -e "$T/plug-ms/bin" ] || ln -s "$P/bin" "$T/plug-ms/bin"
+[ -L "$T/plug-ms/adapters" ] || ln -s "$P/adapters" "$T/plug-ms/adapters"
 PH_P="$T/plug-ms/hooks/claude-rewake.sh"
 awk '/\|\| finish 2;/ { sub(/\|\| finish 2;/, "|| { kill -TERM $$; finish 2; };") } { print }' \
   "$P/hooks/claude-rewake.sh" > "$PH_P"
