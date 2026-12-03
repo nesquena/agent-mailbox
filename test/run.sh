@@ -8397,26 +8397,30 @@ out=$(as wa1 watch 1 1 2>&1); rc=$?
 [ -n "$p4" ] && [ -z "$(printf '%s\n' "$out" | grep 'another watcher')" ] && [ "$rc" = 2 ] && printf '%s\n' "$out" | grep -q '^no mail for wa1 after 1s' &&
   ok "a reused pid whose start time differs doesn't count" ||
   no "a reused pid counted, or watch didn't run to its limit (exit $rc)" "$out"
-# the same in the form /proc gives (start ticks and boot id): the live watcher's own value counts, while other ticks on
+# the same in the form /proc gives (start ticks and boot id), where there is one: watch records exactly what /proc says;
+# the live value counts, as do the live ticks alone (a pid file whose boot id wasn't readable); other ticks, alone or on
 # this boot, or the same ticks on another boot, don't
-set -f; set -- $(cat "$R2/wa2.pid" 2>/dev/null); set +f
-if [ $# -eq 5 ] && [ -n "$p4" ] && case "$4" in (''|*[!0-9]*) false ;; esac; then
-  w4t=$4 w4b=$5
-  for c in "same:$w4t $w4b" "ticks:$((w4t + 1)) $w4b" "boot:$w4t 00000000-0000-0000-0000-000000000000"; do
+if [ -n "$p4" ] && [ -r "/proc/$p4/stat" ] && [ -r /proc/sys/kernel/random/boot_id ]; then
+  w4t=$(awk '{ sub(/.*\) /, ""); print $20 }' "/proc/$p4/stat") w4b=$(cat /proc/sys/kernel/random/boot_id)
+  [ "$(cut -d' ' -f4- "$R2/wa2.pid")" = "$w4t $w4b" ] &&
+    ok "watch records its start ticks and boot id as /proc gives them" ||
+    no "watch didn't record its start as /proc gives it (want: $w4t $w4b)" "$(cat "$R2/wa2.pid")"
+  for c in "count:$w4t $w4b" "count:$w4t" "skip:$((w4t + 1)) $w4b" "skip:$((w4t + 1))" \
+           "skip:$w4t 00000000-0000-0000-0000-000000000000"; do
     for f in "$R/wa1.pid" "$R/wa1@$sid.pid"; do echo "$p4 wa1 $sid ${c#*:}" > "$f"; done
     out=$(as wa1 watch 1 1 2>&1); rc=$?
-    if [ "${c%%:*}" = same ]; then
+    if [ "${c%%:*}" = count ]; then
       printf '%s\n' "$out" | grep -q "watch: another watcher for wa1 is running (pid $p4)" &&
-        ok "a pid file with the live start ticks and boot id counts" ||
-        no "a pid file with the live start ticks and boot id didn't count (exit $rc)" "$out"
+        ok "a pid file with start '${c#*:}' (the live one) counts" ||
+        no "a pid file with the live start '${c#*:}' didn't count (exit $rc)" "$out"
     else
       [ -z "$(printf '%s\n' "$out" | grep 'another watcher')" ] && [ "$rc" = 2 ] &&
-        ok "a pid file whose start differs in ${c%%:*} doesn't count" ||
-        no "a pid file whose start differs in ${c%%:*} counted, or watch didn't run to its limit (exit $rc)" "$out"
+        ok "a pid file with start '${c#*:}' (not the live one) doesn't count" ||
+        no "a pid file with start '${c#*:}' counted, or watch didn't run to its limit (exit $rc)" "$out"
     fi
   done
 else
-  sk "start ticks and boot id (no /proc start time here)"
+  sk "start ticks and boot id (no /proc here)"
 fi
 stopw "$p4"; gone "$j4"
 # a legacy 3-field pid file (no start time, from an older CLI) still counts as on main
