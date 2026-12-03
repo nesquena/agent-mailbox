@@ -270,12 +270,14 @@ same_start() {
 # is running, started when the file recorded (when recorded), and its command line (/proc, or ps where there's none, as
 # on macOS) is an agent-mailbox watch. That's stricter than hooks/claude-watch-guard.sh's alive(), which takes any
 # command line holding agent-mailbox and watch. Status 1 when there's none
-other_watcher() {
-  set -f; set -- $(cat "$1" 2>/dev/null); set +f
+# other_watcher_line <line>: print the pid of a live watcher a pid-file line names for this store (not this process)
+other_watcher_line() {
+  set -f; set -- $1; set +f
   ow_p=${1:-}; [ "${3:-}" = "$STORE_ID" ] && [ "$ow_p" != "$$" ] || return 1
   [ $# -lt 4 ] && ow_t="" || { shift 3; ow_t="$*"; }
   is_watcher "$ow_p" "$ow_t"
 }
+other_watcher() { other_watcher_line "$(cat "$1" 2>/dev/null)"; }
 # is_watcher <pid> [<started>]: print the pid when it's running, matches <started> (when given), and its command line
 # is an agent-mailbox watch. Status 1 otherwise
 is_watcher() { case "$1" in ''|*[!0-9]*) return 1 ;; esac
@@ -1556,14 +1558,27 @@ watch)
   # once, and carry on, taking the pid files over as before (a refusal could leave a session that nothing wakes). A live
   # watcher is one whose pid file names this store and a running process whose command line is an agent-mailbox watch
   # (other_watcher), so a stale file, a dead pid or one reused by another process doesn't count
+  prev_w=""
   for pf in "$STATE/run/$ME@$STORE_ID.pid" "$STATE/run/$ME.pid"; do
-    wp=$(other_watcher "$pf") || continue
+    wl=$(cat "$pf" 2>/dev/null) || continue
+    wp=$(other_watcher_line "$wl") || continue
+    prev_w=$wl
     warn "watch: another watcher for $ME is running (pid $wp); both wake on the same mail: stop this one, or pid $wp unless the Claude Code plugin's hook started it (its parent is claude-rewake.sh; the hook would start it again)"; break
   done
-  # (removed only while it still names this watcher: another watcher for the name may have started since. The traps
-  # are set before the files are written, so a TERM or INT the moment they appear still removes them)
-  unmark() { for pf in "$STATE/run/$ME.pid" "$STATE/run/$ME@$STORE_ID.pid"; do
-    [ "$(cut -d' ' -f1 "$pf" 2>/dev/null)" != $$ ] || rm -f "$pf"; done
+  # (touched only while it still names this watcher: another watcher for the name may have started since. If an earlier
+  # watcher found above still runs, put its saved line back via temp-then-rename so doctor still reports it; otherwise
+  # remove the file. The traps are set before the files are written, so a TERM or INT the moment they appear still cleans up)
+  unmark() { trap '' INT TERM HUP; um_keep=""
+    [ -n "$prev_w" ] && other_watcher_line "$prev_w" >/dev/null 2>&1 && um_keep=1
+    for pf in "$STATE/run/$ME.pid" "$STATE/run/$ME@$STORE_ID.pid"; do
+      [ "$(cut -d' ' -f1 "$pf" 2>/dev/null)" = $$ ] || continue
+      if [ -n "$um_keep" ]; then
+        um_t="${pf%/*}/.${pf##*/}.tmp.$$"
+        ( trap '' XFSZ; set -C; rm -f "$um_t" && printf '%s\n' "$prev_w" > "$um_t" && mv -f "$um_t" "$pf" ) >/dev/null 2>&1 && continue
+        rm -f "$um_t" 2>/dev/null
+      fi
+      rm -f "$pf"
+    done
     # (and the health record's temp, should a stop have cut its write short)
     rm -f "$STATE/run/.$ME@$STORE_ID.health.tmp.$$" 2>/dev/null; }
   # (the health record's start and this process's start are taken before the traps: bash 5.2 parses a $(...) as it expands

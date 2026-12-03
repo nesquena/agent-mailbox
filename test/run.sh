@@ -9091,8 +9091,84 @@ stopw "$p6"; gone "$j6"
 # (each watcher's job not seen to end, and what it started, gets a TERM, and all are waited for, whatever happened
 # above: one still running would hold up a later section's bare wait. Not kill_tree, whose wait for each to end counts
 # a job that has ended but isn't reaped yet as still running)
-for j in "$j1" "$j2" "$j3" "$j4" "$j5" "$j6"; do case $ended in (*" $j "*) ;; (*) kill -TERM $(tree "$j") 2>/dev/null ;; esac; done
-wait "$j1" "$j2" "$j3" "$j4" "$j5" "$j6" 2>/dev/null
+# when a second watcher stops (TERM, INT, or reporting mail) while the first still runs, unmark restores the first
+# watcher's pid files so doctor still reports it; when no earlier watcher is alive, unmark removes them; a third
+# watcher that took the files over since is never touched
+rm -f "$R"/wa1*.pid; as wa1 watch 1 60 >/dev/null 2>&1 & j7=$!; wpid "$j7"; p7=$wp
+l7=$(cat "$R/wa1.pid" 2>/dev/null)
+as wa1 watch 1 60 >/dev/null 2>&1 & j8=$!
+i=0; while i_p=$(cut -d' ' -f1 "$R/wa1.pid" 2>/dev/null); { [ -z "$i_p" ] || [ "$i_p" = "$p7" ]; } && kill -0 "$j8" 2>/dev/null && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done
+p8=$(cut -d' ' -f1 "$R/wa1.pid" 2>/dev/null)
+stopw "$p8"; gone "$j8"
+doc=$(as wa1 doctor 2>&1)
+[ -n "$p7" ] && [ -n "$p8" ] && [ "$p8" != "$p7" ] &&
+  [ "$(cat "$R/wa1.pid" 2>/dev/null)" = "$l7" ] && [ "$(cat "$R/wa1@$sid.pid" 2>/dev/null)" = "$l7" ] &&
+  [ -z "$(find "$R" -name '*.tmp.*' 2>/dev/null)" ] &&
+  printf '%s\n' "$doc" | grep -qF "info a watcher for wa1 is running on this store (pid $p7)" &&
+  ok "stopping a second watcher by TERM while the first runs restores both pid files and doctor reports the first" ||
+  no "stopping a second watcher by TERM while the first runs didn't restore the first" "p7=[$p7] p8=[$p8] pid=[$(cat "$R/wa1.pid" 2>&1)] doc=[$doc]"
+# same when stopped by INT (run watch in the foreground — and with perl restoring SIG_DFL when available — so `&` in a
+# non-interactive shell doesn't leave INT ignored; re-seed W1's pid files only if the TERM check above failed and left
+# them missing, so INT is still tested on its own)
+[ -s "$R/wa1.pid" ] || { printf '%s\n' "$l7" > "$R/wa1.pid"; printf '%s\n' "$l7" > "$R/wa1@$sid.pid"; }
+rm -f "$T/p9"
+( i=0; while i_p=$(cut -d' ' -f1 "$R/wa1.pid" 2>/dev/null); [ -z "$i_p" ] || [ "$i_p" = "$p7" ]; do
+    [ $i -lt 600 ] || exit 1; sleep 0.1; i=$((i+1)); done
+  echo "$i_p" > "$T/p9"; kill -INT "$i_p" 2>/dev/null ) & j9=$!
+if command -v perl >/dev/null 2>&1; then
+  HOME="$W/home-wa1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+    AGENT_MAILBOX_NAME= perl -e '$SIG{INT}="DEFAULT"; exec @ARGV or exit 127' "$SH" "$CLI" watch 1 60 >/dev/null 2>&1; rc9=$?
+else
+  as wa1 watch 1 60 >/dev/null 2>&1; rc9=$?
+fi
+kill "$j9" 2>/dev/null; wait "$j9" 2>/dev/null; ended="$ended $j9 "
+p9=$(cat "$T/p9" 2>/dev/null)
+doc=$(as wa1 doctor 2>&1)
+[ "$rc9" = 130 ] && [ -n "$p9" ] && [ "$p9" != "$p7" ] &&
+  [ "$(cat "$R/wa1.pid" 2>/dev/null)" = "$l7" ] && [ "$(cat "$R/wa1@$sid.pid" 2>/dev/null)" = "$l7" ] &&
+  [ -z "$(find "$R" -name '*.tmp.*' 2>/dev/null)" ] &&
+  printf '%s\n' "$doc" | grep -qF "info a watcher for wa1 is running on this store (pid $p7)" &&
+  ok "stopping a second watcher by INT while the first runs restores both pid files and doctor reports the first" ||
+  no "stopping a second watcher by INT while the first runs didn't restore the first (exit $rc9)" "p7=[$p7] p9=[$p9] pid=[$(cat "$R/wa1.pid" 2>&1)] doc=[$doc]"
+# if a third watcher takes over before the second exits, the second's exit leaves the third untouched
+[ -s "$R/wa1.pid" ] || { printf '%s\n' "$l7" > "$R/wa1.pid"; printf '%s\n' "$l7" > "$R/wa1@$sid.pid"; }
+as wa1 watch 1 60 >/dev/null 2>&1 & j10=$!
+i=0; while i_p=$(cut -d' ' -f1 "$R/wa1.pid" 2>/dev/null); { [ -z "$i_p" ] || [ "$i_p" = "$p7" ]; } && kill -0 "$j10" 2>/dev/null && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done
+p10=$(cut -d' ' -f1 "$R/wa1.pid" 2>/dev/null)
+as wa1 watch 1 60 >/dev/null 2>&1 & j11=$!
+i=0; while i_p=$(cut -d' ' -f1 "$R/wa1.pid" 2>/dev/null); { [ -z "$i_p" ] || [ "$i_p" = "$p10" ]; } && kill -0 "$j11" 2>/dev/null && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done
+p11=$(cut -d' ' -f1 "$R/wa1.pid" 2>/dev/null)
+l11=$(cat "$R/wa1.pid" 2>/dev/null)
+stopw "$p10"; gone "$j10"
+[ -n "$p11" ] && [ "$p11" != "$p10" ] && [ "$p11" != "$p7" ] &&
+  [ "$(cat "$R/wa1.pid" 2>/dev/null)" = "$l11" ] && [ "$(cat "$R/wa1@$sid.pid" 2>/dev/null)" = "$l11" ] &&
+  ok "a second watcher exiting after a third took over leaves the third watcher's pid files untouched" ||
+  no "a second watcher's exit touched the third watcher's pid files" "p11=[$p11] pid=[$(cat "$R/wa1.pid" 2>&1)]"
+# when the earlier watcher is already gone before the later one exits, the later one removes both pid files
+stopw "$p7"; gone "$j7"
+stopw "$p11"; gone "$j11"
+doc=$(as wa1 doctor 2>&1)
+[ ! -e "$R/wa1.pid" ] && [ ! -e "$R/wa1@$sid.pid" ] &&
+  printf '%s\n' "$doc" | grep -qF "info no watcher for wa1 is running on this store" &&
+  ok "when no earlier watcher is alive, the watcher's exit still removes both pid files" ||
+  no "a watcher exiting with no earlier live watcher left pid files behind" "ls=[$(ls "$R" 2>&1)] doc=[$doc]"
+# same when a second watcher reports waiting mail and exits 0 while the first still runs (watching --except that mail)
+printf 'hi\n' | as wa2 send wa1 wake-restore - >/dev/null 2>&1
+m_wr=$(as wa1 list | head -n 1)
+rm -f "$R"/wa1*.pid; as wa1 watch 1 60 --except "$m_wr" >/dev/null 2>&1 & j12=$!; wpid "$j12"; p12=$wp
+l12=$(cat "$R/wa1.pid" 2>/dev/null)
+out=$(as wa1 watch 1 60 2>&1); rc=$?
+doc=$(as wa1 doctor 2>&1)
+[ "$rc" = 0 ] && [ -n "$p12" ] &&
+  [ "$(cat "$R/wa1.pid" 2>/dev/null)" = "$l12" ] && [ "$(cat "$R/wa1@$sid.pid" 2>/dev/null)" = "$l12" ] &&
+  [ -z "$(find "$R" -name '*.tmp.*' 2>/dev/null)" ] &&
+  printf '%s\n' "$doc" | grep -qF "info a watcher for wa1 is running on this store (pid $p12)" &&
+  ok "a second watcher exiting on mail while the first runs restores both pid files and doctor reports the first" ||
+  no "a second watcher exiting on mail didn't restore the first (exit $rc)" "pid=[$(cat "$R/wa1.pid" 2>&1)] doc=[$doc]"
+stopw "$p12"; gone "$j12"
+as wa1 consume "$m_wr" >/dev/null 2>&1
+for j in "$j1" "$j2" "$j3" "$j4" "$j5" "$j6" "$j7" "$j8" "$j9" "$j10" "$j11" "$j12"; do case $ended in (*" $j "*) ;; (*) kill -TERM $(tree "$j") 2>/dev/null ;; esac; done
+wait "$j1" "$j2" "$j3" "$j4" "$j5" "$j6" "$j7" "$j8" "$j9" "$j10" "$j11" "$j12" 2>/dev/null
 }
 section second-watcher sec_second_watcher
 sec_listener_health() {
