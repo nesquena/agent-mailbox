@@ -2883,6 +2883,165 @@ EOF
     ok "TERM during ad_ambiguous_refs exits 4 with signal notice before attempting push" ||
     no "TERM during ad_ambiguous_refs did not stop cleanly before push (exit $rc)" "$out"
   expect "and follow-up publishes the saved init cleanly" 0 "publishing 1 commit" as sp3 agents
+  # 14. ad_push lease check: an error (exit 128) in merge-base --is-ancestor or reading the tracking ref must never
+  #     drop --force-with-lease and push over a rewound store
+  git init -q --bare "$T/lease.git"; git --git-dir="$T/lease.git" symbolic-ref HEAD refs/heads/main
+  for a in sp4 sp5; do as $a setup --store "$T/lease.git" --name $a >/dev/null; done
+  as sp4 init >/dev/null; for a in sp4 sp5; do as $a register --kind t --about t --no-key >/dev/null 2>&1; done
+  as sp4 send sp5 drop1 "$T/m" >/dev/null 2>&1
+  lc1=$(git --git-dir="$T/lease.git" rev-parse refs/heads/main)
+  as sp4 send sp5 drop2 "$T/m" >/dev/null 2>&1
+  lc2=$(git --git-dir="$T/lease.git" rev-parse refs/heads/main)
+  # 14a. merge-base --is-ancestor exits 128 while store rewinds to lc1: must exit 4 and not restore lc2
+  mkdir -p "$T/gmb128"; : > "$T/gmb128/arm"
+  cat > "$T/gmb128/git" <<EOF
+#!/bin/sh
+case " \$* " in
+  (*" merge-base --is-ancestor $lc2 "*)
+    case " \$* " in
+      (*" $lc2 $lc2 "*) ;;
+      (*)
+        if [ -f "$T/gmb128/arm" ]; then
+          rm -f "$T/gmb128/arm"
+          '$REAL_GIT' --git-dir="$T/lease.git" update-ref refs/heads/main "$lc1"
+          echo "fatal: simulated bad object" >&2
+          exit 128
+        fi ;;
+    esac ;;
+esac
+exec '$REAL_GIT' "\$@"
+EOF
+  chmod +x "$T/gmb128/git"
+  out=$(HOME="$W/home-sp4" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+    AGENT_MAILBOX_NAME= PATH="$T/gmb128:$T/fast:$PATH" "$SH" "$CLI" send sp5 lease-err "$T/m" 2>&1); rc=$?
+  ltip=$(git --git-dir="$T/lease.git" rev-parse refs/heads/main)
+  [ ! -e "$T/gmb128/arm" ] && [ "$rc" = 4 ] && [ "$ltip" = "$lc1" ] &&
+    printf '%s\n' "$out" | grep -q "can't check the store's branch before pushing" &&
+    ok "merge-base exit 128 aborts push with exit 4 and never restores rewound store" ||
+    no "merge-base exit 128 pushed over rewound store or wrong exit (rc=$rc tip=$ltip want=$lc1 arm=$(ls "$T/gmb128/arm" 2>&1))" "$out"
+  # 14b. tracking-ref lookup exits 128 in ad_push while store rewinds to lc1: must exit 4 and not restore lc2
+  git --git-dir="$T/lease.git" update-ref refs/heads/main "$lc2"
+  cl4=$(find "$W/home-sp4/.local/state/agent-mailbox/checkouts" -maxdepth 1 -mindepth 1 -type d | head -n 1)
+  git -C "$cl4" reset -q --hard "$lc2"; git -C "$cl4" update-ref refs/remotes/origin/main "$lc2"
+  mkdir -p "$T/gref128"; rm -f "$T/gref128/arm" "$T/gref128/fired"
+  cat > "$T/gref128/git" <<EOF
+#!/bin/sh
+case " \$* " in
+  (*" commit -q -m "*)
+    : > "$T/gref128/arm" ;;
+  (*" show-ref --verify -s refs/remotes/origin/main"*|*" for-each-ref "*" refs/remotes/origin/main"*|*" rev-parse -q --verify refs/remotes/origin/main^{commit}"*)
+    if [ -f "$T/gref128/arm" ]; then
+      rm -f "$T/gref128/arm"; : > "$T/gref128/fired"
+      '$REAL_GIT' --git-dir="$T/lease.git" update-ref refs/heads/main "$lc1"
+      echo "fatal: simulated tracking ref error" >&2
+      exit 128
+    fi ;;
+esac
+exec '$REAL_GIT' "\$@"
+EOF
+  chmod +x "$T/gref128/git"
+  out=$(HOME="$W/home-sp4" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+    AGENT_MAILBOX_NAME= PATH="$T/gref128:$T/fast:$PATH" "$SH" "$CLI" send sp5 ref-err "$T/m" 2>&1); rc=$?
+  ltip=$(git --git-dir="$T/lease.git" rev-parse refs/heads/main)
+  [ -f "$T/gref128/fired" ] && ! git --git-dir="$T/lease.git" merge-base --is-ancestor "$lc2" "$ltip" &&
+    ok "a tracking-ref lookup that fails never pushes the rewound store's dropped commit back" ||
+    no "a tracking-ref lookup that fails pushed the dropped commit back (rc=$rc tip=$ltip lc2=$lc2 fired=$(ls "$T/gref128/fired" 2>&1))" "$out"
+  # 15a. watch TERMed during merge-base --is-ancestor (wrapper exits 128) on leftover push: exits 130 and pushes nothing
+  git --git-dir="$T/lease.git" update-ref refs/heads/main "$lc2"
+  git -C "$cl4" reset -q --hard "$lc2"; git -C "$cl4" update-ref refs/remotes/origin/main "$lc2"
+  printf '#!/bin/sh\nexit 1\n' > "$T/lease.git/hooks/pre-receive"; chmod +x "$T/lease.git/hooks/pre-receive"
+  fast sp4 send sp5 lease-left "$T/m" >/dev/null 2>&1 || :
+  rm -f "$T/lease.git/hooks/pre-receive"
+  lc3=$(git -C "$cl4" rev-parse HEAD)
+  mkdir -p "$T/gmbterm"; : > "$T/gmbterm/arm"
+  cat > "$T/gmbterm/git" <<EOF
+#!/bin/sh
+case " \$* " in
+  (*" merge-base --is-ancestor $lc2 $lc3"*)
+    if [ -f "$T/gmbterm/arm" ]; then
+      rm -f "$T/gmbterm/arm"
+      '$REAL_GIT' --git-dir="$T/lease.git" update-ref refs/heads/main "$lc1"
+      kill -TERM "\$(cat "$T/gmbterm/pid")" 2>/dev/null || :
+      exit 128
+    fi ;;
+esac
+exec '$REAL_GIT' "\$@"
+EOF
+  chmod +x "$T/gmbterm/git"
+  out=$(env HOME="$W/home-sp4" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+    AGENT_MAILBOX_NAME= PATH="$T/gmbterm:$T/fast:$PATH" "$SH" -c 'echo $$ > "$1"; shift; exec "$@"' sh "$T/gmbterm/pid" \
+    "$SH" "$CLI" watch 1 5 2>&1); rc=$?
+  ltip=$(git --git-dir="$T/lease.git" rev-parse refs/heads/main)
+  [ ! -e "$T/gmbterm/arm" ] && [ "$rc" = 130 ] && [ "$ltip" = "$lc1" ] &&
+    ! printf '%s\n' "$out" | grep -q "this command wrote nothing" &&
+    ok "watch TERMed during merge-base (exit 128) exits 130 and pushes nothing over rewound store" ||
+    no "watch TERMed during merge-base (exit 128) misbehaved (rc=$rc tip=$ltip want=$lc1 arm=$(ls "$T/gmbterm/arm" 2>&1))" "$out"
+  # 15b. watch TERMed right as merge-base succeeds (exit 0): pre-push ap_sig guard stops before push and exits 130
+  git --git-dir="$T/lease.git" update-ref refs/heads/main "$lc2"
+  git -C "$cl4" reset -q --hard "$lc3"; git -C "$cl4" update-ref refs/remotes/origin/main "$lc2"
+  mkdir -p "$T/gmbterm0"; : > "$T/gmbterm0/arm"
+  cat > "$T/gmbterm0/git" <<EOF
+#!/bin/sh
+case " \$* " in
+  (*" merge-base --is-ancestor $lc2 $lc3"*)
+    if [ -f "$T/gmbterm0/arm" ]; then
+      rm -f "$T/gmbterm0/arm"
+      kill -TERM "\$(cat "$T/gmbterm0/pid")" 2>/dev/null || :
+    fi ;;
+esac
+exec '$REAL_GIT' "\$@"
+EOF
+  chmod +x "$T/gmbterm0/git"
+  out=$(env HOME="$W/home-sp4" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+    AGENT_MAILBOX_NAME= PATH="$T/gmbterm0:$T/fast:$PATH" "$SH" -c 'echo $$ > "$1"; shift; exec "$@"' sh "$T/gmbterm0/pid" \
+    "$SH" "$CLI" watch 1 5 2>&1); rc=$?
+  ltip=$(git --git-dir="$T/lease.git" rev-parse refs/heads/main)
+  [ ! -e "$T/gmbterm0/arm" ] && [ "$rc" = 130 ] && [ "$ltip" = "$lc2" ] &&
+    ! printf '%s\n' "$out" | grep -q "this command wrote nothing" &&
+    ok "watch TERMed as merge-base succeeds stops before push and exits 130" ||
+    no "watch TERMed as merge-base succeeded still pushed or wrong exit (rc=$rc tip=$ltip want=$lc2 arm=$(ls "$T/gmbterm0/arm" 2>&1))" "$out"
+  # 16a. watch TERMed during retry ad_jitter exits 130 without retrying push
+  printf '#!/bin/sh\nexit 1\n' > "$T/store.git/hooks/pre-receive"; chmod +x "$T/store.git/hooks/pre-receive"
+  fast sp1 send sp2 sigwjit "$T/m" >/dev/null 2>&1 || :
+  mkdir -p "$T/wj"; rm -f "$T/wj/pushes" "$T/wj/slept"; : > "$T/wj/arm"
+  printf '#!/bin/sh\necho x >> "%s"\nexit 1\n' "$T/wj/pushes" > "$T/store.git/hooks/pre-receive"
+  chmod +x "$T/store.git/hooks/pre-receive"
+  printf '#!/bin/sh\nif [ -f "%s" ]; then rm -f "%s"; : > "%s"; kill -TERM "$(cat "%s")" 2>/dev/null || :; exit 0; fi\nexit 0\n' \
+    "$T/wj/arm" "$T/wj/arm" "$T/wj/slept" "$T/wj/pid" > "$T/wj/sleep"
+  chmod +x "$T/wj/sleep"
+  out=$(env HOME="$W/home-sp1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+    AGENT_MAILBOX_NAME= PATH="$T/wj:$PATH" "$SH" -c 'echo $$ > "$1"; shift; exec "$@"' sh "$T/wj/pid" \
+    "$SH" "$CLI" watch 1 5 2>&1); rc=$?
+  np=$(grep -c . "$T/wj/pushes" 2>/dev/null || echo 0)
+  [ -f "$T/wj/slept" ] && [ "$rc" = 130 ] && [ "$np" = 1 ] && ! printf '%s\n' "$out" | grep -q "this command wrote nothing" &&
+    ok "watch TERMed during retry jitter exits 130 without retrying push" ||
+    no "watch TERMed during retry jitter misbehaved (rc=$rc pushes=$np slept=$(ls "$T/wj/slept" 2>&1))" "$out"
+  # 16b. watch TERMed during retry ad_pull exits 130 without retrying push
+  mkdir -p "$T/wp"; rm -f "$T/wp/pushes" "$T/wp/arm" "$T/wp/pulled"
+  printf '#!/bin/sh\necho x >> "%s"\n: > "%s"\nexit 1\n' "$T/wp/pushes" "$T/wp/arm" > "$T/store.git/hooks/pre-receive"
+  chmod +x "$T/store.git/hooks/pre-receive"
+  cat > "$T/wp/git" <<EOF
+#!/bin/sh
+case " \$* " in
+  (*" fetch "*)
+    if [ -f "$T/wp/arm" ]; then
+      rm -f "$T/wp/arm"; : > "$T/wp/pulled"
+      kill -TERM "\$(cat "$T/wp/pid")" 2>/dev/null || :
+      exit 1
+    fi ;;
+esac
+exec '$REAL_GIT' "\$@"
+EOF
+  chmod +x "$T/wp/git"
+  out=$(env HOME="$W/home-sp1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+    AGENT_MAILBOX_NAME= PATH="$T/wp:$T/fast:$PATH" "$SH" -c 'echo $$ > "$1"; shift; exec "$@"' sh "$T/wp/pid" \
+    "$SH" "$CLI" watch 1 5 2>&1); rc=$?
+  np=$(grep -c . "$T/wp/pushes" 2>/dev/null || echo 0)
+  rm -f "$T/store.git/hooks/pre-receive"
+  [ -f "$T/wp/pulled" ] && [ "$rc" = 130 ] && [ "$np" = 1 ] && ! printf '%s\n' "$out" | grep -q "this command wrote nothing" &&
+    ok "watch TERMed during retry ad_pull exits 130 without retrying push" ||
+    no "watch TERMed during retry ad_pull misbehaved (rc=$rc pushes=$np pulled=$(ls "$T/wp/pulled" 2>&1))" "$out"
+  as sp1 agents >/dev/null 2>&1
   }
   section git-signal-push sec_git_signal_push git
 
