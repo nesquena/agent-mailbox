@@ -2114,7 +2114,7 @@ exec "$real" "$@"
   out=$(echo delsend | env PATH="$T/delpush:$PATH" HOME="$W/home-rw1" "$SH" "$CLI" send rw2 del-mid - 2>&1); rc=$?
   [ "$rc" = 4 ] &&
     printf '%s\n' "$out" | grep -q "the store no longer has the branch main" &&
-    printf '%s\n' "$out" | grep -q "keep .* and re-run" &&
+    printf '%s\n' "$out" | grep -q "keep .* and run a syncing command" &&
     printf '%s\n' "$out" | grep -q "delete .* and send again" &&
     ! printf '%s\n' "$out" | grep -q "don't resend" &&
     ! git --git-dir="$S" show-ref -q --verify refs/heads/main &&

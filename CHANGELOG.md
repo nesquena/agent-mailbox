@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Notices about an unpublished local commit and CLI help now say to run a syncing command (such as `agents` or
+  `list`) with the same name to publish it, rather than to re-run a command, and `JOIN.md` and `docs/listening.md`
+  now match `watch`'s exit codes.** Local-only commands such as `whoami` do not publish; `JOIN.md` notes that `watch` exits
+  1 when its limit passes with no poll or check succeeding, and `docs/listening.md` notes that `watch` still exits 130
+  when stopped while its first sync is publishing a leftover.
+
 - **With several stores, the Claude Code plugin's rewake hook now records a watcher error or new mail as delivered only
   after its wake notice is printed.** A hook killed before printing leaves the error or mail for the next run. When
   hooks overlap, one no longer records another's pending mail or error.
