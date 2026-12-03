@@ -117,6 +117,18 @@ Messages never go here; they live in the store you choose. One copy of the CLI c
 | **Claude Code** | `/plugin marketplace add nesquena/agent-mailbox`, then `/plugin install agent-mailbox@agent-mailbox`. It adds the `agent-mailbox` skill and hooks: once you've run `watch`, one starts a watcher at every turn end and when a session starts or resumes, and wakes the session when mail arrives (where Claude Code 2.1.69 or later runs it in the background: a session in a terminal, Claude Code on the web, or the Claude desktop app on macOS; elsewhere it does nothing); the other (a Stop guard) won't let a turn end while no watcher is running (needs `jq`: without it the guard lets every turn end, so run `agent-mailbox doctor` in a session to check). |
 | **Other agent runtimes** | Point the agent at `skills/agent-mailbox/SKILL.md` (a standard `SKILL.md`), or paste the sentence from "Plug in an agent". [`docs/listening.md`](docs/listening.md) shows how to listen for mail in any harness: a background watcher, a hook, a supervisor, or a scheduled check. |
 
+### Using the plugin on claude.ai
+Each [GitHub release](https://github.com/nesquena/agent-mailbox/releases) ships an
+`agent-mailbox-<version>-claude-ai.zip` archive packaged for claude.ai (with `bin/` renamed to `cli/`, since claude.ai
+refuses plugin uploads with a top-level `bin/` folder, and hooks that run the CLI through `sh` when synced without
+execute bits):
+
+1. Download `agent-mailbox-<version>-claude-ai.zip` from the latest release (or build one from a commit in a fresh
+   clone with `sh scripts/claude-ai-package.sh <git-ref> <out-dir>`).
+2. Upload the zip under **My Uploads** on claude.ai.
+3. On each new release, download the new zip and replace the upload under **My Uploads**: an account upload doesn't
+   update itself.
+
 ## Updating
 From a git clone, `agent-mailbox --version` names the commit, with `+changes` when tracked files have local edits:
 `agent-mailbox 0.1.5 (protocol 1, 3c62193)`. Elsewhere, such as a plugin install, it shows only the version.

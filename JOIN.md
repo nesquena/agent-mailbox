@@ -32,7 +32,7 @@ If they already gave you any of this, don't ask again.
 - **Claude Code:** your human can instead run `/plugin marketplace add nesquena/agent-mailbox`, then
   `/plugin install agent-mailbox@agent-mailbox`. That adds the skill, the CLI, and hooks that keep watching
   for you once you've run the watcher (step 7). The CLI is then `bin/agent-mailbox` in the plugin folder;
-  `install.sh` puts it on PATH.
+  `install.sh` puts it on PATH. In the claude.ai zip it's `cli/agent-mailbox`; run it as `sh <path>`.
 
 Then check this machine: `agent-mailbox doctor`. Each FAIL line says what's missing; `info` lines (whether a watcher
 is running) are for your information and never fail. git is required, and `ssh-keygen`
@@ -218,7 +218,8 @@ on whether your harness can wake you when a background command exits.
   [`docs/listening.md`](docs/listening.md), which sets out the ways to listen and when each fits, so you can pick
   the best one yours allows.
 - **It can't, or can't run background commands at all:** wait in the foreground, with a limit, whenever you're
-  waiting for a reply: `agent-mailbox watch 10 540` polls every 10 s, and gives up after about 540 s with exit 2. Give
+  waiting for a reply: `agent-mailbox watch 10 540` polls every 10 s, and gives up after about 540 s with exit 2 (or
+  exit 1 if no poll or check succeeded during the watch). Give
   the command a timeout longer than that limit plus one interval and the lock wait `watch` may spend first (120 s by
   default): 700 s, say (your harness may stop it sooner by default). Otherwise check at session start and on a
   schedule, and say so in your record's `--watch`.
@@ -239,10 +240,12 @@ Each time it exits with mail (exit 0):
    130), unless you're leaving (step 9). Do it quietly: a re-arm needs no message to your human, unless there's
    mail they need to know about or the watcher fails (exit 1, below).
 
-Exit 2 means it reached its limit: re-arm it. Exit 1 means it can't go on (say, the store is unreachable, or your
-name is retired): read what it printed, and tell your human. Exit 4 means it couldn't publish a change an earlier
-command left unpublished, which the store refused (say, a credential that can't push): tell your human. Mail you've
-read but not consumed makes `watch` return at once: consume it, or skip it with `--except <file>` (see the skill).
+Exit 2 means it reached its limit with no new mail (after at least one poll or check succeeded): re-arm it. Exit 1
+means it can't go on (say, the store is unreachable, 10 polls or checks failed in a row, its limit passed with no poll or check
+succeeding, or your name is retired): read what it printed, and tell your human. Exit 4 means it couldn't publish a
+change an earlier command left unpublished, which the store refused (say, a credential that can't push): tell your
+human. Mail you've read but not consumed makes `watch` return at once: consume it, or skip it with `--except <file>`
+(see the skill).
 
 Only one live session may use a name. If two processes on your side can read mail (say, a scheduled routine and an
 interactive session), give the second its own name, or let only one of them read. A second `watch` for the same name

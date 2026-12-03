@@ -42,6 +42,52 @@ ad_jitter() { sleep "$(od -An -N1 -tu1 /dev/urandom | awk 'NF {printf "%.2f", 0.
 # take it for binary and drop it, and through clean: git masks ASCII controls in its errors, but not C1 ones
 ad_gist() { ( LC_ALL=C && export LC_ALL && sed -E 's#//[^@/]*@#//***@#g' | grep -v '^hint:' | tail -n 3 | tr '\n' ' ' | clean ); }
 ad_remote_has_branch() { ad_git show-ref -q --verify "refs/remotes/origin/$BRANCH"; }
+# ad_tracking_ref: inspect refs/remotes/origin/$BRANCH, distinguishing present-valid from genuinely-missing from
+# broken/unreadable:
+#   0: present and resolves to a commit (sets tr_oid, clears tr_err)
+#   1: genuinely absent (never fetched; clears tr_oid and tr_err)
+#   2: exists or git failed, but cannot be resolved to a commit (sets tr_err, clears tr_oid)
+ad_tracking_ref() {
+  tr_oid="" tr_err="" tr_ref="refs/remotes/origin/$BRANCH"
+  tr_out=$( ( LC_ALL=C && export LC_ALL && ad_git for-each-ref --format='%(objectname) %(objecttype) %(refname)' -- "$tr_ref" ) 2>/dev/null ); tr_rc=$?
+  if [ "$tr_rc" -ne 0 ]; then
+    tr_err="git for-each-ref exited $tr_rc"
+    return 2
+  fi
+  if [ -n "$tr_out" ]; then
+    set -f; set -- $tr_out; set +f
+    if [ $# -eq 3 ] && ad_is_oid "$1" && [ "$2" = commit ] && [ "$3" = "$tr_ref" ]; then
+      tr_rp=$( ( LC_ALL=C && export LC_ALL && ad_git rev-parse --verify "${tr_ref}^{commit}" ) 2>/dev/null ); tr_rrc=$?
+      if [ "$tr_rrc" = 0 ] && [ "$tr_rp" = "$1" ]; then
+        tr_oid=$1
+        return 0
+      fi
+      tr_err="$tr_ref cannot be resolved consistently"
+      return 2
+    fi
+    tr_err=$(printf '%s\n' "$tr_out" | ad_gist)
+    return 2
+  fi
+  # for-each-ref exited 0 with empty stdout: verify no broken loose ref, symlink, dangling symref, or packed-refs entry sits at $tr_ref
+  tr_f="$AD_DIR/.git/$tr_ref"
+  if [ -e "$tr_f" ] || [ -L "$tr_f" ]; then
+    tr_err="$tr_ref exists on disk but cannot be resolved"
+    return 2
+  fi
+  # (--no-recurse also catches a symref loop; plain symbolic-ref on older git, exit 129)
+  ad_git symbolic-ref --no-recurse -q "$tr_ref" >/dev/null 2>&1; tr_src=$?
+  [ "$tr_src" = 129 ] && { ad_git symbolic-ref -q "$tr_ref" >/dev/null 2>&1; tr_src=$?; }
+  if [ "$tr_src" = 0 ]; then
+    tr_err="$tr_ref is a dangling symbolic ref"
+    return 2
+  fi
+  if [ -f "$AD_DIR/.git/packed-refs" ] &&
+    awk -v r="$tr_ref" '$2 == r { found = 1; exit } END { exit !found }' "$AD_DIR/.git/packed-refs" 2>/dev/null; then
+    tr_err="$tr_ref is listed in packed-refs but cannot be resolved"
+    return 2
+  fi
+  return 1
+}
 ad_ref_oid() { ad_git show-ref --verify -s "$1" 2>/dev/null; }
 ad_is_oid() { case $1 in (''|*[!0-9a-f]*) return 1 ;; esac; [ "${#1}" = 40 ] || [ "${#1}" = 64 ]; }
 # ad_head_oid: current commit id of this clone's HEAD without git's short-name ref lookup rules
@@ -372,9 +418,17 @@ ad_track() {
 # fetch, then rebase local commits onto refs/agent-mailbox/fetched, advancing refs/remotes/origin/<branch> only once
 # the reset or rebase completes; prints git's error on failure
 ad_pull() {
-  # whether this clone had seen the store's branch before this fetch, and where it was then
+  # whether this clone had seen the store's branch before this fetch, and where it was then; refuse an unreadable or
+  # broken tracking ref rather than treating it as a first sync (which would miss a rewind and republish dropped commits)
   fetched="refs/agent-mailbox/fetched"
-  seen="" pre=""; ! ad_remote_has_branch || { seen=1; pre=$(ad_git rev-parse -q --verify "refs/remotes/origin/$BRANCH"); }
+  seen="" pre=""
+  ad_tracking_ref; tr=$?
+  case $tr in
+    (0) seen=1; pre=$tr_oid ;;
+    (1) ;;
+    (*) printf "can't read this copy's tracking ref refs/remotes/origin/%s in %s%s\n" "$BRANCH" "$AD_DIR" "${tr_err:+ ($tr_err)}"
+        return 1 ;;
+  esac
   # durable checkpoint: a leftover $fetched tip that HEAD contains and the tracking ref doesn't is a store tip an earlier
   # command already took in (fast-forwarded, rebased or replayed a rewind onto) and was stopped before recording; it is
   # where this clone is, whatever refs/remotes/origin/$BRANCH says, so record it (with any rewind warning still owed)
@@ -393,11 +447,11 @@ ad_pull() {
     (2)
       # an empty store has no branch yet: that's not an error (exit 2), but a store that can't be reached is, and so is
       # a branch gone from the store since this clone fetched it
-      ad_remote_has_branch || return 0
+      [ -n "$seen" ] || return 0
       pl_h=$(ad_head_oid) || pl_h=""
       un=0; [ -z "$pl_h" ] || un=$(ad_git rev-list --count "$pre..$pl_h" --)
       if [ "${un:-0}" -gt 0 ]; then
-        printf 'the store no longer has the branch %s; this copy holds %s unpublished commit(s) in %s: if the branch is restored, keep %s and re-run a command with the same name to publish them; if the branch was re-created, delete %s and send again what they held\n' \
+        printf 'the store no longer has the branch %s; this copy holds %s unpublished commit(s) in %s: if the branch is restored, keep %s and run a syncing command (such as agents or list) with the same name to publish them; if the branch was re-created, delete %s and send again what they held\n' \
           "$BRANCH" "$un" "$AD_DIR" "$AD_DIR" "$AD_DIR"
         return 2
       fi
@@ -562,16 +616,16 @@ EOF
 # (AD_LEFTOVER, from ad_sync) has written nothing of its own yet, so it says so: that one is to be run again
 ad_unpublished() {
   if [ -n "${AD_LEFTOVER:-}" ]; then
-    warn "this command wrote nothing: an earlier command's change is saved locally but not published ($1); re-run a command with the same name to publish it, then run this one again"
-  else warn "written locally, not published ($1); re-run a command with the same name to publish it, don't resend"; fi
+    warn "this command wrote nothing: an earlier command's change is saved locally but not published ($1); run a syncing command (such as agents or list) with the same name to publish it, then run this one again"
+  else warn "written locally, not published ($1); run a syncing command (such as agents or list) with the same name to publish it, don't resend"; fi
 }
 # ad_sig_unpublished: exit-4 notice when a stop signal interrupted commit or push. A group signal (Ctrl-C, timeout) can
 # kill git push after the store accepted the commit, so say the push may or may not have reached the store without
 # making another network call
 ad_sig_unpublished() {
   if [ -n "${AD_LEFTOVER:-}" ]; then
-    warn "this command wrote nothing: an earlier command's change is saved locally and may or may not have reached the store (stopped by a signal); re-run a command with the same name to publish it if it didn't, then run this one again"
-  else warn "written locally, and the push may or may not have reached the store (stopped by a signal); re-run a command with the same name to publish it if it didn't, don't resend"; fi
+    warn "this command wrote nothing: an earlier command's change is saved locally and may or may not have reached the store (stopped by a signal); run a syncing command (such as agents or list) with the same name to publish it if it didn't, then run this one again"
+  else warn "written locally, and the push may or may not have reached the store (stopped by a signal); run a syncing command (such as agents or list) with the same name to publish it if it didn't, don't resend"; fi
 }
 # ad_sig_stop: on a watch sync stopped by a signal (AD_STOP_ON_SIG=1), exit 130 so callers such as claude-rewake.sh
 # read it as a stop rather than a publish failure; one-shot commands still exit 4 with the unpublished notice
@@ -595,14 +649,31 @@ ad_push() {
   while :; do
     # compare-and-swap the store's branch against what this clone last synced (only when HEAD descends from it, so push
     # can never rewrite the store): a rewind landing between sync and push is rejected as "(stale info)" and retried
-    # through ad_pull's rewind path instead of fast-forwarding the dropped commits back (--force-with-lease: git 1.8.5+)
+    # through ad_pull's rewind path instead of fast-forwarding the dropped commits back (--force-with-lease: git 1.8.5+).
+    # With no commit to compare against (first publish, or a tracking ref that's missing, broken or unreadable) the push
+    # expects the store to have no branch yet, so it can only create one, never move one (written as the null id, which
+    # git before 2.9.4 also reads, rather than an empty value, which it doesn't); a non-ancestor HEAD
+    # (merge-base exit 1, where a plain push is refused as non-fast-forward) pushes without a lease; any other merge-base
+    # error or a signal stops before pushing
+    # ceiling: if refs/remotes/origin/$BRANCH is deleted cleanly (gone from disk and packed-refs, not broken or
+    # unreadable), ad_pull cannot tell it from a never-fetched clone, so a rewind that landed while it was gone isn't
+    # spotted
     # ceiling: a clone that fetches from a mirror lagging its push URL sees its own just-pushed commits as rewound and
     # its next push rejected as stale; compare against the push URL's tip instead if such setups need supporting
     ap_h=$(ad_head_oid) && [ -n "$ap_h" ] || { [ -z "${ap_sig:-}" ] || ad_sig_stop; ad_unpublished "no commit to push"; exit 4; }
-    ap_lease=""
-    if ap_o=$(ad_ref_oid "refs/remotes/origin/$BRANCH") && ad_git merge-base --is-ancestor "$ap_o" "$ap_h" 2>/dev/null; then
-      ap_lease="--force-with-lease=refs/heads/$BRANCH:$ap_o"
+    ap_o=$(ad_git rev-parse -q --verify "refs/remotes/origin/$BRANCH^{commit}" 2>/dev/null) || ap_o=""
+    ap_lease="--force-with-lease=refs/heads/$BRANCH:$(printf '%s' "$ap_h" | tr '0-9a-f' '0')"
+    if [ -n "$ap_o" ]; then
+      ap_merr=$( ( LC_ALL=C && export LC_ALL && ad_git merge-base --is-ancestor "$ap_o" "$ap_h" ) 2>&1 ); ap_mrc=$?
+      case $ap_mrc in
+        (0) ap_lease="--force-with-lease=refs/heads/$BRANCH:$ap_o" ;;
+        (1) ap_lease="" ;;
+        (*) [ -z "${ap_sig:-}" ] || ad_sig_stop
+            ap_mg=$(printf '%s\n' "$ap_merr" | ad_gist)
+            ad_unpublished "can't check the store's branch before pushing${ap_mg:+: $ap_mg}"; exit 4 ;;
+      esac
     fi
+    [ -z "${ap_sig:-}" ] || ad_sig_stop
     if perr=$( ( LC_ALL=C && export LC_ALL && ad_git push -q ${ap_lease:+"$ap_lease"} origin "${ap_h}^{commit}:refs/heads/$BRANCH" ) 2>&1 ); then
       break
     fi
@@ -801,13 +872,17 @@ ad_sync() {
   # publish anything an earlier command committed but couldn't push; on a store with no mailbox branch yet, that's every
   # commit this clone has (an init whose push failed)
   as_h=$(ad_head_oid) || as_h=""
-  if ad_remote_has_branch; then
-    [ -n "$as_h" ] && [ -n "$(ad_git log --format=%h "refs/remotes/origin/$BRANCH..$as_h" 2>/dev/null)" ] || return 0
-    warn "publishing $(ad_git rev-list --count "refs/remotes/origin/$BRANCH..$as_h") commit(s) left from an earlier command"
-  else
-    [ -n "$as_h" ] || return 0
-    warn "publishing $(ad_git rev-list --count "$as_h") commit(s) left from an earlier command, to a store with no $BRANCH yet"
-  fi
+  ad_tracking_ref; as_tr=$?
+  case $as_tr in
+    (0)
+      [ -n "$as_h" ] && [ -n "$(ad_git log --format=%h "$tr_oid..$as_h" 2>/dev/null)" ] || return 0
+      warn "publishing $(ad_git rev-list --count "$tr_oid..$as_h") commit(s) left from an earlier command" ;;
+    (1)
+      [ -n "$as_h" ] || return 0
+      warn "publishing $(ad_git rev-list --count "$as_h") commit(s) left from an earlier command, to a store with no $BRANCH yet" ;;
+    (*)
+      die "can't read this copy's tracking ref refs/remotes/origin/$BRANCH in $AD_DIR${tr_err:+ ($tr_err)}" ;;
+  esac
   AD_LEFTOVER=1 ap_sig=""; ad_push; AD_LEFTOVER= AD_PUBLISHED=1 ap_sig=""
 }
 
