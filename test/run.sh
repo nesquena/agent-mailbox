@@ -2024,7 +2024,7 @@ EOF
   printf '#!/bin/sh\necho rejected >&2\nexit 1\n' > "$S_BP/hooks/pre-receive"; chmod +x "$S_BP/hooks/pre-receive"
   printf 'unpublished body\n' | p19 send fi38 broken-peek-msg - >/dev/null 2>&1 || true
   rm -f "$S_BP/hooks/pre-receive"
-  cl19=$(find "$T/p19/.local/state/agent-mailbox/checkouts" -maxdepth 1 -mindepth 1 -type d | head -n 1)
+  cl19=$(find "$T/p19/.local/state/agent-mailbox/checkouts" -maxdepth 1 -mindepth 1 -type d -name '*-fi37' | head -n 1)
   bp_unpub=$(git -C "$cl19" rev-parse HEAD)
   git -C "$cl19" update-ref -d refs/heads/main
   mkdir -p "$cl19/.git/refs/agent-mailbox"; : > "$cl19/.git/refs/agent-mailbox/peek"

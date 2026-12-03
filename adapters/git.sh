@@ -126,8 +126,10 @@ ad_head_oid() {
 # empty-message no-op and verifies it resolves to a commit. Only the tracking ref counts as published: other refs (peek,
 # fetched, stuck) can hold commits the store no longer has, and a check git can't complete stops sync.
 # ceiling: with no tracking ref there's nothing to compare against, so it reads as unborn (an unpublished init, or a
-# clone that lost both refs, is cleared as before); so do reftable clones (no .git/logs/HEAD),
-# core.logAllRefUpdates=false, an expired or empty reflog, and a pruned/unreadable last reflog commit
+# clone that lost both refs, is cleared as before); so do reftable clones (no .git/logs/HEAD), an unreadable or
+# symlinked .git/logs/HEAD, core.logAllRefUpdates=false, an expired or empty reflog, and a pruned/unreadable last
+# reflog commit. A tracking ref that lags the store (a push the store took, cut off before the tracking update) can stop
+# sync with nothing unpublished; the printed recovery then publishes nothing new
 ad_lost_head_oid() {
   [ -n "$1" ] && [ -f "$AD_DIR/.git/logs/HEAD" ] && [ ! -L "$AD_DIR/.git/logs/HEAD" ] || return 1
   lh_oid=$(LC_ALL=C awk '
