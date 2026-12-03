@@ -862,10 +862,10 @@ ad_sync() {
   if as_h=$(ad_head_oid); then ad_git reset -q --hard "$as_h" 2>/dev/null
   else
     # only a truly unborn branch is read as empty: the branch ref absent, HEAD on it, the tracking ref not broken, and
-    # no readable prior HEAD commit in the reflog (an interrupted v0.1.x pull can leave refs/remotes/origin/<branch>
-    # present on an unborn clone with nothing committed locally, so a valid tracking ref alone is not a lost branch
-    # ref). The branch ref is classified first, so git's own HEAD read below can't follow a damaged one to another
-    # name; see ad_lost_head_oid for the reflog ceiling
+    # no unpublished commit at the end of HEAD's reflog (an interrupted v0.1.x pull can leave
+    # refs/remotes/origin/<branch> present on an unborn clone with nothing committed locally, so a valid tracking ref
+    # alone is not a lost branch ref). The branch ref is classified first, so git's own HEAD read below can't follow a
+    # damaged one to another name; see ad_lost_head_oid for the reflog ceiling
     ad_ref_state "refs/heads/$BRANCH"; as_rs=$?
     [ "$as_rs" != 2 ] || die "can't read this copy's branch ref refs/heads/$BRANCH in $AD_DIR${rs_err:+ ($rs_err)}"
     as_href=$(ad_git symbolic-ref -q HEAD 2>/dev/null)
