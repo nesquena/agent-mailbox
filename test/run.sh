@@ -1587,6 +1587,63 @@ EOF
   [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "is damaged: remove it and run again" &&
     ok "a damaged clone with no repository above it is reported damaged" ||
     no "a damaged clone with no parent repo wasn't reported damaged (exit $rc)" "$out"
+  # case 3d: a damaged branch ref (corrupt ref file, dangling symref, unreadable packed-refs) fails with the
+  # damaged-clone message without wiping the clone's working files (only a truly unborn branch clears them)
+  mkdir -p "$T/p7"
+  p7am() { HOME="$T/p7" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$SH" "$CLI" "$@"; }
+  p7am setup --store "$T/store.git" --name fi11 >/dev/null
+  p7am register --kind t --about t --no-key >/dev/null 2>&1
+  echo "keep me" | p7am send fi11 t32-mail - >/dev/null 2>&1
+  cl7=$(find "$T/p7/.local/state/agent-mailbox/checkouts" -maxdepth 1 -mindepth 1 -type d | head -n 1)
+  orig_ref=$(cat "$cl7/.git/refs/heads/main")
+  # 3d-1: garbage in .git/refs/heads/main
+  printf 'garbage\n' > "$cl7/.git/refs/heads/main"
+  out=$(p7am list 2>&1); rc=$?
+  [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "the clone $cl7 is damaged: remove it and run again" &&
+    [ -f "$cl7/mailbox/store.md" ] && [ -n "$(find "$cl7/mailbox/inbox/fi11" -name '*t32-mail.md' 2>/dev/null)" ] &&
+    ok "a corrupt branch ref fails as damaged without wiping the clone's working files" ||
+    no "a corrupt branch ref wiped working files or didn't report damaged (exit $rc)" "out=[$out] files=[$(ls "$cl7/mailbox" 2>&1)]"
+  out2=$(echo hi | p7am send fi11 t32-after - 2>&1); rc2=$?
+  [ "$rc2" = 1 ] && printf '%s\n' "$out2" | grep -q "the clone $cl7 is damaged: remove it and run again" &&
+    [ -f "$cl7/mailbox/store.md" ] &&
+    ok "and a following send also fails as damaged without wiping working files" ||
+    no "send after corrupt branch ref didn't fail cleanly (exit $rc2)" "out=[$out2]"
+  # 3d-2: dangling symref in .git/refs/heads/main
+  printf 'ref: refs/heads/does-not-exist\n' > "$cl7/.git/refs/heads/main"
+  out=$(p7am list 2>&1); rc=$?
+  [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "the clone $cl7 is damaged: remove it and run again" &&
+    [ -f "$cl7/mailbox/store.md" ] && [ -n "$(find "$cl7/mailbox/inbox/fi11" -name '*t32-mail.md' 2>/dev/null)" ] &&
+    ok "a dangling symref branch ref fails as damaged without wiping working files" ||
+    no "a dangling symref wiped working files or didn't report damaged (exit $rc)" "out=[$out] files=[$(ls "$cl7/mailbox" 2>&1)]"
+  # 3d-3: unreadable packed-refs (after packing refs so loose refs/heads/main is absent)
+  printf '%s\n' "$orig_ref" > "$cl7/.git/refs/heads/main"
+  git -C "$cl7" pack-refs --all
+  chmod 000 "$cl7/.git/packed-refs"
+  if [ -r "$cl7/.git/packed-refs" ]; then
+    chmod 644 "$cl7/.git/packed-refs"
+    sk "an unreadable packed-refs fails as damaged without wiping working files (chmod 000 doesn't stop this user)"
+  else
+    out=$(p7am list 2>&1); rc=$?
+    chmod 644 "$cl7/.git/packed-refs"
+    [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "the clone $cl7 is damaged: remove it and run again" &&
+      [ -f "$cl7/mailbox/store.md" ] && [ -n "$(find "$cl7/mailbox/inbox/fi11" -name '*t32-mail.md' 2>/dev/null)" ] &&
+      ok "an unreadable packed-refs fails as damaged without wiping working files" ||
+      no "an unreadable packed-refs wiped working files or didn't report damaged (exit $rc)" "out=[$out] files=[$(ls "$cl7/mailbox" 2>&1)]"
+  fi
+  # 3d-4: a genuinely unborn clone (fresh store with no commits yet, with staged debris) still works, even under GIT_TRACE=1
+  S_UB2="$T/store-unborn-t32.git"; git init -q --bare "$S_UB2"; git --git-dir="$S_UB2" symbolic-ref HEAD refs/heads/main
+  mkdir -p "$T/p8"
+  p8am() { HOME="$T/p8" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$SH" "$CLI" "$@"; }
+  p8am setup --store "$S_UB2" --name fi12 >/dev/null
+  p8am agents >/dev/null 2>&1 || true
+  cl8=$(find "$T/p8/.local/state/agent-mailbox/checkouts" -maxdepth 1 -mindepth 1 -type d | head -n 1)
+  mkdir -p "$cl8/mailbox"; echo "debris" > "$cl8/mailbox/store.md"; git -C "$cl8" add mailbox/store.md
+  out=$(GIT_TRACE=1 p8am agents 2>&1); rc=$?
+  [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "no mailbox at 'mailbox/' yet" &&
+    [ ! -e "$cl8/mailbox/store.md" ] && [ -z "$(git -C "$cl8" diff --cached --name-only)" ] &&
+    ok "a genuinely unborn clone with staged leftovers still clears them and works (even under GIT_TRACE=1)" ||
+    no "a genuinely unborn clone didn't clear staged leftovers (exit $rc)" "out=[$(printf '%s\n' "$out" | grep -v '^[0-9:. ]*trace' | head -n 5)]"
+  expect "and init still succeeds on that genuinely unborn clone" 0 "initialized a mailbox at 'mailbox/'" p8am init --title fresh
   # case 4: git keeps its usual repository-ownership check on clones owned by another account
   if [ "$(id -u)" = 0 ]; then
     mkdir -p "$T/p4"

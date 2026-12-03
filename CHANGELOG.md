@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **With the git adapter, a damaged local branch ref (such as corrupt ref contents, a dangling symbolic ref, or an
+  unreadable `packed-refs`) now fails with the damaged-clone recovery message instead of wiping the clone's working
+  files.** Only a genuinely unborn branch still clears the index and working tree.
 - **Read commands (`list`, `read`, `holds`, `watch`, `sent`, `verify`, `reply` and `send --in-reply-to`) now refuse a
   symlinked inbox or parent folder inside the store, as `send` and `consume` do.** They stop instead of following the
   link outside the store or reading the inbox as empty. `verify` does so too for a message named through `..`, a link

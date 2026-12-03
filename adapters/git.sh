@@ -55,6 +55,38 @@ ad_head_oid() {
   ad_is_oid "$ho_id" || return 1
   ad_git rev-parse -q --verify "${ho_id}^{commit}" 2>/dev/null
 }
+# ad_head_unborn: succeeds only when HEAD is a truly unborn branch (symbolic ref to refs/heads/* with no loose ref,
+# dangling symref, or packed-refs entry for it, and readable ref directory and packed-refs when present). Any other
+# ad_head_oid failure (corrupt branch ref, dangling symref, unreadable/corrupt packed-refs, detached/corrupt HEAD)
+# fails so ad_sync refuses the damaged clone without wiping its working tree
+ad_head_unborn() {
+  # --no-recurse reads only HEAD's direct target (not a chained dangling symref HEAD -> refs/heads/main -> nonexistent);
+  # fall back to reading .git/HEAD directly on older git that lacks --no-recurse (exit 129)
+  hu_ref=$(ad_git symbolic-ref --no-recurse -q HEAD 2>/dev/null); hu_rc=$?
+  if [ "$hu_rc" = 129 ]; then
+    if [ -f "$AD_DIR/.git/HEAD" ] && [ ! -L "$AD_DIR/.git/HEAD" ]; then
+      hu_ref=$(sed -n '1s/^ref: //p' "$AD_DIR/.git/HEAD" 2>/dev/null)
+      [ -n "$hu_ref" ] || return 1
+    else
+      hu_ref=$(ad_git symbolic-ref -q HEAD 2>/dev/null) || return 1
+    fi
+  elif [ "$hu_rc" != 0 ]; then
+    return 1
+  fi
+  case "$hu_ref" in (refs/heads/*) ;; (*) return 1 ;; esac
+  hu_d="$AD_DIR/.git/${hu_ref%/*}"
+  [ ! -d "$hu_d" ] || { [ -r "$hu_d" ] && [ -x "$hu_d" ]; } || return 1
+  [ ! -e "$AD_DIR/.git/$hu_ref" ] && [ ! -L "$AD_DIR/.git/$hu_ref" ] || return 1
+  ad_git symbolic-ref --no-recurse -q "$hu_ref" >/dev/null 2>&1; hu_rc=$?
+  [ "$hu_rc" = 129 ] && { ad_git symbolic-ref -q "$hu_ref" >/dev/null 2>&1; hu_rc=$?; }
+  [ "$hu_rc" != 0 ] || return 1
+  if [ -e "$AD_DIR/.git/packed-refs" ] || [ -L "$AD_DIR/.git/packed-refs" ]; then
+    [ -r "$AD_DIR/.git/packed-refs" ] || return 1
+    awk -v r="$hu_ref" '$2 == r { f = 1; exit } END { exit f ? 1 : 0 }' "$AD_DIR/.git/packed-refs" 2>/dev/null || return 1
+  fi
+  hu_out=$(ad_git for-each-ref --format='%(refname)' -- "$hu_ref" 2>/dev/null) || return 1
+  [ -z "$hu_out" ]
+}
 # ad_rebase_head_oid: stopped commit id during ad_unstick, read from git's state files rather than by short name
 # (REBASE_HEAD on git 2.17+; rebase-merge/stopped-sha writes a full id from git 2.29 and abbreviated ids are rejected
 # fail-closed; rebase-apply/original-commit on git 2.9+; refuse if a fresh REBASE_HEAD.lock is held)
@@ -744,7 +776,8 @@ ad_sync() {
   if [ -d "$AD_DIR/.git/rebase-merge" ] || [ -d "$AD_DIR/.git/rebase-apply" ]; then
     ad_git rebase --abort >/dev/null 2>&1 || rm -rf "$AD_DIR/.git/rebase-merge" "$AD_DIR/.git/rebase-apply"; fi
   if as_h=$(ad_head_oid); then ad_git reset -q --hard "$as_h" 2>/dev/null
-  else as_h=""; ad_git read-tree --empty 2>/dev/null || rm -f "$AD_DIR/.git/index"; fi
+  elif ad_head_unborn; then as_h=""; ad_git read-tree --empty 2>/dev/null || rm -f "$AD_DIR/.git/index"
+  else die "the clone $AD_DIR is damaged: remove it and run again; anything it hadn't published goes with it, so check \`sent\` and send again what's missing"; fi
   # (-x: files the store's own .gitignore names are debris too)
   ad_git clean -fdqx -- "$ROOT" 2>/dev/null
   # seed the stuck-ref record on first sync after upgrade so pre-existing set-aside refs aren't announced again;
