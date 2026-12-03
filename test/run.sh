@@ -1587,50 +1587,130 @@ EOF
   [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "is damaged: remove it and run again" &&
     ok "a damaged clone with no repository above it is reported damaged" ||
     no "a damaged clone with no parent repo wasn't reported damaged (exit $rc)" "$out"
-  # case 3d: a damaged branch ref (corrupt ref file, dangling symref, unreadable packed-refs) fails with the
-  # damaged-clone message without wiping the clone's working files (only a truly unborn branch clears them)
+  # case 3d: a damaged branch ref (garbage, empty, dangling symref, dangling symlink, missing object, tree,
+  # unreadable packed-refs, unsearchable refs/heads, or an unresolvable packed-refs entry) stops sync with exit 1
+  # naming the ref and clone without touching working files or the index (only a truly unborn branch clears them)
   mkdir -p "$T/p7"
   p7am() { HOME="$T/p7" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$SH" "$CLI" "$@"; }
   p7am setup --store "$T/store.git" --name fi11 >/dev/null
   p7am register --kind t --about t --no-key >/dev/null 2>&1
   echo "keep me" | p7am send fi11 t32-mail - >/dev/null 2>&1
   cl7=$(find "$T/p7/.local/state/agent-mailbox/checkouts" -maxdepth 1 -mindepth 1 -type d | head -n 1)
-  orig_ref=$(cat "$cl7/.git/refs/heads/main")
-  # 3d-1: garbage in .git/refs/heads/main
-  printf 'garbage\n' > "$cl7/.git/refs/heads/main"
-  out=$(p7am list 2>&1); rc=$?
-  [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "the clone $cl7 is damaged: remove it and run again" &&
-    [ -f "$cl7/mailbox/store.md" ] && [ -n "$(find "$cl7/mailbox/inbox/fi11" -name '*t32-mail.md' 2>/dev/null)" ] &&
-    ok "a corrupt branch ref fails as damaged without wiping the clone's working files" ||
-    no "a corrupt branch ref wiped working files or didn't report damaged (exit $rc)" "out=[$out] files=[$(ls "$cl7/mailbox" 2>&1)]"
-  out2=$(echo hi | p7am send fi11 t32-after - 2>&1); rc2=$?
-  [ "$rc2" = 1 ] && printf '%s\n' "$out2" | grep -q "the clone $cl7 is damaged: remove it and run again" &&
+  orig_ref=$(git -C "$cl7" rev-parse HEAD)
+  p7_tree=$(git -C "$cl7" rev-parse HEAD^{tree})
+  p7_real_git=$(command -v git)
+  p7_reset() {
+    chmod 755 "$cl7/.git/refs/heads" 2>/dev/null || :
+    chmod 644 "$cl7/.git/packed-refs" 2>/dev/null || :
+    mkdir -p "$cl7/.git/refs/heads"
+    rm -f "$cl7/.git/refs/heads/main"
+    printf '%s\n' "$orig_ref" > "$cl7/.git/refs/heads/main"
+    git -C "$cl7" reset -q --hard "$orig_ref"
+    if [ "${1:-}" = loose ]; then
+      if [ -f "$cl7/.git/packed-refs" ]; then
+        grep -v ' refs/heads/main$' "$cl7/.git/packed-refs" > "$T/p7-packed" || :
+        mv -f "$T/p7-packed" "$cl7/.git/packed-refs"
+      fi
+    else
+      git -C "$cl7" pack-refs --all
+    fi
+    mkdir -p "$cl7/.git/refs/heads"
+  }
+  p7_intact() {
     [ -f "$cl7/mailbox/store.md" ] &&
-    ok "and a following send also fails as damaged without wiping working files" ||
+      [ -n "$(find "$cl7/mailbox/inbox/fi11" -name '*t32-mail.md' 2>/dev/null)" ] &&
+      git -C "$cl7" ls-files --error-unmatch mailbox/store.md >/dev/null 2>&1
+  }
+  # 3d-1: all 6 broken branch-ref kinds, both packed and loose (with precondition checks)
+  for br_case in garbage:packed empty:packed dangling-symref:packed dangling-symlink:packed missing-obj:packed tree:packed \
+                 garbage:loose empty:loose dangling-symref:loose dangling-symlink:loose missing-obj:loose tree:loose; do
+    br_kind=${br_case%:*} br_mode=${br_case#*:}
+    p7_reset "$br_mode"
+    if [ "$br_mode" = loose ] && grep -q ' refs/heads/main$' "$cl7/.git/packed-refs" 2>/dev/null; then
+      no "loose mode left a packed entry for the branch ref" "$(cat "$cl7/.git/packed-refs")"; continue
+    fi
+    if [ "$br_mode" = packed ] && ! grep -q ' refs/heads/main$' "$cl7/.git/packed-refs" 2>/dev/null; then
+      no "packed mode has no packed entry for the branch ref" "$(cat "$cl7/.git/packed-refs" 2>&1)"; continue
+    fi
+    br_rf="$cl7/.git/refs/heads/main"
+    case $br_kind in
+      (garbage) printf 'garbage\n' > "$br_rf" ;;
+      (empty) : > "$br_rf" ;;
+      (dangling-symref) printf 'ref: refs/heads/does-not-exist\n' > "$br_rf" ;;
+      (dangling-symlink) rm -f "$br_rf"; ln -s nowhere "$br_rf" ;;
+      (missing-obj) printf '1111111111111111111111111111111111111111\n' > "$br_rf" ;;
+      (tree) printf '%s\n' "$p7_tree" > "$br_rf" ;;
+    esac
+    out=$(p7am list 2>&1); rc=$?
+    if [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -qF "can't read this copy's branch ref refs/heads/main in $cl7" &&
+       ! printf '%s\n' "$out" | grep -q "check \`sent\`" && p7_intact; then
+      ok "ad_sync refuses $br_kind branch ref ($br_mode) naming ref and clone without touching files"
+    else
+      no "ad_sync mishandled $br_kind branch ref ($br_mode) (rc=$rc)" "out=[$out] files=[$(ls "$cl7/mailbox" 2>&1)]"
+    fi
+  done
+  # a following send on a corrupt branch ref also stops without touching working files
+  p7_reset loose; printf 'garbage\n' > "$cl7/.git/refs/heads/main"
+  out2=$(echo hi | p7am send fi11 t32-after - 2>&1); rc2=$?
+  [ "$rc2" = 1 ] && printf '%s\n' "$out2" | grep -qF "can't read this copy's branch ref refs/heads/main in $cl7" && p7_intact &&
+    ok "and a following send also fails naming ref and clone without touching files" ||
     no "send after corrupt branch ref didn't fail cleanly (exit $rc2)" "out=[$out2]"
-  # 3d-2: dangling symref in .git/refs/heads/main
-  printf 'ref: refs/heads/does-not-exist\n' > "$cl7/.git/refs/heads/main"
-  out=$(p7am list 2>&1); rc=$?
-  [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "the clone $cl7 is damaged: remove it and run again" &&
-    [ -f "$cl7/mailbox/store.md" ] && [ -n "$(find "$cl7/mailbox/inbox/fi11" -name '*t32-mail.md' 2>/dev/null)" ] &&
-    ok "a dangling symref branch ref fails as damaged without wiping working files" ||
-    no "a dangling symref wiped working files or didn't report damaged (exit $rc)" "out=[$out] files=[$(ls "$cl7/mailbox" 2>&1)]"
-  # 3d-3: unreadable packed-refs (after packing refs so loose refs/heads/main is absent)
-  printf '%s\n' "$orig_ref" > "$cl7/.git/refs/heads/main"
-  git -C "$cl7" pack-refs --all
-  chmod 000 "$cl7/.git/packed-refs"
-  if [ -r "$cl7/.git/packed-refs" ]; then
-    chmod 644 "$cl7/.git/packed-refs"
-    sk "an unreadable packed-refs fails as damaged without wiping working files (chmod 000 doesn't stop this user)"
+  # 3d-2: unreadable packed-refs (after packing refs so loose refs/heads/main is absent)
+  p7_reset packed
+  if [ -e "$cl7/.git/refs/heads/main" ] || [ -L "$cl7/.git/refs/heads/main" ]; then
+    no "packed mode left a loose branch ref before unreadable packed-refs test" "$(ls -la "$cl7/.git/refs/heads")"
+  else
+    chmod 000 "$cl7/.git/packed-refs"
+    if [ -r "$cl7/.git/packed-refs" ]; then
+      chmod 644 "$cl7/.git/packed-refs"
+      sk "an unreadable packed-refs stops sync without touching files (chmod 000 doesn't stop this user)"
+    else
+      out=$(p7am list 2>&1); rc=$?
+      chmod 644 "$cl7/.git/packed-refs"
+      [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -qF "can't read this copy's branch ref refs/heads/main in $cl7" && p7_intact &&
+        ok "an unreadable packed-refs stops sync naming ref and clone without touching files" ||
+        no "an unreadable packed-refs wiped files or didn't name ref/clone (exit $rc)" "out=[$out] files=[$(ls "$cl7/mailbox" 2>&1)]"
+    fi
+  fi
+  # 3d-3: unsearchable refs/heads with no packed entry (symbolic-ref exits 128 -> broken, not unborn)
+  p7_reset loose; rm -f "$cl7/.git/refs/heads/main"
+  chmod 000 "$cl7/.git/refs/heads"
+  if [ -x "$cl7/.git/refs/heads" ]; then
+    chmod 755 "$cl7/.git/refs/heads"
+    mkdir -p "$T/p7wrap"
+    cat > "$T/p7wrap/git" <<EOF
+#!/bin/sh
+case " \$* " in (*" symbolic-ref "*" refs/heads/main "*) exit 128 ;; esac
+exec '$p7_real_git' "\$@"
+EOF
+    chmod +x "$T/p7wrap/git"
+    out=$(PATH="$T/p7wrap:$PATH" p7am list 2>&1); rc=$?
   else
     out=$(p7am list 2>&1); rc=$?
-    chmod 644 "$cl7/.git/packed-refs"
-    [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "the clone $cl7 is damaged: remove it and run again" &&
-      [ -f "$cl7/mailbox/store.md" ] && [ -n "$(find "$cl7/mailbox/inbox/fi11" -name '*t32-mail.md' 2>/dev/null)" ] &&
-      ok "an unreadable packed-refs fails as damaged without wiping working files" ||
-      no "an unreadable packed-refs wiped working files or didn't report damaged (exit $rc)" "out=[$out] files=[$(ls "$cl7/mailbox" 2>&1)]"
+    chmod 755 "$cl7/.git/refs/heads"
   fi
-  # 3d-4: a genuinely unborn clone (fresh store with no commits yet, with staged debris) still works, even under GIT_TRACE=1
+  [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -qF "can't read this copy's branch ref refs/heads/main in $cl7 (git symbolic-ref exited 128)" && p7_intact &&
+    ok "an unsearchable refs/heads dir (no packed entry) stops sync without touching files" ||
+    no "an unsearchable refs/heads dir was treated as unborn or misreported (exit $rc)" "out=[$out] files=[$(ls "$cl7/mailbox" 2>&1)]"
+  # 3d-4: packed-refs check alone refuses an unresolvable packed-refs entry (unsorted packed-refs using refs/heads/z1..z4,
+  # which ad_clean_refs leaves untouched, so for-each-ref returns empty/0 and symbolic-ref returns 1, with no loose file)
+  p7_reset loose; rm -f "$cl7/.git/refs/heads/main"
+  printf '# pack-refs with: peeled fully-peeled sorted \n%s refs/heads/z1\n%s refs/heads/z2\n%s refs/heads/z3\n%s refs/heads/z4\n%s refs/heads/main\n' \
+    "$orig_ref" "$orig_ref" "$orig_ref" "$orig_ref" "$orig_ref" > "$cl7/.git/packed-refs"
+  fer_pre=$(git -C "$cl7" for-each-ref --format='%(refname)' -- refs/heads/main 2>/dev/null); fer_prc=$?
+  git -C "$cl7" symbolic-ref --no-recurse -q refs/heads/main >/dev/null 2>&1; sr_prc=$?
+  if [ "$fer_prc" != 0 ] || [ -n "$fer_pre" ] || [ "$sr_prc" != 1 ] || [ -e "$cl7/.git/refs/heads/main" ]; then
+    no "packed-refs-alone precondition failed (fer=$fer_prc/[$fer_pre] sr=$sr_prc)" "$(cat "$cl7/.git/packed-refs")"
+  else
+    out=$(p7am list 2>&1); rc=$?
+    [ "$rc" = 1 ] &&
+      printf '%s\n' "$out" | grep -qF "can't read this copy's branch ref refs/heads/main in $cl7 (refs/heads/main is listed in packed-refs but cannot be resolved)" &&
+      p7_intact &&
+      ok "the packed-refs check alone refuses an unresolvable packed-refs entry without touching files" ||
+      no "the packed-refs check alone didn't refuse an unresolvable entry (exit $rc)" "out=[$out] files=[$(ls "$cl7/mailbox" 2>&1)]"
+  fi
+  p7_reset loose
+  # 3d-5: a genuinely unborn clone (fresh store with no commits yet, with staged debris) still works, even under GIT_TRACE=1
   S_UB2="$T/store-unborn-t32.git"; git init -q --bare "$S_UB2"; git --git-dir="$S_UB2" symbolic-ref HEAD refs/heads/main
   mkdir -p "$T/p8"
   p8am() { HOME="$T/p8" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$SH" "$CLI" "$@"; }
@@ -3244,6 +3324,47 @@ EOF
     ok "the next command publishes the mail the failed retry wrote, once"
   else
     no "the next command didn't publish the mail once (rc=$rc in store=$trn)" "$out"
+  fi
+  # unsearchable refs/remotes/origin dir with no packed entry: symbolic-ref exits 128 -> broken (2), not absent (1)
+  tr_reset loose; rm -f "$trcl/.git/refs/remotes/origin/main"
+  chmod 000 "$trcl/.git/refs/remotes/origin"
+  if [ -x "$trcl/.git/refs/remotes/origin" ]; then
+    chmod 755 "$trcl/.git/refs/remotes/origin"
+    mkdir -p "$T/trwrap4"
+    cat > "$T/trwrap4/git" <<EOF
+#!/bin/sh
+case " \$* " in (*" symbolic-ref "*" refs/remotes/origin/main "*) exit 128 ;; esac
+exec '$REAL_GIT' "\$@"
+EOF
+    chmod +x "$T/trwrap4/git"
+    out=$(HOME="$W/home-tr2" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+      AGENT_MAILBOX_NAME= PATH="$T/trwrap4:$T/fast:$PATH" "$SH" "$CLI" send tr1 t-unsearchable "$T/m" 2>&1); rc=$?
+  else
+    out=$(as tr2 send tr1 t-unsearchable "$T/m" 2>&1); rc=$?
+    chmod 755 "$trcl/.git/refs/remotes/origin"
+  fi
+  trtip=$(git --git-dir="$T/tr.git" rev-parse refs/heads/main)
+  if [ "$rc" = 1 ] && [ "$trtip" = "$trc1" ] &&
+     printf '%s\n' "$out" | grep -qF "can't read this copy's tracking ref refs/remotes/origin/main in $trcl (git symbolic-ref exited 128)"; then
+    ok "ad_pull refuses an unsearchable tracking-ref dir (no packed entry) with exit 1 and keeps rewind"
+  else
+    no "ad_pull mishandled an unsearchable tracking-ref dir (rc=$rc tip=$trtip want=$trc1)" "$out"
+  fi
+  # an empty directory at refs/remotes/origin/main (no packed entry) is read as absent (first sync), as git sees it
+  tr_reset loose
+  git -C "$trcl" reset -q --hard "$trc1"
+  rm -f "$trcl/.git/refs/remotes/origin/main"
+  mkdir "$trcl/.git/refs/remotes/origin/main"
+  if [ ! -d "$trcl/.git/refs/remotes/origin/main" ] || grep -q ' refs/remotes/origin/main$' "$trcl/.git/packed-refs" 2>/dev/null; then
+    no "empty-dir tracking-ref precondition failed" "$(ls -ld "$trcl/.git/refs/remotes/origin/main" 2>&1)"
+  else
+    out=$(as tr2 list 2>&1); rc=$?
+    if [ "$rc" = 0 ] && ! printf '%s\n' "$out" | grep -q "can't read this copy's tracking ref" &&
+       { [ -f "$trcl/.git/refs/remotes/origin/main" ] || grep -q ' refs/remotes/origin/main$' "$trcl/.git/packed-refs" 2>/dev/null; }; then
+      ok "an empty directory at refs/remotes/origin/main is treated as a first sync, as git sees it"
+    else
+      no "an empty directory at refs/remotes/origin/main failed first sync (rc=$rc)" "$out"
+    fi
   fi
   }
   section git-signal-push sec_git_signal_push git
