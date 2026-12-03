@@ -5478,34 +5478,40 @@ if kill -0 "$mw" 2>/dev/null; then rm -f "$R1/out"
   expect "starting no watcher of its own" 1 - test -e "$R1/out"
 else no "a hook stands aside while the agent's own watcher runs" "the watcher didn't start"; fi
 kill "$mw" 2>/dev/null; wait "$mw" 2>/dev/null
-# another agent's watcher on the same store doesn't make the rewake hook stand aside, nor satisfy the Stop guard
+# a reused pid (pid file whose recorded start time doesn't match the live watcher) doesn't stop the rewake hook or
+# satisfy the Stop guard, while a legacy pid file without a start time still counts as on main
 RXS="$W/home-rx/.local/state/agent-mailbox"
 rwsid=$(awk '$2 == "rw" { print $1; exit }' "$RS/session-stores/r1" 2>/dev/null)
 rm -f "$RXS/run/rx.pid" "$RXS/run/rx@"*.pid
-HOME="$W/home-rx" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_CONFIG= AGENT_MAILBOX_STATE= \
-  AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$SH" "$CLI" --as rx watch 1 30 >/dev/null 2>&1 & rxj=$!
+as rx watch 1 30 >/dev/null 2>&1 & rxj=$!
 if up "$RXS/run/rx.pid"; then rxp=$(cut -d' ' -f1 "$RXS/run/rx.pid")
-  echo hi | as rx send rw rw-other-as - >/dev/null 2>&1
-  for f in "$RS/run/rw.pid" ${rwsid:+"$RS/run/rw@$rwsid.pid"}; do echo "$rxp rw ${rwsid:-none}" > "$f"; done
-  wakes "another agent's watcher (--as) doesn't stop the rewake hook" "rw-other-as.md" rewake r1 AGENT_MAILBOX_REWAKE_MAX=60
+  echo hi | as rx send rw rw-other-start - >/dev/null 2>&1
+  for f in "$RS/run/rw.pid" ${rwsid:+"$RS/run/rw@$rwsid.pid"}; do echo "$rxp rw ${rwsid:-none} Mon Jan 1 00:00:00 2024" > "$f"; done
+  wakes "a reused pid whose start time differs doesn't stop the rewake hook" "rw-other-start.md" rewake r1 AGENT_MAILBOX_REWAKE_MAX=60
   if command -v jq >/dev/null 2>&1; then rm -f "$R1/declined" "$R1/last" "$R1/start"
-    for f in "$RS/run/rw.pid" ${rwsid:+"$RS/run/rw@$rwsid.pid"}; do echo "$rxp rw ${rwsid:-none}" > "$f"; done
+    for f in "$RS/run/rw.pid" ${rwsid:+"$RS/run/rw@$rwsid.pid"}; do echo "$rxp rw ${rwsid:-none} Mon Jan 1 00:00:00 2024" > "$f"; done
     g=$(printf '{"session_id":"r1"}' | env HOME="$W/home-rw" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_STATE= \
       "$SH" "$P/hooks/claude-watch-guard.sh" | jq -r '.reason // empty')
     case "$g" in (*"is not running"*) ok "nor does it satisfy the Stop guard" ;; (*) no "nor does it satisfy the Stop guard" "$g" ;; esac
   else sk "nor does it satisfy the Stop guard (no jq)"; fi
   kill "$rxp" 2>/dev/null
-else no "another agent's watcher (--as) doesn't stop the rewake hook" "rx watcher didn't start"; fi
+else no "a reused pid whose start time differs doesn't stop the rewake hook" "rx watcher didn't start"; fi
 wait "$rxj" 2>/dev/null
-rm -f "$RXS/run/rx.pid" "$RXS/run/rx@"*.pid
-as rx watch 1 30 >/dev/null 2>&1 & rxj2=$!
-if up "$RXS/run/rx.pid"; then rxp2=$(cut -d' ' -f1 "$RXS/run/rx.pid")
-  echo hi | as rx send rw rw-other-start - >/dev/null 2>&1
-  for f in "$RS/run/rw.pid" ${rwsid:+"$RS/run/rw@$rwsid.pid"}; do echo "$rxp2 rw ${rwsid:-none} Mon Jan 1 00:00:00 2024" > "$f"; done
-  wakes "nor another agent's watcher (without --as) whose start time differs" "rw-other-start.md" rewake r1 AGENT_MAILBOX_REWAKE_MAX=60
-  kill "$rxp2" 2>/dev/null
-else no "nor another agent's watcher (without --as) whose start time differs" "rx watcher didn't start"; fi
-wait "$rxj2" 2>/dev/null
+# legacy 3-field pid file (no start time, from an older CLI) still counts for both hooks
+rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid
+mwatch 30 > /dev/null 2>&1 & mw3=$!
+if up "$RS/run/rw.pid"; then mwp3=$(cut -d' ' -f1 "$RS/run/rw.pid")
+  for f in "$RS/run/rw.pid" ${rwsid:+"$RS/run/rw@$rwsid.pid"}; do echo "$mwp3 rw ${rwsid:-none}" > "$f"; done
+  rm -f "$R1/out"
+  expect "a legacy pid file without a start time still makes the rewake hook stand aside" 0 '^$' rewake r1 AGENT_MAILBOX_REWAKE_MAX=60
+  if command -v jq >/dev/null 2>&1; then rm -f "$R1/declined" "$R1/last" "$R1/start"
+    g=$(printf '{"session_id":"r1"}' | env HOME="$W/home-rw" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_STATE= \
+      "$SH" "$P/hooks/claude-watch-guard.sh" | jq -r '.reason // empty')
+    [ -z "$g" ] && ok "and still satisfies the Stop guard" || no "and still satisfies the Stop guard" "$g"
+  else sk "and still satisfies the Stop guard (no jq)"; fi
+  kill "$mwp3" 2>/dev/null
+else no "a legacy pid file without a start time still makes the rewake hook stand aside" "the watcher didn't start"; fi
+wait "$mw3" 2>/dev/null
 
 # the two Stop hooks at one turn end, as Claude Code starts them (both get this stop's prompt id)
 # hookbg <prompt id>: the rewake hook in the background (its pid in bp); guardr <prompt id>: the guard's reason (empty:
@@ -8233,30 +8239,26 @@ out=$(as wa1 --config "$T/c2" watch 1 1 2>&1); rc=$?
 [ -z "$(printf '%s\n' "$out" | grep 'another watcher')" ] && [ "$rc" = 2 ] && printf '%s\n' "$out" | grep -q '^no mail for wa1 after 1s' &&
   ok "a watcher for the name on another store doesn't count" || no "another store's watcher counted, or watch didn't run to its limit (exit $rc)" "$out"
 stopw "$p3"; gone "$j3"
-# another agent's watcher on the same store doesn't count as this agent's when a pid is reused (both when started
-# with --as and when started without --as from config while the pid file holds an earlier start time)
+# a reused pid (pid file whose recorded start time doesn't match the live watcher) doesn't count as this agent's
 as wa2 setup --store "$T/store" --adapter dir --name wa2 >/dev/null 2>&1
 as wa2 register --kind t --about t --no-key >/dev/null 2>&1
 R2="$W/home-wa2/.local/state/agent-mailbox/run"
-rm -f "$R2"/wa2*.pid
-HOME="$W/home-wa2" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_CONFIG= AGENT_MAILBOX_STATE= \
-  AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$SH" "$CLI" --as wa2 watch 1 30 >/dev/null 2>&1 & j4=$!
+rm -f "$R2"/wa2*.pid; as wa2 watch 1 30 >/dev/null 2>&1 & j4=$!
 i=0; while [ ! -s "$R2/wa2.pid" ] && kill -0 "$j4" 2>/dev/null && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done
 p4=$(cut -d' ' -f1 "$R2/wa2.pid" 2>/dev/null)
-for f in "$R/wa1.pid" "$R/wa1@$sid.pid"; do echo "$p4 wa1 $sid" > "$f"; done
+for f in "$R/wa1.pid" "$R/wa1@$sid.pid"; do echo "$p4 wa1 $sid Mon Jan 1 00:00:00 2024" > "$f"; done
 out=$(as wa1 watch 1 1 2>&1); rc=$?
 [ -n "$p4" ] && [ -z "$(printf '%s\n' "$out" | grep 'another watcher')" ] && [ "$rc" = 2 ] && printf '%s\n' "$out" | grep -q '^no mail for wa1 after 1s' &&
-  ok "another agent's watcher (--as) on the same store doesn't count as this one's" ||
-  no "another agent's watcher (--as) counted, or watch didn't run to its limit (exit $rc)" "$out"
+  ok "a reused pid whose start time differs doesn't count" ||
+  no "a reused pid counted, or watch didn't run to its limit (exit $rc)" "$out"
 stopw "$p4"; gone "$j4"
-rm -f "$R2"/wa2*.pid; as wa2 watch 1 30 >/dev/null 2>&1 & j5=$!
-i=0; while [ ! -s "$R2/wa2.pid" ] && kill -0 "$j5" 2>/dev/null && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done
-p5=$(cut -d' ' -f1 "$R2/wa2.pid" 2>/dev/null)
-for f in "$R/wa1.pid" "$R/wa1@$sid.pid"; do echo "$p5 wa1 $sid Mon Jan 1 00:00:00 2024" > "$f"; done
+# a legacy 3-field pid file (no start time, from an older CLI) still counts as on main
+rm -f "$R"/wa1*.pid; as wa1 watch 1 30 >/dev/null 2>&1 & j5=$!; wpid "$j5"; p5=$wp
+for f in "$R/wa1.pid" "$R/wa1@$sid.pid"; do echo "$p5 wa1 $sid" > "$f"; done
 out=$(as wa1 watch 1 1 2>&1); rc=$?
-[ -n "$p5" ] && [ -z "$(printf '%s\n' "$out" | grep 'another watcher')" ] && [ "$rc" = 2 ] && printf '%s\n' "$out" | grep -q '^no mail for wa1 after 1s' &&
-  ok "nor another agent's watcher (without --as) whose start time differs" ||
-  no "another agent's watcher (without --as) counted, or watch didn't run to its limit (exit $rc)" "$out"
+[ -n "$p5" ] && printf '%s\n' "$out" | grep -q "watch: another watcher for wa1 is running (pid $p5)" &&
+  ok "a legacy pid file without a start time still counts" ||
+  no "a legacy pid file didn't count (exit $rc)" "$out"
 stopw "$p5"; gone "$j5"
 # a watcher for this agent started without --as (from AGENT_MAILBOX_NAME) still counts as its own
 grep -v '^name' "$W/home-wa1/.config/agent-mailbox/config" > "$T/wa1-noname.cfg"

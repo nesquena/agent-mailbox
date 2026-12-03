@@ -45,10 +45,6 @@ pick() { store=${1%% *}; r=${1#* }; name=${r%% *}; conf=${r#"$name" }
   [ "$store" != - ] || store=""; dir="$state/rewake/$name/$sid${store:+@$store}"; }
 pick "$(printf '%s\n' "$list" | head -n 1)"
 printf '%s\n' "$name" | grep -Eq '^[a-z0-9][a-z0-9.-]{0,62}$' || exit 0
-# live <pid>: that process exists and isn't a zombie (as claude-rewake.sh reads its lock)
-live() { kill -0 "$1" 2>/dev/null || return 1
-  st=$(sed -n 's/.*) \([A-Za-z]\) .*/\1/p' "/proc/$1/stat" 2>/dev/null); [ -n "$st" ] || st=$(ps -o stat= -p "$1" 2>/dev/null)
-  case "$st" in (Z*|' Z'*) return 1 ;; esac; }
 # proc_started / same_start: match a pid's start time against what `watch` wrote in its pid file
 proc_started() {
   if [ -r "/proc/$1/stat" ]; then
@@ -66,49 +62,25 @@ same_start() {
   { [ "${1#* }" = "$1" ] || [ "${2#* }" = "$2" ]; } && [ "${1%% *}" = "${2%% *}" ]
 }
 # (for a store, only a watcher on that store counts: its own pid file, or the name's when it names the store, as an
-# older CLI's watcher writes only that; the recorded start time and any --as on the command line reject a pid reused by
-# another agent's watcher)
-alive_file() {
-  set -f; set -- $(cat "$1" 2>/dev/null); set +f
-  al_p=${1:-} al_n=${2:-} al_s=${3:-}; [ $# -lt 4 ] && al_t="" || { shift 3; al_t="$*"; }
-  case "$al_p" in ''|*[!0-9]*) return 1 ;; esac
-  [ "$al_n" = "$name" ] || return 1
-  [ -z "$store" ] || [ "$al_s" = "$store" ] || return 1
-  live "$al_p" || return 1
-  [ -z "$al_t" ] || same_start "$(proc_started "$al_p")" "$al_t" || return 1
-  if [ -r "/proc/$al_p/cmdline" ]; then
-    tr '\0' '\n' < "/proc/$al_p/cmdline" 2>/dev/null | {
-      iw_s=0 iw_w="" iw_a=""
-      while IFS= read -r iw_x || [ -n "$iw_x" ]; do
-        case "$iw_w" in (as) iw_a=$iw_x iw_w=""; continue ;; (cfg) iw_w=""; continue ;; esac
-        if [ "$iw_s" = 0 ]; then case "$iw_x" in (*agent-mailbox) iw_s=1 ;; esac; continue; fi
-        case "$iw_x" in
-          (--as) iw_w=as ;;
-          (--config) iw_w=cfg ;;
-          (watch) [ -z "$iw_a" ] || [ "$iw_a" = "$name" ] && exit 0; exit 1 ;;
-          (*) exit 1 ;;
-        esac
-      done
-      exit 1
-    }
-    return $?
-  fi
-  al_a=$(ps -p "$al_p" -o args= 2>/dev/null)
-  case "$al_a " in (*agent-mailbox*" watch "*) ;; (*) return 1 ;; esac
-  al_m="${al_a#*agent-mailbox} "
-  al_pre="${al_m%" watch "*} "
-  case "$al_pre" in
-    (*" --as "*) al_as=${al_pre#*" --as "}; al_as=${al_as%% *}; [ -n "$al_as" ] && [ "$al_as" = "$name" ] || return 1 ;;
-  esac
-  return 0
-}
+# older CLI's watcher writes only that; the recorded start time, when present, rejects a reused pid)
 alive() {
-  if [ -n "$store" ] && alive_file "$state/run/$name@$store.pid"; then return 0; fi
-  alive_file "$state/run/$name.pid"
+  set -f; set -- $(cat "$state/run/$name@$store.pid" 2>/dev/null || cat "$state/run/$name.pid" 2>/dev/null); set +f
+  pid=${1:-}
+  [ -z "$store" ] || [ "${3:-}" = "$store" ] || return 1
+  [ $# -lt 4 ] && pst="" || { shift 3; pst="$*"; }
+  case "$pid" in ''|*[!0-9]*) return 1 ;; esac
+  kill -0 "$pid" 2>/dev/null || return 1
+  [ -z "$pst" ] || same_start "$(proc_started "$pid")" "$pst" || return 1
+  if [ -r "/proc/$pid/cmdline" ]; then args=$(tr '\0' ' ' < "/proc/$pid/cmdline"); else args=$(ps -p "$pid" -o args= 2>/dev/null); fi
+  case "$args" in *agent-mailbox*watch*) return 0 ;; *) return 1 ;; esac
 }
 # claude-rewake.sh, the watcher as an asyncRewake hook, starts at this same turn end: give it a moment (it, for this
 # session, or the watcher it starts, counts) before asking for a re-arm. Where it has declined (a Claude Code too old
 # for it or headless, or one whose version it can't find) it leaves a `declined` note, and this blocks at once
+# live <pid>: that process exists and isn't a zombie (as claude-rewake.sh reads its lock)
+live() { kill -0 "$1" 2>/dev/null || return 1
+  st=$(sed -n 's/.*) \([A-Za-z]\) .*/\1/p' "/proc/$1/stat" 2>/dev/null); [ -n "$st" ] || st=$(ps -o stat= -p "$1" 2>/dev/null)
+  case "$st" in (Z*|' Z'*) return 1 ;; esac; }
 rewaking() {
   set -- $(cat "$dir/pid" 2>/dev/null); rp=${1:-}
   case "$rp" in ''|*[!0-9]*) return 1 ;; esac

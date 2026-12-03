@@ -278,9 +278,9 @@ fi
 rm -f "$run/declined"
 # a watcher already running for this name (one the agent started by hand) wakes the session itself; this hook starts
 # at the turn end after it exits. A stopped hook's own watcher, still finishing its last poll, isn't one: `child` names it;
-# for a run that watches one of several stores, only a watcher on that store counts (its own pid file, or the name's
-# when it names this store, as an older CLI's watcher writes only that). The recorded start time (when present) and any
-# --as on the command line keep a pid reused by another agent's watcher from counting as this one's
+# for a run that watches one of several stores, only a watcher on that store counts (its own pid file)
+# (or the name's own pid file when it names this store, as an older CLI's watcher writes only that). The recorded start
+# time (when present) keeps a pid reused by another agent's watcher from counting as this one's
 proc_started() {
   if [ -r "/proc/$1/stat" ]; then
     ps_s=$(cat "/proc/$1/stat" 2>/dev/null) || return 0; ps_s=${ps_s##*')'}
@@ -296,46 +296,14 @@ same_start() {
   case "${1%% *}" in (''|*[!0-9]*) return 1 ;; esac; case "${2%% *}" in (''|*[!0-9]*) return 1 ;; esac
   { [ "${1#* }" = "$1" ] || [ "${2#* }" = "$2" ]; } && [ "${1%% *}" = "${2%% *}" ]
 }
-watcher_file() {
-  set -f; set -- $(cat "$1" 2>/dev/null); set +f
-  wa_p=${1:-} wa_n=${2:-} wa_s=${3:-}; [ $# -lt 4 ] && wa_t="" || { shift 3; wa_t="$*"; }
-  case "$wa_p" in (''|*[!0-9]*|"$wa_ch") return 1 ;; esac
-  [ "$wa_n" = "$name" ] || return 1
-  [ -z "$store" ] || [ "$wa_s" = "$store" ] || return 1
-  live "$wa_p" || return 1
-  [ -z "$wa_t" ] || same_start "$(proc_started "$wa_p")" "$wa_t" || return 1
-  if [ -r "/proc/$wa_p/cmdline" ]; then
-    tr '\0' '\n' < "/proc/$wa_p/cmdline" 2>/dev/null | {
-      iw_s=0 iw_w="" iw_a=""
-      while IFS= read -r iw_x || [ -n "$iw_x" ]; do
-        case "$iw_w" in (as) iw_a=$iw_x iw_w=""; continue ;; (cfg) iw_w=""; continue ;; esac
-        if [ "$iw_s" = 0 ]; then case "$iw_x" in (*agent-mailbox) iw_s=1 ;; esac; continue; fi
-        case "$iw_x" in
-          (--as) iw_w=as ;;
-          (--config) iw_w=cfg ;;
-          (watch) [ -z "$iw_a" ] || [ "$iw_a" = "$name" ] && exit 0; exit 1 ;;
-          (*) exit 1 ;;
-        esac
-      done
-      exit 1
-    }
-    return $?
-  fi
-  wa_a=$(args "$wa_p")
-  case "$wa_a " in (*agent-mailbox*" watch "*) ;; (*) return 1 ;; esac
-  wa_m="${wa_a#*agent-mailbox} "
-  wa_pre="${wa_m%" watch "*} "
-  case "$wa_pre" in
-    (*" --as "*) wa_as=${wa_pre#*" --as "}; wa_as=${wa_as%% *}; [ -n "$wa_as" ] && [ "$wa_as" = "$name" ] || return 1 ;;
-  esac
-  return 0
-}
-watching() {
-  wa_ch=$(cat "$run/child" 2>/dev/null)
-  if [ -n "$store" ] && watcher_file "$state/run/$name@$store.pid"; then return 0; fi
-  watcher_file "$state/run/$name.pid"
-}
-watching && exit 0
+set -f; set -- $(cat "$state/run/$name@$store.pid" 2>/dev/null || cat "$state/run/$name.pid" 2>/dev/null); set +f
+wp=${1:-}; [ -z "$store" ] || [ "${3:-}" = "$store" ] || wp=""
+[ $# -lt 4 ] && wt="" || { shift 3; wt="$*"; }
+case "$wp" in (''|*[!0-9]*) ;; ("$(cat "$run/child" 2>/dev/null)") ;; (*)
+  if kill -0 "$wp" 2>/dev/null && { [ -z "$wt" ] || same_start "$(proc_started "$wp")" "$wt"; }; then
+    case "$(args "$wp")" in (*agent-mailbox*watch*) exit 0 ;; esac
+  fi ;;
+esac
 # the lock: checked and taken while holding a short mutex, so two hooks starting together, a stale lock between them,
 # can't both take it. The mutex is a file the shell creates with noclobber, an exclusive create (mkdir isn't exclusive
 # everywhere: some coreutils check, then create). One left by a hook that died while holding it goes after a minute,

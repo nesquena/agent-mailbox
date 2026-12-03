@@ -266,48 +266,25 @@ same_start() {
   case "${1%% *}" in (''|*[!0-9]*) return 1 ;; esac; case "${2%% *}" in (''|*[!0-9]*) return 1 ;; esac
   { [ "${1#* }" = "$1" ] || [ "${2#* }" = "$2" ]; } && [ "${1%% *}" = "${2%% *}" ]
 }
-# other_watcher <pid file>: print the pid of a live watcher the file names for this name and store (not this process):
-# the pid is running, started when the file recorded (when recorded), and its command line (/proc, or ps where there's
-# none, as on macOS) is an agent-mailbox watch that doesn't name another agent via --as. Status 1 when there's none
+# other_watcher <pid file>: print the pid of a live watcher the file names for this store (not this process): the pid
+# is running, started when the file recorded (when recorded), and its command line (/proc, or ps where there's none, as
+# on macOS) is an agent-mailbox watch. That's stricter than hooks/claude-watch-guard.sh's alive(), which takes any
+# command line holding agent-mailbox and watch. Status 1 when there's none
 other_watcher() {
   set -f; set -- $(cat "$1" 2>/dev/null); set +f
-  ow_p=${1:-} ow_n=${2:-} ow_s=${3:-}; [ $# -lt 4 ] && ow_t="" || { shift 3; ow_t="$*"; }
-  [ "$ow_n" = "$ME" ] && [ "$ow_s" = "$STORE_ID" ] && [ "$ow_p" != "$$" ] || return 1
-  is_watcher "$ow_p" "$ME" "$ow_t"
+  ow_p=${1:-}; [ "${3:-}" = "$STORE_ID" ] && [ "$ow_p" != "$$" ] || return 1
+  [ $# -lt 4 ] && ow_t="" || { shift 3; ow_t="$*"; }
+  is_watcher "$ow_p" "$ow_t"
 }
-# is_watcher <pid> <name> [<started>]: print the pid when it's running, matches <started> (when given), and its command
-# line is an agent-mailbox watch (and if --as appears before watch, it names <name>; a watcher that got its name from
-# config or AGENT_MAILBOX_NAME has no --as and relies on <started> against pid reuse). Status 1 otherwise
-is_watcher() {
-  case "${1:-}" in ''|*[!0-9]*) return 1 ;; esac
+# is_watcher <pid> [<started>]: print the pid when it's running, matches <started> (when given), and its command line
+# is an agent-mailbox watch. Status 1 otherwise
+is_watcher() { case "$1" in ''|*[!0-9]*) return 1 ;; esac
   kill -0 "$1" 2>/dev/null || return 1
-  [ -z "${3:-}" ] || same_start "$(proc_started "$1")" "$3" || return 1
-  if [ -r "/proc/$1/cmdline" ]; then
-    tr '\0' '\n' < "/proc/$1/cmdline" 2>/dev/null | {
-      iw_s=0 iw_w="" iw_a=""
-      while IFS= read -r iw_x || [ -n "$iw_x" ]; do
-        case "$iw_w" in (as) iw_a=$iw_x iw_w=""; continue ;; (cfg) iw_w=""; continue ;; esac
-        if [ "$iw_s" = 0 ]; then case "$iw_x" in (*agent-mailbox) iw_s=1 ;; esac; continue; fi
-        case "$iw_x" in
-          (--as) iw_w=as ;;
-          (--config) iw_w=cfg ;;
-          (watch) [ -z "$iw_a" ] || [ "$iw_a" = "$2" ] && exit 0; exit 1 ;;
-          (*) exit 1 ;;
-        esac
-      done
-      exit 1
-    } || return 1
-    echo "$1"; return 0
-  fi
-  iw_l=$(ps -p "$1" -o args= 2>/dev/null)
-  case "$iw_l " in (*agent-mailbox*" watch "*) ;; (*) return 1 ;; esac
-  iw_m="${iw_l#*agent-mailbox} "
-  iw_p="${iw_m%" watch "*} "
-  case "$iw_p" in
-    (*" --as "*) iw_a=${iw_p#*" --as "}; iw_a=${iw_a%% *}; [ -n "$iw_a" ] && [ "$iw_a" = "$2" ] || return 1 ;;
-  esac
-  echo "$1"
-}
+  [ -z "${2:-}" ] || same_start "$(proc_started "$1")" "$2" || return 1
+  if [ -r "/proc/$1/cmdline" ]; then a=$(tr '\0' ' ' < "/proc/$1/cmdline"); else a=$(ps -p "$1" -o args= 2>/dev/null); fi
+  # (watch as an argument of its own after the CLI: a hook script, or a name with "watch" inside it, isn't a watcher;
+  # a name that is just "watch" still matches)
+  case "$a " in *agent-mailbox*" watch "*) echo "$1" ;; *) return 1 ;; esac; }
 # rec_put <file> <key> <value> [<key> <value>]...: set those keys in a record in the state folder's run/ (one "key
 # value" per line), keeping its other lines. The new record is made in full first, written to a temp beside it, and
 # renamed over it only once that write succeeds, so a reader never sees half of one. Records are advisory
