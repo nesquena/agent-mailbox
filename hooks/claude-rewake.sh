@@ -141,13 +141,16 @@ if [ "$n" -ge 2 ]; then
           # staged, so of two hooks' errors the newer stays, whichever hook finishes last; a tie records nothing, so
           # the error is announced again rather than never)
           # ceiling: the times come from the temporary folder and the state folder, which can sit on file systems
-          # whose clocks or precision differ, and the check and the write are two steps; then an older error can
-          # still replace a newer hook's wake, and that error recurring isn't announced until the store's state
-          # changes again. Order by a counter kept under the store's lock if that's ever seen
+          # whose clocks or precision differ; some shells' test compares whole seconds (macOS /bin/sh, busybox), so
+          # of two errors staged in one second the first recorded stays; and the check and the write are two steps.
+          # Then an older error can still replace a newer hook's wake or error, and that error recurring isn't
+          # announced until the store's state changes again. Order by a counter kept under the store's lock if
+          # that's ever seen. Where the state folder can't take the staged time, the record gets the time it's
+          # written
           if [ -f "$each/wake.$j.err" ]; then
             : > "$d/now.$$"
             since "$d/error" "$each/wake.$j.err" "$d/now.$$" || since "$d/error.cleared" "$each/wake.$j.err" "$d/now.$$" ||
-              { cat "$each/wake.$j.err" > "$d/error.new.$$" && touch -r "$each/wake.$j.err" "$d/error.new.$$" &&
+              { cat "$each/wake.$j.err" > "$d/error.new.$$" && { touch -r "$each/wake.$j.err" "$d/error.new.$$" || :; } &&
                 mv -f "$d/error.new.$$" "$d/error" || rm -f "$d/error.new.$$"; }
             rm -f "$d/now.$$"
           fi

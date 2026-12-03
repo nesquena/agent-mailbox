@@ -5720,9 +5720,10 @@ else
     no "paused hook A reached finish checkpoint (error after a newer wake)" "$(cat "$T/ga.out" 2>/dev/null)"
     kill_tree "$pA"; wait "$pA" 2>/dev/null; mv "$C2.off" "$C2"
   fi
-  # (h) of two overlapping hooks' different errors, the newer one stays recorded even when the older hook finishes
-  #     last: hook A stages E1 (no config), hook B then stages E2 (an adapter that doesn't exist); A records, then B;
-  #     when the store fails with E1 again, that's announced
+  # (h) of two overlapping hooks' different errors, the newer one stays recorded whichever hook finishes first: hook A
+  #     stages E1 (no config), hook B stages E2 (an adapter that doesn't exist) a second later (a shell whose test
+  #     compares whole seconds can't order two in one second); A records, then B, and (h2) B, then A; when the store
+  #     fails with E1 again, that's announced
   for f in $(as rw list 2>/dev/null | sed 's#.*/##'); do echo "$f" >> "$RS/rewake/rw/r9@$S1/woke"; done
   for f in $(am2 list 2>/dev/null | sed 's#.*/##'); do echo "$f" >> "$RS/rewake/rw/r9@$S2/woke"; done
   mv "$C2" "$C2.off"
@@ -5730,6 +5731,7 @@ else
     "$T/ha.ready" "$T/ha.go" "$T/hb.ready" "$T/hb.go" "$T/ha.out" "$T/hb.out"
   rewake r9 RHOOK="$PH_A" PA_READY="$T/ha.ready" PA_GO="$T/ha.go" AGENT_MAILBOX_REWAKE_MAX=60 CCOUT="$T/ha.out" >/dev/null 2>&1 & pA=$!
   n=0; while [ $n -lt 150 ] && [ ! -f "$T/ha.ready" ]; do sleep 0.1; n=$((n+1)); done
+  sleep 1
   printf 'adapter=nosuchadapter\nstore=%s\nname=rw\n' "$T/store2" > "$C2"
   rewake r9 RHOOK="$PH_A" PA_READY="$T/hb.ready" PA_GO="$T/hb.go" AGENT_MAILBOX_REWAKE_MAX=60 CCOUT="$T/hb.out" >/dev/null 2>&1 & pB=$!
   n=0; while [ $n -lt 150 ] && [ ! -f "$T/hb.ready" ]; do sleep 0.1; n=$((n+1)); done
@@ -5742,6 +5744,29 @@ else
     expect "so the older error recurring is announced" 2 "can't go on" rewake r9 AGENT_MAILBOX_REWAKE_MAX=5
   else
     no "paused hooks A and B reached their finish checkpoints (two errors)" "$(cat "$T/ha.out" "$T/hb.out" 2>/dev/null)"
+    kill_tree "$pA"; kill_tree "$pB"; wait "$pA" "$pB" 2>/dev/null; rm -f "$C2"
+  fi
+  mv "$C2.off" "$C2"
+  for f in $(as rw list 2>/dev/null | sed 's#.*/##'); do echo "$f" >> "$RS/rewake/rw/r9@$S1/woke"; done
+  for f in $(am2 list 2>/dev/null | sed 's#.*/##'); do echo "$f" >> "$RS/rewake/rw/r9@$S2/woke"; done
+  mv "$C2" "$C2.off"
+  rm -f "$RS/rewake/rw/r9@$S1/pid" "$RS/rewake/rw/r9@$S2/pid" "$RS/rewake/rw/r9@$S2/error" "$RS/rewake/rw/r9@$S2/error.cleared" \
+    "$T/ha.ready" "$T/ha.go" "$T/hb.ready" "$T/hb.go" "$T/ha.out" "$T/hb.out"
+  rewake r9 RHOOK="$PH_A" PA_READY="$T/ha.ready" PA_GO="$T/ha.go" AGENT_MAILBOX_REWAKE_MAX=60 CCOUT="$T/ha.out" >/dev/null 2>&1 & pA=$!
+  n=0; while [ $n -lt 150 ] && [ ! -f "$T/ha.ready" ]; do sleep 0.1; n=$((n+1)); done
+  sleep 1
+  printf 'adapter=nosuchadapter\nstore=%s\nname=rw\n' "$T/store2" > "$C2"
+  rewake r9 RHOOK="$PH_A" PA_READY="$T/hb.ready" PA_GO="$T/hb.go" AGENT_MAILBOX_REWAKE_MAX=60 CCOUT="$T/hb.out" >/dev/null 2>&1 & pB=$!
+  n=0; while [ $n -lt 150 ] && [ ! -f "$T/hb.ready" ]; do sleep 0.1; n=$((n+1)); done
+  if [ -f "$T/ha.ready" ] && [ -f "$T/hb.ready" ]; then
+    : > "$T/hb.go"; wait "$pB"; : > "$T/ha.go"; wait "$pA"
+    grep -q nosuchadapter "$RS/rewake/rw/r9@$S2/error" 2>/dev/null &&
+      ok "of two overlapping hooks' errors the newer stays recorded when the older hook finishes last" ||
+      no "the older hook, finishing last, recorded its error over the newer one" "$(cat "$RS/rewake/rw/r9@$S2/error" 2>&1)"
+    rm -f "$C2"
+    expect "so the older error recurring is announced (h2)" 2 "can't go on" rewake r9 AGENT_MAILBOX_REWAKE_MAX=5
+  else
+    no "paused hooks A and B reached their finish checkpoints (two errors, h2)" "$(cat "$T/ha.out" "$T/hb.out" 2>/dev/null)"
     kill_tree "$pA"; kill_tree "$pB"; wait "$pA" "$pB" 2>/dev/null; rm -f "$C2"
   fi
   mv "$C2.off" "$C2"

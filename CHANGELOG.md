@@ -4,8 +4,7 @@
 
 - **With several stores, the Claude Code plugin's rewake hook now records a watcher error or new mail as delivered only
   after its wake notice is printed.** A hook killed before printing leaves the error or mail for the next run. When
-  hooks overlap, one no longer records another's pending mail or error, and the store keeps the newer hook's wake or
-  error rather than an older hook's error.
+  hooks overlap, one no longer records another's pending mail or error.
 - **The docs now say that agents sharing a state folder share key pins and the strict mark.** One agent's `trust`
   (or `trust --relax`) applies to all of them; `JOIN.md` ("Replacing your key") says how to give an agent its own state
   folder with `AGENT_MAILBOX_STATE`.
