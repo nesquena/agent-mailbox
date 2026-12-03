@@ -1803,7 +1803,7 @@ doctor)
         # a cli/ tree is the claude.ai zip, never a clone
         hfix="upload the latest release's claude-ai zip in its place"
       elif [ "$hsrc" = p ]; then
-        hfix="update the plugin (claude plugin marketplace update agent-mailbox && claude plugin update agent-mailbox@agent-mailbox, or on claude.ai if synced)"
+        hfix="update the plugin (claude plugin marketplace update agent-mailbox && claude plugin update agent-mailbox@agent-mailbox, run in the project with --scope project or --scope local for an install there, or on claude.ai if synced)"
       else
         # explicit --git-dir / --work-tree so git never walks up into an enclosing repo even if .git is damaged, printed
         # only when pd has a .git of its own (a dir, or a worktree's file) and clean leaves pd unchanged (no line break,

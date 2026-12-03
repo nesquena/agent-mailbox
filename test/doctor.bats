@@ -537,7 +537,7 @@ EOF
 EOF
   doctor CLAUDE_CONFIG_DIR="$cc"
   passes
-  has "^warn wake hook runs an older CLI at .*plug-old-bin/bin/agent-mailbox \(0\.1\.4; this CLI is $curver\): update the plugin \(claude plugin marketplace update agent-mailbox && claude plugin update agent-mailbox@agent-mailbox, or on claude\.ai if synced\)$"
+  has "^warn wake hook runs an older CLI at .*plug-old-bin/bin/agent-mailbox \(0\.1\.4; this CLI is $curver\): update the plugin \(claude plugin marketplace update agent-mailbox && claude plugin update agent-mailbox@agent-mailbox, run in the project with --scope project or --scope local for an install there, or on claude\.ai if synced\)$"
   has "^warn wake hook runs an older CLI at .*plug-old-cli/cli/agent-mailbox \(0\.1\.0; this CLI is $curver\): upload the latest release's claude-ai zip in its place$"
   lacks 'pull --ff-only'
 }
@@ -577,6 +577,20 @@ EOF
   cat > "$cc/plugins/installed_plugins.json" <<EOF
 {"version":2,"plugins":{"other@market":[{"scope":"user","installPath":"$other"}]}}
 EOF
+  doctor CLAUDE_CONFIG_DIR="$cc"
+  passes
+  lacks 'wake hook'
+}
+
+@test "a relative installPath is ignored, even where it resolves from the current folder" {
+  local cc="$T/cc-plug-rel" wd="$T/plug-rel-cwd"
+  mkdir -p "$cc/plugins" "$wd/rel/hooks" "$wd/rel/bin"
+  : > "$wd/rel/hooks/claude-rewake.sh"
+  printf '#!/bin/sh\nVERSION=0.1.0\n' > "$wd/rel/bin/agent-mailbox"
+  cat > "$cc/plugins/installed_plugins.json" <<EOF
+{"version":2,"plugins":{"agent-mailbox@agent-mailbox":[{"scope":"user","installPath":"rel"}]}}
+EOF
+  cd "$wd"
   doctor CLAUDE_CONFIG_DIR="$cc"
   passes
   lacks 'wake hook'
