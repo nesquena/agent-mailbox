@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **With the git adapter, the damaged-clone error and `docs/security.md` no longer say to check `sent` and send again
+  what's missing.** `sent` lists only mail that's still waiting, so that advice could send a second copy of mail the
+  recipient had already consumed. The error still says to remove the clone and run again, and that anything it hadn't
+  published goes with it.
+
 - **With the git adapter, a damaged local branch ref now stops sync with an error naming the ref and the clone, instead
   of clearing the clone's index and working files.** Only a truly unborn branch is still read as empty; a HEAD that
   isn't on the branch and names no readable commit also stops sync.
