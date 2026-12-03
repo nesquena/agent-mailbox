@@ -91,8 +91,9 @@ mine() {
 }
 # several stores: one run of this hook for each (its stdin this stop's input), its stderr kept; the first to exit 2
 # ends the others, and everything any of them said is passed on. A run whose parent is gone (this one, killed) stops
-# itself, as below. A run records the mail it woke for as pending; this hook adds it to that store's list only once it
-# has passed the wake on, so a stop in between wakes the session for it again rather than never
+# itself, as below. A run stages the mail or error it woke for beside its wake marker in this hook's temp folder;
+# this hook adds it to that store's state only once it has passed the wake on, so a stop in between wakes the session
+# for it again rather than never, and concurrent hooks never step on each other's pending mail or errors
 if [ "$n" -ge 2 ]; then
   # (in the temporary folder, so one a killed hook leaves is cleared as other temporary files are. Named under TMPDIR:
   # macOS's mktemp with no template ignores TMPDIR, and a sandbox that gives the hook its own TMPDIR denies the folder
@@ -117,23 +118,45 @@ if [ "$n" -ge 2 ]; then
   done < "$each/list"
   # (a run that's been waited for answers no more; one still running is stopped, then waited for. Any run that has
   # passed its commit point ignores TERM/INT/HUP, finishes writing its notice/pending file, and leaves $each/wake.$j,
-  # so finish always exits 2 and promotes that store's pending mail even if a stop signal hit the parent first — except
-  # when the shell Claude Code started this hook through is gone, where exiting 2 goes to no one and pending must stay
-  # unpromoted so the next run wakes)
+  # so finish always exits 2 and promotes that store's pending mail or error even if a stop signal hit the parent first
+  # — except when the shell Claude Code started this hook through is gone, where exiting 2 goes to no one and pending
+  # must stay unpromoted so the next run wakes)
+  # (since <record> <staged> <now>: the record is there and not older than the staged file, nor newer than <now>, a
+  # file made beside it as the check starts: only a clock that was ahead dates it later, and that one is ignored, so
+  # it can't silence every error to come)
+  since() { [ -e "$1" ] && ! [ "$1" -ot "$2" ] && ! [ "$1" -nt "$3" ]; }
   finish() { trap '' TERM INT HUP; fr=$1
     for k in $kids; do kill "${k%%:*}" 2>/dev/null; done
     for k in $kids; do wait "${k%%:*}" 2>/dev/null; done
     live "$top" || gone=1
     if [ -z "$gone" ]; then
+      for f in "$each"/err.*; do [ ! -s "$f" ] || cat "$f" >&2; done
       j=1; while [ "$j" -le "$i" ]; do
         if [ -f "$each/wake.$j" ]; then
           fr=2
           d=$(sed -n "${j}p" "$each/dirs")
-          [ ! -f "$d/pending" ] || { cat "$d/pending" >> "$d/woke" && rm -f "$d/pending"; }
+          [ ! -f "$each/wake.$j.pending" ] || cat "$each/wake.$j.pending" >> "$d/woke"
+          # (a staged error is recorded only if the store's error state hasn't changed since it was staged: a newer
+          # hook that cleared it with a wake, or recorded another, wins. The record keeps the time its error was
+          # staged, so of two hooks' errors the newer stays, whichever hook finishes last; a tie records nothing, so
+          # the error is announced again rather than never)
+          # ceiling: the times come from the temporary folder and the state folder, which can sit on file systems
+          # whose clocks or precision differ; some shells' test compares whole seconds (macOS /bin/sh, busybox), so
+          # of two errors staged in one second the first recorded stays; and the check and the write are two steps.
+          # Then an older error can still replace a newer hook's wake or error, and that error recurring isn't
+          # announced until the store's state changes again. Order by a counter kept under the store's lock if
+          # that's ever seen. Where the state folder can't take the staged time, the record gets the time it's
+          # written
+          if [ -f "$each/wake.$j.err" ]; then
+            : > "$d/now.$$"
+            since "$d/error" "$each/wake.$j.err" "$d/now.$$" || since "$d/error.cleared" "$each/wake.$j.err" "$d/now.$$" ||
+              { cat "$each/wake.$j.err" > "$d/error.new.$$" && { touch -r "$each/wake.$j.err" "$d/error.new.$$" || :; } &&
+                mv -f "$d/error.new.$$" "$d/error" || rm -f "$d/error.new.$$"; }
+            rm -f "$d/now.$$"
+          fi
         fi
         j=$((j+1))
       done
-      for f in "$each"/err.*; do [ ! -s "$f" ] || cat "$f" >&2; done
     fi
     rm -rf "$each"; exit "$fr"; }
   # (and once the shell Claude Code started this hook through is gone, as a single store's run stops then)
@@ -369,8 +392,6 @@ rm -f "$run/deadline"
 # (a stop between clearing held and the unclaim, one builtin's time, leaves the mutex, which the next hook clears after
 # a minute; clearing held after the unclaim instead would let cleanup remove a mutex another hook had just taken)
 printf '%s %s %s\n' $$ "$sid" "$ccpid" > "$run/pid.new" && mv -f "$run/pid.new" "$run/pid"; held=""; unclaim
-# (mail an earlier run left pending, never passed on, wakes the session again)
-rm -f "$run/pending"
 set -- --as "$name"; [ -z "$conf" ] || set -- --config "$conf" "$@"
 # word <text>: <text> as one shell word, quoted unless it's only characters the shell reads literally
 word() { case "$1" in (*[!A-Za-z0-9_./@%+:,-]*|'') printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")" ;; (*) printf '%s' "$1" ;; esac; }
@@ -450,16 +471,16 @@ while :; do
       # first, then recorded as woken for: KILL can't be ignored, so recording first would drop mail if killed then)
       commit_wake
       note last
-      rm -f "$run/error"
+      rm -f "$run/error"; touch "$run/error.cleared"
       printf '%s\n' "agent-mailbox: new mail for $name ($m). Read it: $(cmd) read" >&2
-      # (a run for one of several stores leaves it pending, for the hook that started it to add once it has passed the
-      # wake on)
-      if [ -n "$kid" ]; then printf '%s\n' "$new" > "$run/pending"; else printf '%s\n' "$new" >> "$run/woke"; fi
+      # (a run for one of several stores stages its list beside its wake marker in the parent's temp folder, so hooks
+      # never step on each other's pending mail and the parent records it only after passing the wake on)
+      if [ -n "$kid" ] && [ -n "$commit" ]; then printf '%s\n' "$new" > "$commit.pending"; else printf '%s\n' "$new" >> "$run/woke"; fi
       exit 2 ;;
     2)
       commit_wake
       note last
-      rm -f "$run/error"
+      rm -f "$run/error"; touch "$run/error.cleared"
       printf '%s\n' "agent-mailbox: the watcher for $name reached its daily limit with no new mail; it starts again at this turn's end." >&2
       exit 2 ;;
   esac
@@ -473,8 +494,11 @@ while :; do
   ek=$(printf '%s' "$err" | sed -E 's/[0-9]+([.:][0-9]+)* ?(tries|try|ms|milliseconds?|seconds?|s|minutes?|m)([^A-Za-z]|$)/N \2\3/g')
   if [ "$rc" -le 128 ] && [ "$ek" != "$(cat "$run/error" 2>/dev/null)" ]; then
     commit_wake
-    printf '%s' "$ek" > "$run/error"; note last
+    note last
     printf '%s\n' "agent-mailbox: the watcher for $name can't go on (exit $rc). See why: $(cmd) agents, or the watcher's last output in $(word "$run/out"). It keeps retrying quietly; tell your human." >&2
+    # (a run for one of several stores stages the error beside its wake marker in the parent's temp folder, so hooks
+    # never step on each other's pending error and the parent records it only after passing the wake on)
+    if [ -n "$kid" ] && [ -n "$commit" ]; then printf '%s' "$ek" > "$commit.err"; else printf '%s' "$ek" > "$run/error"; fi
     exit 2
   fi
   [ $(( $(date +%s) - start )) -lt "$max" ] || { commit_wake; note last
