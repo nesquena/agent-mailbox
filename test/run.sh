@@ -5626,7 +5626,61 @@ if command -v jq >/dev/null 2>&1; then echo "$sp r1 $dp" > "$R1/pid"; rm -f "$RS
     "$SH" "$P/hooks/claude-watch-guard.sh" | jq -r .reason)
   case "$g" in (*"is not running"*) ok "nor does the Stop guard count it" ;; (*) no "nor does the Stop guard count it" "$g" ;; esac
 else sk "nor does the Stop guard count it (no jq)"; fi
+# a lock naming a live hook-shaped process whose recorded start time differs (a reused pid) doesn't hold the lock or
+# satisfy the Stop guard; a lock with the live start time, or a 3-field lock with no start time, still does
+kill "$sp" 2>/dev/null; "$SH" -c 'sleep 60; :' claude-rewake.sh & sp=$!
+sp_s="" sp_b=""
+if [ -r "/proc/$sp/stat" ]; then
+  sp_s=$(cat "/proc/$sp/stat" 2>/dev/null); sp_s=${sp_s##*')'}
+  sp_s=$(printf '%s\n' "$sp_s" | awk '{ print $20 }')
+  sp_b=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
+  sp_start="$sp_s${sp_b:+ $sp_b}"
+else
+  sp_start=$(LC_ALL=C TZ=UTC0 ps -o lstart= -p "$sp" 2>/dev/null | tr -s ' ' | sed 's/^ //; s/ $//')
+fi
+echo "$sp r1 $$ Mon Jan 1 00:00:00 2024" > "$R1/pid"
+expect "a lock whose recorded start time differs doesn't hold the lock" 2 "daily limit with no new mail" rewake r1 AGENT_MAILBOX_REWAKE_MAX=5
+if command -v jq >/dev/null 2>&1; then echo "$sp r1 $$ Mon Jan 1 00:00:00 2024" > "$R1/pid"; rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid "$R1/declined" "$R1/last" "$R1/start"
+  g=$(printf '{"session_id":"r1"}' | env HOME="$W/home-rw" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_STATE= \
+    "$SH" "$P/hooks/claude-watch-guard.sh" | jq -r '.reason // empty')
+  case "$g" in (*"is not running"*) ok "nor does a lock whose start differs satisfy the Stop guard" ;; (*) no "nor does a lock whose start differs satisfy the Stop guard" "$g" ;; esac
+else sk "nor does a lock whose start differs satisfy the Stop guard (no jq)"; fi
+if [ -r "/proc/$sp/stat" ]; then
+  sp_diff="1${sp_b:+ $sp_b}"
+  echo "$sp r1 $$ $sp_diff" > "$R1/pid"
+  expect "a lock whose numeric /proc start differs doesn't hold the lock" 2 "daily limit with no new mail" rewake r1 AGENT_MAILBOX_REWAKE_MAX=5
+  if command -v jq >/dev/null 2>&1; then echo "$sp r1 $$ $sp_diff" > "$R1/pid"; rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid "$R1/declined" "$R1/last" "$R1/start"
+    g=$(printf '{"session_id":"r1"}' | env HOME="$W/home-rw" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_STATE= \
+      "$SH" "$P/hooks/claude-watch-guard.sh" | jq -r '.reason // empty')
+    case "$g" in (*"is not running"*) ok "nor does a lock whose numeric /proc start differs satisfy the Stop guard" ;; (*) no "nor does a lock whose numeric /proc start differs satisfy the Stop guard" "$g" ;; esac
+  else sk "nor does a lock whose numeric /proc start differs satisfy the Stop guard (no jq)"; fi
+else
+  sk "a lock whose numeric /proc start differs (no /proc here)"
+fi
+echo "$sp r1 $$ $sp_start" > "$R1/pid"
+expect "a lock with the live process's start time still holds the lock" 0 '^$' rewake r1 AGENT_MAILBOX_REWAKE_MAX=5
+if command -v jq >/dev/null 2>&1; then rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid "$R1/declined" "$R1/last" "$R1/start"
+  g=$(printf '{"session_id":"r1"}' | env HOME="$W/home-rw" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_STATE= \
+    "$SH" "$P/hooks/claude-watch-guard.sh" | jq -r '.reason // empty')
+  [ -z "$g" ] && ok "and a lock with the live start satisfies the Stop guard" || no "and a lock with the live start satisfies the Stop guard" "$g"
+else sk "and a lock with the live start satisfies the Stop guard (no jq)"; fi
+echo "$sp r1 $$" > "$R1/pid"
+expect "a 3-field lock without a start time still holds the lock" 0 '^$' rewake r1 AGENT_MAILBOX_REWAKE_MAX=5
+if command -v jq >/dev/null 2>&1; then rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid "$R1/declined" "$R1/last" "$R1/start"
+  g=$(printf '{"session_id":"r1"}' | env HOME="$W/home-rw" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_STATE= \
+    "$SH" "$P/hooks/claude-watch-guard.sh" | jq -r '.reason // empty')
+  [ -z "$g" ] && ok "and a 3-field lock satisfies the Stop guard" || no "and a 3-field lock satisfies the Stop guard" "$g"
+else sk "and a 3-field lock satisfies the Stop guard (no jq)"; fi
 kill "$sp" 2>/dev/null; rm -f "$R1/pid"
+# a real rewake hook writes its own start time (field 4+) into run/pid
+rewake r1 AGENT_MAILBOX_REWAKE_MAX=60 >/dev/null 2>&1 & rwl=$!
+if up "$R1/pid"; then
+  rw_nf=$(awk '{ print NF; exit }' "$R1/pid" 2>/dev/null)
+  [ "${rw_nf:-0}" -ge 4 ] && ok "claude-rewake.sh records its process start time in run/pid" ||
+    no "claude-rewake.sh didn't record start time in run/pid (NF=${rw_nf:-0})" "$(cat "$R1/pid" 2>&1)"
+  kill -TERM "$(cut -d' ' -f1 "$R1/pid" 2>/dev/null)" 2>/dev/null
+else no "claude-rewake.sh records its process start time in run/pid" "hook didn't write $R1/pid"; fi
+wait "$rwl" 2>/dev/null; rm -f "$R1/pid"
 # and mail arriving after that Claude Code is gone isn't counted as woken for: a stand-in Claude Code starts the hook
 # through a shell of its own, and dies (killed, and reaped) while that shell lives on
 # (an interactive session: its output a terminal. bgterm <pid file> <script>: the script started that way in the
@@ -5700,14 +5754,14 @@ if up "$R1/pid"; then
   mkdir -p "$T/plug/hooks"; ln -sf "$P/bin" "$T/plug/bin"; ln -sf "$P/adapters" "$T/plug/adapters"; PH="$T/plug/hooks/claude-rewake.sh"
   for pt in claim mine deadline before-pid after-pid; do
     awk -v pt="$pt" -v k='kill -TERM $$' '
-      pt == "before-pid" && /^printf .%s %s %s.n. \$\$ "\$sid"/ { print k }
+      pt == "before-pid" && /^printf .%s %s %s(%s)?.n. \$\$ "\$sid"/ { print k }
       { print }
       /^note\(\) / { print ": > \"$run/deadline.$$\"" }
       pt == "claim" && !c && /^if (! )?claim/ { c = 1 }
       pt == "claim" && c == 1 && /^fi$/ { print k; c = 2 }
       pt == "mine" && /^if mine; then/ { print k }
       pt == "deadline" && /^rm -f "\$run\/deadline"( |$)/ { print k }
-      pt == "after-pid" && /^printf .%s %s %s.n. \$\$ "\$sid"/ { print k }' "$P/hooks/claude-rewake.sh" > "$PH"
+      pt == "after-pid" && /^printf .%s %s %s(%s)?.n. \$\$ "\$sid"/ { print k }' "$P/hooks/claude-rewake.sh" > "$PH"
     if [ "$(grep -cx 'kill -TERM \$\$' "$PH")" != 1 ]; then no "the hook copy for a stop at '$pt' has its stop in place" "$(grep -n 'kill -TERM' "$PH")"; continue; fi
     rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid "$R1/pid" "$R1/claiming" "$R1"/deadline*; : > "$R1/deadline.1"
     out=$(rewake r1 RHOOK="$PH" AGENT_MAILBOX_REWAKE_MAX=60); rc=$?
