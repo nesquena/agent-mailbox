@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **With the git adapter, a missing local branch ref whose tracking ref still exists (or is unreadable) now stops sync
+  without clearing the clone's index or working files.** Before, sync treated the clone as unborn and silently dropped
+  any unpublished commit it held.
+
 - **A reused pid no longer counts as this agent's watcher, because `watch` records its process start time in its pid
   files and `doctor`, `watch`, and the Claude Code hooks check it.**
 

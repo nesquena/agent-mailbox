@@ -834,14 +834,24 @@ ad_sync() {
     ad_git rebase --abort >/dev/null 2>&1 || rm -rf "$AD_DIR/.git/rebase-merge" "$AD_DIR/.git/rebase-apply"; fi
   if as_h=$(ad_head_oid); then ad_git reset -q --hard "$as_h" 2>/dev/null
   else
-    # only a truly unborn branch is read as empty: the branch ref absent, and HEAD on it. The branch ref is classified
-    # first, so git's own HEAD read below can't follow a damaged one to another name
+    # only a truly unborn branch is read as empty: the branch ref absent, HEAD on it, and no tracking ref (no
+    # agent-mailbox path leaves refs/remotes/origin/<branch> present with refs/heads/<branch> absent). The branch ref
+    # is classified first, so git's own HEAD read below can't follow a damaged one to another name.
+    # ceiling: if both refs/heads/<branch> and refs/remotes/origin/<branch> were lost together (e.g. packed-refs
+    # deleted after gc) or an unpublished init lost its branch ref before the store ever had <branch>, this still
+    # reads as unborn
     ad_ref_state "refs/heads/$BRANCH"; as_rs=$?
     [ "$as_rs" != 2 ] || die "can't read this copy's branch ref refs/heads/$BRANCH in $AD_DIR${rs_err:+ ($rs_err)}"
     as_href=$(ad_git symbolic-ref -q HEAD 2>/dev/null)
     [ "$as_href" = "refs/heads/$BRANCH" ] ||
       die "this copy's HEAD in $AD_DIR isn't on refs/heads/$BRANCH${as_href:+ (it points at $as_href)}"
     [ "$as_rs" = 1 ] || die "can't read this copy's branch ref refs/heads/$BRANCH in $AD_DIR"
+    ad_tracking_ref; as_tr=$?
+    case $as_tr in
+      (0) die "this copy's branch ref refs/heads/$BRANCH is missing in $AD_DIR though its tracking ref refs/remotes/origin/$BRANCH exists: remove the clone and run again; anything it hadn't published goes with it" ;;
+      (1) ;;
+      (*) die "can't read this copy's tracking ref refs/remotes/origin/$BRANCH in $AD_DIR${tr_err:+ ($tr_err)}" ;;
+    esac
     as_h=""; ad_git read-tree --empty 2>/dev/null || rm -f "$AD_DIR/.git/index"
   fi
   # (-x: files the store's own .gitignore names are debris too)

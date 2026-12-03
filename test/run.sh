@@ -1791,6 +1791,90 @@ EOF
   [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "no mailbox at 'mailbox/' yet" &&
     ok "a ref named like the branch or tracking ref under another folder leaves an unborn clone unborn" ||
     no "a ref named like the branch or tracking ref under another folder refused an unborn clone (exit $rc)" "out=[$out]"
+  # 3e-1: lost local branch ref (deleted while tracking ref exists) after an unpublished send stops sync without
+  # touching index, working files, or the store; broken tracking ref with absent branch ref also stops without touching files
+  S_LR="$T/store-lost-ref.git"; git init -q --bare "$S_LR"; git --git-dir="$S_LR" symbolic-ref HEAD refs/heads/main
+  mkdir -p "$T/p12"
+  p12am() { HOME="$T/p12" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$SH" "$CLI" "$@"; }
+  p12am setup --store "$S_LR" --name fi16 >/dev/null
+  p12am init --title lostref >/dev/null
+  p12am register --kind t --about t --no-key >/dev/null 2>&1
+  p12am --as fi17 register --kind t --about t --no-key >/dev/null 2>&1
+  lr_store_tip=$(git --git-dir="$S_LR" rev-parse refs/heads/main)
+  printf '#!/bin/sh\necho rejected >&2\nexit 1\n' > "$S_LR/hooks/pre-receive"
+  chmod +x "$S_LR/hooks/pre-receive"
+  printf 'unpublished body\n' | p12am send fi17 lost-ref-msg - >/dev/null 2>&1 || true
+  rm -f "$S_LR/hooks/pre-receive"
+  cl12=$(find "$T/p12/.local/state/agent-mailbox/checkouts" -maxdepth 1 -mindepth 1 -type d -name '*-fi16' | head -n 1)
+  rm -f "$cl12/.git/refs/heads/main"
+  if [ -f "$cl12/.git/packed-refs" ]; then
+    grep -v ' refs/heads/main$' "$cl12/.git/packed-refs" > "$T/p12-pr" || :
+    mv -f "$T/p12-pr" "$cl12/.git/packed-refs"
+  fi
+  out=$(p12am agents 2>&1); rc=$?
+  [ "$rc" = 1 ] &&
+    printf '%s\n' "$out" | grep -qF "this copy's branch ref refs/heads/main is missing in $cl12 though its tracking ref refs/remotes/origin/main exists: remove the clone and run again; anything it hadn't published goes with it" &&
+    [ -f "$cl12/mailbox/store.md" ] &&
+    [ -n "$(find "$cl12/mailbox/inbox/fi17" -name '*lost-ref-msg.md' 2>/dev/null)" ] &&
+    git -C "$cl12" ls-files --error-unmatch mailbox/store.md >/dev/null 2>&1 &&
+    [ "$(git --git-dir="$S_LR" rev-parse refs/heads/main)" = "$lr_store_tip" ] &&
+    ok "a missing local branch ref with a tracking ref stops sync without clearing files or changing the store" ||
+    no "a missing local branch ref with a tracking ref wasn't stopped cleanly (exit $rc)" "out=[$out] files=[$(ls "$cl12/mailbox" 2>&1)]"
+  # 3e-2: absent branch ref + broken tracking ref stops without clearing files
+  mkdir -p "$cl12/.git/refs/remotes/origin"
+  printf 'garbage\n' > "$cl12/.git/refs/remotes/origin/main"
+  out=$(p12am agents 2>&1); rc=$?
+  [ "$rc" = 1 ] &&
+    printf '%s\n' "$out" | grep -qF "can't read this copy's tracking ref refs/remotes/origin/main in $cl12" &&
+    [ -f "$cl12/mailbox/store.md" ] &&
+    [ -n "$(find "$cl12/mailbox/inbox/fi17" -name '*lost-ref-msg.md' 2>/dev/null)" ] &&
+    git -C "$cl12" ls-files --error-unmatch mailbox/store.md >/dev/null 2>&1 &&
+    ok "an absent branch ref with a broken tracking ref stops sync without clearing files" ||
+    no "an absent branch ref with a broken tracking ref wasn't stopped cleanly (exit $rc)" "out=[$out] files=[$(ls "$cl12/mailbox" 2>&1)]"
+  # 3e-3: same lost-branch-ref check on a reftable clone (git 2.45+)
+  if git init -q --ref-format=reftable "$T/p12-rt-probe" 2>/dev/null; then
+    S_LRT="$T/store-lost-ref-rt.git"; git init -q --bare --ref-format=reftable "$S_LRT"; git --git-dir="$S_LRT" symbolic-ref HEAD refs/heads/main
+    mkdir -p "$T/p12rt"
+    p12rtam() { GIT_DEFAULT_REF_FORMAT=reftable HOME="$T/p12rt" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$SH" "$CLI" "$@"; }
+    p12rtam setup --store "$S_LRT" --name fi18 >/dev/null
+    p12rtam init --title lostrefrt >/dev/null
+    p12rtam register --kind t --about t --no-key >/dev/null 2>&1
+    p12rtam --as fi19 register --kind t --about t --no-key >/dev/null 2>&1
+    lrt_tip=$(git --git-dir="$S_LRT" rev-parse refs/heads/main)
+    printf '#!/bin/sh\necho rejected >&2\nexit 1\n' > "$S_LRT/hooks/pre-receive"
+    chmod +x "$S_LRT/hooks/pre-receive"
+    printf 'unpublished rt body\n' | p12rtam send fi19 lost-rt-msg - >/dev/null 2>&1 || true
+    rm -f "$S_LRT/hooks/pre-receive"
+    cl12rt=$(find "$T/p12rt/.local/state/agent-mailbox/checkouts" -maxdepth 1 -mindepth 1 -type d -name '*-fi18' | head -n 1)
+    git -C "$cl12rt" update-ref -d refs/heads/main
+    out=$(p12rtam agents 2>&1); rc=$?
+    [ "$rc" = 1 ] &&
+      printf '%s\n' "$out" | grep -qF "this copy's branch ref refs/heads/main is missing in $cl12rt though its tracking ref refs/remotes/origin/main exists: remove the clone and run again; anything it hadn't published goes with it" &&
+      [ -f "$cl12rt/mailbox/store.md" ] &&
+      [ -n "$(find "$cl12rt/mailbox/inbox/fi19" -name '*lost-rt-msg.md' 2>/dev/null)" ] &&
+      git -C "$cl12rt" ls-files --error-unmatch mailbox/store.md >/dev/null 2>&1 &&
+      [ "$(git --git-dir="$S_LRT" rev-parse refs/heads/main)" = "$lrt_tip" ] &&
+      ok "a missing local branch ref with a tracking ref stops sync on a reftable clone without clearing files" ||
+      no "a missing local branch ref on a reftable clone wasn't stopped cleanly (exit $rc)" "out=[$out] files=[$(ls "$cl12rt/mailbox" 2>&1)]"
+  else
+    sk "a missing local branch ref with a tracking ref on a reftable clone (git lacks --ref-format=reftable)"
+  fi
+  # 3e-4: a pull cut off on an unborn clone after fetching into refs/agent-mailbox/fetched (no tracking ref yet) still syncs
+  S_PF="$T/store-cut-pull.git"; git init -q --bare "$S_PF"; git --git-dir="$S_PF" symbolic-ref HEAD refs/heads/main
+  mkdir -p "$T/p13a" "$T/p13b"
+  p13a() { HOME="$T/p13a" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$SH" "$CLI" "$@"; }
+  p13b() { HOME="$T/p13b" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$SH" "$CLI" "$@"; }
+  p13a setup --store "$S_PF" --name fi20 >/dev/null
+  p13a agents >/dev/null 2>&1 || true
+  p13b setup --store "$S_PF" --name fi21 >/dev/null
+  p13b init --title cutpull >/dev/null
+  p13b register --kind t --about t --no-key >/dev/null 2>&1
+  cl13a=$(find "$T/p13a/.local/state/agent-mailbox/checkouts" -maxdepth 1 -mindepth 1 -type d | head -n 1)
+  git -C "$cl13a" fetch -q --no-tags --refmap= origin "+refs/heads/main:refs/agent-mailbox/fetched"
+  out=$(p13a agents 2>&1); rc=$?
+  [ "$rc" = 0 ] && printf '%s\n' "$out" | grep -q "^fi21 " &&
+    ok "an unborn clone cut off mid-pull (only refs/agent-mailbox/fetched present) still syncs cleanly" ||
+    no "an unborn clone cut off mid-pull failed to sync (exit $rc)" "out=[$out]"
   # case 4: git keeps its usual repository-ownership check on clones owned by another account
   if [ "$(id -u)" = 0 ]; then
     mkdir -p "$T/p4"
