@@ -3042,6 +3042,74 @@ EOF
     ok "watch TERMed during retry ad_pull exits 130 without retrying push" ||
     no "watch TERMed during retry ad_pull misbehaved (rc=$rc pushes=$np pulled=$(ls "$T/wp/pulled" 2>&1))" "$out"
   as sp1 agents >/dev/null 2>&1
+  # 17. ad_pull refuses an unreadable or broken tracking ref (garbage, empty, dangling symref/symlink, missing object,
+  #     tree, or transient git read failure) with exit 1 naming the clone, never treating it as a first sync over a rewind
+  git init -q --bare "$T/tr.git"; git --git-dir="$T/tr.git" symbolic-ref HEAD refs/heads/main
+  for a in tr1 tr2; do as $a setup --store "$T/tr.git" --name $a >/dev/null; done
+  expect "true first sync (init on empty store with no tracking ref yet) still succeeds" 0 "initialized a mailbox" as tr1 init
+  for a in tr1 tr2; do as $a register --kind t --about t --no-key >/dev/null 2>&1; done
+  as tr1 send tr2 t1 "$T/m" >/dev/null 2>&1; trc1=$(git --git-dir="$T/tr.git" rev-parse refs/heads/main)
+  as tr1 send tr2 t2 "$T/m" >/dev/null 2>&1; trc2=$(git --git-dir="$T/tr.git" rev-parse refs/heads/main)
+  as tr2 list >/dev/null 2>&1
+  trcl=$(find "$W/home-tr2/.local/state/agent-mailbox/checkouts" -maxdepth 1 -mindepth 1 -type d | head -n 1)
+  tr_tree=$(git -C "$trcl" rev-parse HEAD^{tree})
+  tr_reset() {
+    git --git-dir="$T/tr.git" update-ref refs/heads/main "$trc1"
+    rm -f "$trcl/.git/refs/remotes/origin/main"
+    git -C "$trcl" reset -q --hard "$trc2"
+    git -C "$trcl" update-ref refs/remotes/origin/main "$trc2"
+  }
+  for tr_kind in garbage empty dangling-symref dangling-symlink missing-obj tree; do
+    tr_reset
+    tr_rf="$trcl/.git/refs/remotes/origin/main"
+    case $tr_kind in
+      (garbage) echo garbage > "$tr_rf" ;;
+      (empty) : > "$tr_rf" ;;
+      (dangling-symref) echo 'ref: refs/remotes/origin/nope' > "$tr_rf" ;;
+      (dangling-symlink) rm -f "$tr_rf"; ln -s nowhere "$tr_rf" ;;
+      (missing-obj) echo 1111111111111111111111111111111111111111 > "$tr_rf" ;;
+      (tree) git -C "$trcl" update-ref --no-deref refs/remotes/origin/main "$tr_tree" ;;
+    esac
+    out=$(as tr2 send tr1 "t-$tr_kind" "$T/m" 2>&1); rc=$?
+    trtip=$(git --git-dir="$T/tr.git" rev-parse refs/heads/main)
+    if [ "$rc" = 1 ] && [ "$trtip" = "$trc1" ] &&
+       printf '%s\n' "$out" | grep -qF "can't read this copy's tracking ref refs/remotes/origin/main in $trcl"; then
+      ok "ad_pull refuses $tr_kind tracking ref with exit 1 naming the clone and keeps rewind"
+    else
+      no "ad_pull mishandled $tr_kind tracking ref (rc=$rc tip=$trtip want=$trc1)" "$out"
+    fi
+  done
+  # transient git error when reading tracking ref: must refuse with exit 1, never republish dropped trc2
+  tr_reset
+  mkdir -p "$T/trwrap"; rm -f "$T/trwrap/fired"
+  cat > "$T/trwrap/git" <<EOF
+#!/bin/sh
+case " \$* " in
+  (*" for-each-ref "*" refs/remotes/origin/main "*|*" show-ref -q --verify refs/remotes/origin/main "*)
+    if [ ! -f "$T/trwrap/fired" ]; then : > "$T/trwrap/fired"; echo "fatal: simulated transient error" >&2; exit 128; fi ;;
+esac
+exec '$REAL_GIT' "\$@"
+EOF
+  chmod +x "$T/trwrap/git"
+  out=$(HOME="$W/home-tr2" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+    AGENT_MAILBOX_NAME= PATH="$T/trwrap:$T/fast:$PATH" "$SH" "$CLI" send tr1 t-transient "$T/m" 2>&1); rc=$?
+  trtip=$(git --git-dir="$T/tr.git" rev-parse refs/heads/main)
+  if [ -f "$T/trwrap/fired" ] && [ "$rc" = 1 ] && [ "$trtip" = "$trc1" ] &&
+     printf '%s\n' "$out" | grep -qF "can't read this copy's tracking ref refs/remotes/origin/main in $trcl"; then
+    ok "ad_pull refuses transient tracking-ref read error with exit 1 naming the clone and keeps rewind"
+  else
+    no "ad_pull mishandled transient tracking-ref error (rc=$rc tip=$trtip want=$trc1 fired=$(ls "$T/trwrap/fired" 2>&1))" "$out"
+  fi
+  # control: healthy tracking ref spots the rewind, drops trc2, and sends cleanly
+  tr_reset
+  out=$(as tr2 send tr1 t-ctrl "$T/m" 2>&1); rc=$?
+  trtip=$(git --git-dir="$T/tr.git" rev-parse refs/heads/main)
+  if [ "$rc" = 0 ] && printf '%s\n' "$out" | grep -q "the store's branch was rewound" &&
+     ! git --git-dir="$T/tr.git" merge-base --is-ancestor "$trc2" "$trtip"; then
+    ok "control rewind with healthy tracking ref drops rewound commit and sends cleanly"
+  else
+    no "control rewind with healthy tracking ref misbehaved (rc=$rc tip=$trtip)" "$out"
+  fi
   }
   section git-signal-push sec_git_signal_push git
 

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **With the git adapter, a corrupt or unreadable local tracking ref now fails clearly (naming the clone and how to
+  recover) instead of being treated as a first sync.** A broken tracking ref or transient git ref-read error can no
+  longer hide a store branch rewind and republish dropped commits.
 - **With the git adapter, a push no longer skips its rewind check when the check itself fails.** If git can't read the
   clone's record of the store's branch when the push runs, the push may only create the branch, never move it; if git
   can't tell whether that record is an ancestor of the commit being pushed, the command stops with exit 4 (130 when
