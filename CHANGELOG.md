@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **With several stores, the Claude Code plugin's rewake hook now records a watcher error or new mail as delivered only
+  after its wake notice is printed.** A hook killed before printing leaves the error or mail for the next run. When
+  hooks overlap, one no longer records another's pending mail or error.
+
 - **With the git adapter, a push no longer skips its rewind check when the check itself fails.** If git can't read the
   clone's record of the store's branch when the push runs, the push may only create the branch, never move it; if git
   can't tell whether that record is an ancestor of the commit being pushed, the command stops with exit 4 (130 when
