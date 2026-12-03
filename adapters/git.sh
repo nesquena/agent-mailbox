@@ -88,6 +88,10 @@ ad_ref_state() {
     rs_err="$rs_ref is listed in packed-refs but cannot be resolved"
     return 2
   fi
+  if ad_git rev-parse -q --verify "$rs_ref" >/dev/null 2>&1; then
+    rs_err="$rs_ref names an object that can't be read"
+    return 2
+  fi
   return 1
 }
 # ad_tracking_ref: classify refs/remotes/origin/$BRANCH using ad_ref_state, exposing tr_oid, tr_err and tr_ref
@@ -827,24 +831,15 @@ ad_sync() {
     ad_git rebase --abort >/dev/null 2>&1 || rm -rf "$AD_DIR/.git/rebase-merge" "$AD_DIR/.git/rebase-apply"; fi
   if as_h=$(ad_head_oid); then ad_git reset -q --hard "$as_h" 2>/dev/null
   else
-    as_href=$(ad_git symbolic-ref --no-recurse -q HEAD 2>/dev/null); as_hrc=$?
-    # a git without --no-recurse (exit 129) predates reftable, so HEAD is a file: read its own target, since a recursive
-    # lookup would follow a damaged branch ref to the ref it names
-    if [ "$as_hrc" = 129 ]; then
-      as_href=$(sed -n '1s/^ref: //p' "$AD_DIR/.git/HEAD" 2>/dev/null); as_hrc=1; [ -z "$as_href" ] || as_hrc=0
-    fi
-    case "$as_hrc:$as_href" in
-      ("0:refs/heads/$BRANCH")
-        ad_ref_state "$as_href"; as_rs=$?
-        if [ "$as_rs" = 1 ]; then
-          as_h=""; ad_git read-tree --empty 2>/dev/null || rm -f "$AD_DIR/.git/index"
-        else
-          die "can't read this copy's branch ref $as_href in $AD_DIR${rs_err:+ ($rs_err)}"
-        fi ;;
-      (0:*) die "this copy's HEAD in $AD_DIR points at $as_href, not refs/heads/$BRANCH" ;;
-      (1:) die "can't read this copy's HEAD in $AD_DIR (it names a commit that can't be read)" ;;
-      (*) die "can't read this copy's HEAD in $AD_DIR (git symbolic-ref exited $as_hrc)" ;;
-    esac
+    # only a truly unborn branch is read as empty: the branch ref absent, and HEAD on it. The branch ref is classified
+    # first, so git's own HEAD read below can't follow a damaged one to another name
+    ad_ref_state "refs/heads/$BRANCH"; as_rs=$?
+    [ "$as_rs" != 2 ] || die "can't read this copy's branch ref refs/heads/$BRANCH in $AD_DIR${rs_err:+ ($rs_err)}"
+    as_href=$(ad_git symbolic-ref -q HEAD 2>/dev/null)
+    [ "$as_href" = "refs/heads/$BRANCH" ] ||
+      die "this copy's HEAD in $AD_DIR isn't on refs/heads/$BRANCH${as_href:+ (it points at $as_href)}"
+    [ "$as_rs" = 1 ] || die "can't read this copy's branch ref refs/heads/$BRANCH in $AD_DIR"
+    as_h=""; ad_git read-tree --empty 2>/dev/null || rm -f "$AD_DIR/.git/index"
   fi
   # (-x: files the store's own .gitignore names are debris too)
   ad_git clean -fdqx -- "$ROOT" 2>/dev/null

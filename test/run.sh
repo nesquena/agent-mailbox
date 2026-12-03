@@ -1727,13 +1727,13 @@ EOF
   p7_reset loose; git -C "$cl7" symbolic-ref HEAD refs/heads/other
   out=$(p7am list 2>&1); rc=$?
   git -C "$cl7" symbolic-ref HEAD refs/heads/main
-  [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -qF "this copy's HEAD in $cl7 points at refs/heads/other, not refs/heads/main" && p7_intact &&
+  [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -qF "this copy's HEAD in $cl7 isn't on refs/heads/main (it points at refs/heads/other)" && p7_intact &&
     ok "HEAD on another branch stops sync naming it, without touching files" ||
     no "HEAD on another branch was read as unborn or misreported (exit $rc)" "out=[$out] files=[$(ls "$cl7/mailbox" 2>&1)]"
   p7_reset loose; printf '2222222222222222222222222222222222222222\n' > "$cl7/.git/HEAD"
   out=$(p7am list 2>&1); rc=$?
   printf 'ref: refs/heads/main\n' > "$cl7/.git/HEAD"
-  [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -qF "can't read this copy's HEAD in $cl7 (it names a commit that can't be read)" && p7_intact &&
+  [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -qF "this copy's HEAD in $cl7 isn't on refs/heads/main" && p7_intact &&
     ok "a detached HEAD at a missing commit stops sync without touching files" ||
     no "a detached HEAD at a missing commit was read as unborn or misreported (exit $rc)" "out=[$out] files=[$(ls "$cl7/mailbox" 2>&1)]"
   p7_reset loose
@@ -1751,6 +1751,27 @@ EOF
     ok "a genuinely unborn clone with staged leftovers still clears them and works (even under GIT_TRACE=1)" ||
     no "a genuinely unborn clone didn't clear staged leftovers (exit $rc)" "out=[$(printf '%s\n' "$out" | grep -v '^[0-9:. ]*trace' | head -n 5)]"
   expect "and init still succeeds on that genuinely unborn clone" 0 "initialized a mailbox at 'mailbox/'" p8am init --title fresh
+  # 3d-8: an unborn clone whose HEAD git reads as a symref but isn't written "ref: <name>" (a symlink, as
+  # core.preferSymlinkRefs writes it, or "ref:" with no space) is still unborn, with or without symbolic-ref --no-recurse
+  for ub_case in symlink:new symlink:old nospace:new nospace:old; do
+    ub_kind=${ub_case%:*} ub_git=${ub_case#*:}
+    S_UB3="$T/store-unborn-$ub_kind-$ub_git.git"; git init -q --bare "$S_UB3"; git --git-dir="$S_UB3" symbolic-ref HEAD refs/heads/main
+    mkdir -p "$T/p9-$ub_kind-$ub_git"
+    p9am() { HOME="$T/p9-$ub_kind-$ub_git" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$SH" "$CLI" "$@"; }
+    p9am setup --store "$S_UB3" --name fi13 >/dev/null
+    p9am agents >/dev/null 2>&1 || true
+    cl9=$(find "$T/p9-$ub_kind-$ub_git/.local/state/agent-mailbox/checkouts" -maxdepth 1 -mindepth 1 -type d | head -n 1)
+    rm -f "$cl9/.git/HEAD"
+    case $ub_kind in
+      (symlink) ln -s refs/heads/main "$cl9/.git/HEAD" ;;
+      (nospace) printf 'ref:refs/heads/main\n' > "$cl9/.git/HEAD" ;;
+    esac
+    ub_path=$PATH; [ "$ub_git" = new ] || ub_path="$T/p7old:$PATH"
+    out=$(PATH="$ub_path" p9am agents 2>&1); rc=$?
+    [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "no mailbox at 'mailbox/' yet" &&
+      ok "an unborn clone with a $ub_kind HEAD is still unborn ($ub_git git)" ||
+      no "an unborn clone with a $ub_kind HEAD was refused ($ub_git git, exit $rc)" "out=[$out]"
+  done
   # case 4: git keeps its usual repository-ownership check on clones owned by another account
   if [ "$(id -u)" = 0 ]; then
     mkdir -p "$T/p4"
@@ -4609,6 +4630,23 @@ exec "%s" "$@"
     [ "$(cat "$Crta/.git/HEAD" 2>/dev/null)" = "ref: refs/heads/.invalid" ] && [ "$ho_rt" = "$rt_tip" ] &&
       ok "(keeps working) ad_head_oid resolves detached HEAD on a reftable clone" ||
       no "ad_head_oid failed on reftable detached HEAD" "head=$(cat "$Crta/.git/HEAD" 2>/dev/null) got=$ho_rt want=$rt_tip"
+    # a reftable branch ref naming a missing commit has no file and no packed-refs line: sync still stops on it,
+    # leaving the clone's files, rather than reading the branch as unborn
+    rt_tree=$(git -C "$Crta" rev-parse "$rt_tip^{tree}")
+    rt_gone=$(git -C "$Crta" commit-tree "$rt_tree" -p "$rt_tip" -m gone)
+    git -C "$Crta" update-ref refs/heads/main "$rt_gone"
+    rt_obj="$Crta/.git/objects/$(printf '%s' "$rt_gone" | cut -c1-2)/$(printf '%s' "$rt_gone" | cut -c3-)"
+    if [ -f "$rt_obj" ] && rm -f "$rt_obj" && [ ! -e "$Crta/.git/refs/heads/main" ]; then
+      out=$(env GIT_DEFAULT_REF_FORMAT=reftable HOME="$W/home-rta" "$SH" "$CLI" list 2>&1); rc=$?
+      [ "$rc" = 1 ] &&
+        printf '%s\n' "$out" | grep -qF "can't read this copy's branch ref refs/heads/main in $Crta (refs/heads/main names an object that can't be read)" &&
+        [ -d "$Crta/mailbox/inbox" ] &&
+        ok "a reftable branch ref naming a missing commit stops sync without touching files" ||
+        no "a reftable branch ref naming a missing commit was read as unborn or misreported (exit $rc)" "out=[$out] files=[$(ls "$Crta/mailbox" 2>&1)]"
+    else
+      no "the reftable missing-commit setup didn't hold" "obj=$rt_obj loose-ref=$(ls "$Crta/.git/refs/heads" 2>&1)"
+    fi
+    git -C "$Crta" update-ref refs/heads/main "$rt_tip"
   else
     sk "(keeps working) reftable clone (requires git 2.45+ with reftable support)"
   fi
