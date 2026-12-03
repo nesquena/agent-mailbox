@@ -2,8 +2,11 @@
 
 ## Unreleased
 
-- **`doctor` now also checks Claude Code plugin installs (`plugins/installed_plugins.json`), warning with plugin update
-  instructions when a plugin's wake hook runs an older CLI and deduplicating hooks that point to the same CLI.** (#228)
+- **`doctor` now also checks the wake hook of a Claude Code plugin install (`plugins/installed_plugins.json`), warning
+  with update instructions when it runs an older CLI.** A plugin from a local directory marketplace runs from that
+  folder, which doctor doesn't read. The plugin update instructions here and in the README now name `--scope user`, and
+  `--scope project` or `--scope local` for an install in a project: without it, an update can pick another scope's
+  install. (#228)
 
 - **With the git adapter, a broken or unreadable local tracking ref now stops the command with an error naming the ref
   and the clone.** Before, a dangling ref or a failed read was taken as a first sync, which could miss a rewind of the

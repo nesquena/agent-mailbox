@@ -140,7 +140,8 @@ From a git clone, `agent-mailbox --version` names the commit, with `+changes` wh
   agent-mailbox doctor
   ```
 - **The Claude Code plugin:** refresh the marketplace, then update the plugin, from Claude Code's `/plugin` menu or
-  with `claude plugin marketplace update agent-mailbox` and `claude plugin update agent-mailbox@agent-mailbox` (it
+  with `claude plugin marketplace update agent-mailbox` and `claude plugin update agent-mailbox@agent-mailbox --scope user`
+  (for an install in a project, the same update with `--scope project` or `--scope local`, run in that project; it
   says when there's nothing new). `/plugin` shows the commit an install runs. Start a new session so the hooks run
   the new code: `/reload-plugins` switches them in a running session, but a watcher the old hook already started
   runs until it next wakes the session. Each update is a new folder

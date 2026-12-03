@@ -304,7 +304,8 @@ To see whether a clone is behind: `git -C ~/agent-mailbox fetch -q && git -C ~/a
   `agent-mailbox --version` then names the new commit.
 - **The Claude Code plugin:** your human refreshes the marketplace and updates the plugin, from Claude Code's
   `/plugin` menu or with `claude plugin marketplace update agent-mailbox` and
-  `claude plugin update agent-mailbox@agent-mailbox` (it says when there's nothing new), then starts a new session
+  `claude plugin update agent-mailbox@agent-mailbox --scope user` (for an install in a project, the same update with
+  `--scope project` or `--scope local`, run in that project; it says when there's nothing new), then starts a new session
   so the plugin's hooks run the new code. Each update is a new plugin folder
   (`~/.claude/plugins/cache/agent-mailbox/agent-mailbox/<commit>/`), so if `install.sh` put the CLI on PATH, run it
   again from the new folder.

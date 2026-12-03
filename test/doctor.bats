@@ -537,7 +537,7 @@ EOF
 EOF
   doctor CLAUDE_CONFIG_DIR="$cc"
   passes
-  has "^warn wake hook runs an older CLI at .*plug-old-bin/bin/agent-mailbox \(0\.1\.4; this CLI is $curver\): update the plugin \(claude plugin marketplace update agent-mailbox && claude plugin update agent-mailbox@agent-mailbox, run in the project with --scope project or --scope local for an install there, or on claude\.ai if synced\)$"
+  has "^warn wake hook runs an older CLI at .*plug-old-bin/bin/agent-mailbox \(0\.1\.4; this CLI is $curver\): update the plugin: claude plugin marketplace update agent-mailbox, then claude plugin update agent-mailbox@agent-mailbox --scope user, and for an install in a project the same update with --scope project or --scope local, run in that project \(installed_plugins\.json lists them\); or on claude\.ai if synced$"
   has "^warn wake hook runs an older CLI at .*plug-old-cli/cli/agent-mailbox \(0\.1\.0; this CLI is $curver\): upload the latest release's claude-ai zip in its place$"
   lacks 'pull --ff-only'
 }
@@ -630,5 +630,5 @@ EOF
   doctor CLAUDE_CONFIG_DIR="$cc"
   passes
   [ "$(printf '%s\n' "$output" | grep -c 'wake hook')" -eq 1 ]
-  has "^warn wake hook runs an older CLI at .*plug-dedup/bin/agent-mailbox \(0\.1\.4; this CLI is $curver\): update the plugin "
+  has "^warn wake hook runs an older CLI at .*plug-dedup/bin/agent-mailbox \(0\.1\.4; this CLI is $curver\): update the plugin: "
 }

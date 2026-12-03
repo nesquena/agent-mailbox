@@ -1753,7 +1753,9 @@ doctor)
   # (read-only and local: never executes the hook, target CLI, or git in hook folders; never changes doctor's exit status)
   # ceiling: plain-text scans of the user's settings files (absolute hooks/claude-rewake.sh paths) and
   # plugins/installed_plugins.json ("installPath" strings without JSON escapes); paths with $HOME or ~, project or
-  # managed settings, and enabledPlugins/scope filtering aren't parsed; parse the JSON if those setups need covering
+  # managed settings, and enabledPlugins/scope filtering aren't parsed; parse the JSON if those setups need covering.
+  # A plugin from a local directory marketplace runs from that folder, not its installPath, so doctor reports the cached
+  # copy there
   cdir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
   hook_list=$(
     {
@@ -1803,7 +1805,7 @@ doctor)
         # a cli/ tree is the claude.ai zip, never a clone
         hfix="upload the latest release's claude-ai zip in its place"
       elif [ "$hsrc" = p ]; then
-        hfix="update the plugin (claude plugin marketplace update agent-mailbox && claude plugin update agent-mailbox@agent-mailbox, run in the project with --scope project or --scope local for an install there, or on claude.ai if synced)"
+        hfix="update the plugin: claude plugin marketplace update agent-mailbox, then claude plugin update agent-mailbox@agent-mailbox --scope user, and for an install in a project the same update with --scope project or --scope local, run in that project (installed_plugins.json lists them); or on claude.ai if synced"
       else
         # explicit --git-dir / --work-tree so git never walks up into an enclosing repo even if .git is damaged, printed
         # only when pd has a .git of its own (a dir, or a worktree's file) and clean leaves pd unchanged (no line break,
