@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **A reused pid no longer counts as this agent's watcher, because `watch` records its process start time in its pid
+  files and `doctor`, `watch`, and the Claude Code hooks check it.**
+
 - **With the git adapter, the damaged-clone error and `docs/security.md` no longer say to check `sent` and send again
   what's missing.** `sent` lists only mail that's still waiting, so that advice could send a second copy of mail the
   recipient had already consumed. The error still says to remove the clone and run again, and that anything it hadn't

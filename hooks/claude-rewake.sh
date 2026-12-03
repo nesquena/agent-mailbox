@@ -283,11 +283,30 @@ rm -f "$run/declined"
 # a watcher already running for this name (one the agent started by hand) wakes the session itself; this hook starts
 # at the turn end after it exits. A stopped hook's own watcher, still finishing its last poll, isn't one: `child` names it;
 # for a run that watches one of several stores, only a watcher on that store counts (its own pid file)
-# (or the name's own pid file when it names this store, as an older CLI's watcher writes only that)
-set -- $(cat "$state/run/$name@$store.pid" 2>/dev/null || cat "$state/run/$name.pid" 2>/dev/null); wp=${1:-}
-[ -z "$store" ] || [ "${3:-}" = "$store" ] || wp=""
+# (or the name's own pid file when it names this store, as an older CLI's watcher writes only that). The recorded start
+# time (when present) keeps a pid reused by another agent's watcher from counting as this one's
+proc_started() {
+  if [ -r "/proc/$1/stat" ]; then
+    ps_s=$(cat "/proc/$1/stat" 2>/dev/null) || return 0; ps_s=${ps_s##*')'}
+    set -f; set -- $ps_s; set +f; [ $# -ge 20 ] || return 0
+    eval "ps_s=\${20}"; ps_b=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
+    printf '%s\n' "$ps_s${ps_b:+ $ps_b}"; return 0
+  fi
+  LC_ALL=C TZ=UTC0 ps -o lstart= -p "$1" 2>/dev/null | tr -s ' ' | sed 's/^ //; s/ $//'
+}
+same_start() {
+  [ -n "$1" ] && [ -n "$2" ] || return 1
+  [ "$1" = "$2" ] && return 0
+  case "${1%% *}" in (''|*[!0-9]*) return 1 ;; esac; case "${2%% *}" in (''|*[!0-9]*) return 1 ;; esac
+  { [ "${1#* }" = "$1" ] || [ "${2#* }" = "$2" ]; } && [ "${1%% *}" = "${2%% *}" ]
+}
+set -f; set -- $(cat "$state/run/$name@$store.pid" 2>/dev/null || cat "$state/run/$name.pid" 2>/dev/null); set +f
+wp=${1:-}; [ -z "$store" ] || [ "${3:-}" = "$store" ] || wp=""
+[ $# -lt 4 ] && wt="" || { shift 3; wt="$*"; }
 case "$wp" in (''|*[!0-9]*) ;; ("$(cat "$run/child" 2>/dev/null)") ;; (*)
-  if kill -0 "$wp" 2>/dev/null; then case "$(args "$wp")" in (*agent-mailbox*watch*) exit 0 ;; esac; fi ;;
+  if kill -0 "$wp" 2>/dev/null && { [ -z "$wt" ] || same_start "$(proc_started "$wp")" "$wt"; }; then
+    case "$(args "$wp")" in (*agent-mailbox*watch*) exit 0 ;; esac
+  fi ;;
 esac
 # the lock: checked and taken while holding a short mutex, so two hooks starting together, a stale lock between them,
 # can't both take it. The mutex is a file the shell creates with noclobber, an exclusive create (mkdir isn't exclusive

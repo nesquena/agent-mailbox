@@ -248,15 +248,39 @@ one_line() { [ "$(printf '%s' "$2" | tr -d '\r\n')" = "$2" ] || die "$1 can't ho
 one_line "the state folder (from AGENT_MAILBOX_STATE, XDG_STATE_HOME or HOME)" "$STATE"
 valid_name() { one_line name "$1"; matches "$NAME_RE" "$1" || die "'$1' isn't a valid name (lowercase a-z, 0-9, '.', '-'; up to 63)"; }
 need_me() { [ -n "$ME" ] || die "no agent name: run setup --name, set AGENT_MAILBOX_NAME, or pass --as"; valid_name "$ME"; }
+# proc_started <pid>: when that process started, in a form that reads the same every time (as adapters/git.sh's
+# ad_started: /proc/<pid>/stat field 22 + boot_id on Linux, UTC ps lstart elsewhere)
+proc_started() {
+  if [ -r "/proc/$1/stat" ]; then
+    ps_s=$(cat "/proc/$1/stat" 2>/dev/null) || return 0; ps_s=${ps_s##*')'}
+    set -f; set -- $ps_s; set +f; [ $# -ge 20 ] || return 0
+    eval "ps_s=\${20}"; ps_b=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
+    printf '%s\n' "$ps_s${ps_b:+ $ps_b}"; return 0
+  fi
+  LC_ALL=C TZ=UTC0 ps -o lstart= -p "$1" 2>/dev/null | tr -s ' ' | sed 's/^ //; s/ $//'
+}
+# same_start <one> <other>: two proc_started values name the same start
+same_start() {
+  [ -n "$1" ] && [ -n "$2" ] || return 1
+  [ "$1" = "$2" ] && return 0
+  case "${1%% *}" in (''|*[!0-9]*) return 1 ;; esac; case "${2%% *}" in (''|*[!0-9]*) return 1 ;; esac
+  { [ "${1#* }" = "$1" ] || [ "${2#* }" = "$2" ]; } && [ "${1%% *}" = "${2%% *}" ]
+}
 # other_watcher <pid file>: print the pid of a live watcher the file names for this store (not this process): the pid
-# is running, and its command line (/proc, or ps where there's none, as on macOS) is an agent-mailbox watch. That's
-# stricter than hooks/claude-watch-guard.sh's alive(), which takes any command line holding agent-mailbox and watch.
-# Status 1 when there's none
-other_watcher() { set -- $(cat "$1" 2>/dev/null); [ "${3:-}" = "$STORE_ID" ] || return 1
-  [ "${1:-}" != "$$" ] || return 1; is_watcher "${1:-}"; }
-# is_watcher <pid>: print the pid when it's running and its command line is an agent-mailbox watch. Status 1 otherwise
+# is running, started when the file recorded (when recorded), and its command line (/proc, or ps where there's none, as
+# on macOS) is an agent-mailbox watch. That's stricter than hooks/claude-watch-guard.sh's alive(), which takes any
+# command line holding agent-mailbox and watch. Status 1 when there's none
+other_watcher() {
+  set -f; set -- $(cat "$1" 2>/dev/null); set +f
+  ow_p=${1:-}; [ "${3:-}" = "$STORE_ID" ] && [ "$ow_p" != "$$" ] || return 1
+  [ $# -lt 4 ] && ow_t="" || { shift 3; ow_t="$*"; }
+  is_watcher "$ow_p" "$ow_t"
+}
+# is_watcher <pid> [<started>]: print the pid when it's running, matches <started> (when given), and its command line
+# is an agent-mailbox watch. Status 1 otherwise
 is_watcher() { case "$1" in ''|*[!0-9]*) return 1 ;; esac
   kill -0 "$1" 2>/dev/null || return 1
+  [ -z "${2:-}" ] || same_start "$(proc_started "$1")" "$2" || return 1
   if [ -r "/proc/$1/cmdline" ]; then a=$(tr '\0' ' ' < "/proc/$1/cmdline"); else a=$(ps -p "$1" -o args= 2>/dev/null); fi
   # (watch as an argument of its own after the CLI: a hook script, or a name with "watch" inside it, isn't a watcher;
   # a name that is just "watch" still matches)
@@ -1542,13 +1566,14 @@ watch)
     [ "$(cut -d' ' -f1 "$pf" 2>/dev/null)" != $$ ] || rm -f "$pf"; done
     # (and the health record's temp, should a stop have cut its write short)
     rm -f "$STATE/run/.$ME@$STORE_ID.health.tmp.$$" 2>/dev/null; }
-  # (the health record's start is taken before the traps: bash 5.2 parses a $(...) as it expands it, and a TERM that
-  # arrives during that parse runs no trap, so none is taken between the pid files and the first poll)
-  hs=$(date +%s)
+  # (the health record's start and this process's start are taken before the traps: bash 5.2 parses a $(...) as it expands
+  # it, and a TERM that arrives during that parse runs no trap, so none is taken between the pid files and the first poll)
+  hs=$(date +%s) ws=$(proc_started $$)
   trap unmark EXIT
   trap 'exit 130' INT TERM HUP
-  # (one for the name, and one for the name on this store, since one name can be in use on several stores)
-  for pf in "$STATE/run/$ME.pid" "$STATE/run/$ME@$STORE_ID.pid"; do echo "$$ $ME $STORE_ID" > "$pf"; done
+  # (one for the name, and one for the name on this store, since one name can be in use on several stores; the process
+  # start time lets readers reject the pid once another process reuses it)
+  for pf in "$STATE/run/$ME.pid" "$STATE/run/$ME@$STORE_ID.pid"; do printf '%s\n' "$$ $ME $STORE_ID${ws:+ $ws}" > "$pf"; done
   # the health record beside them says how the polls go, for doctor: when the store was last reached, the failures
   # since and why, and when mail was last reported and which (kept across watchers for the name on this store: a
   # watcher exits once it reports mail, and doctor checks whether that mail still waits, unread). Each write is this
