@@ -6105,7 +6105,7 @@ if [ "$(grep -c 'kill -TERM \$\$' "$PH_P")" != 1 ]; then
   no "the hook copy for a TERM in the multi-store parent before finish 2 has its stop in place" "$(grep -n 'kill -TERM' "$PH_P")"
 else
   C1="$W/home-rw/.config/agent-mailbox/config"
-  rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid "$RS/rewake/rw/r9@$S1/pid" "$RS/rewake/rw/r9@$S2/pid" "$RS/rewake/rw/r9@$S1/error"
+  rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid "$RS/rewake/rw/r9@$S1/pid" "$RS/rewake/rw/r9@$S2/pid" "$RS/rewake/rw/r9@$S1/error" "$RS/rewake/rw/r9@$S1/error.cleared"
   mv "$C1" "$C1.off"
   out=$(rewake r9 RHOOK="$PH_P" AGENT_MAILBOX_REWAKE_MAX=60); rc=$?
   mv "$C1.off" "$C1"
@@ -6124,7 +6124,7 @@ if [ "$(grep -c 'kill -TERM "\$PPID"' "$PH_C")" != 1 ]; then
   no "the hook copy for a TERM from a committed store run has its stop in place" "$(grep -n 'kill -TERM' "$PH_C")"
 else
   C1="$W/home-rw/.config/agent-mailbox/config"
-  rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid "$RS/rewake/rw/r9@$S1/pid" "$RS/rewake/rw/r9@$S2/pid" "$RS/rewake/rw/r9@$S1/error"
+  rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid "$RS/rewake/rw/r9@$S1/pid" "$RS/rewake/rw/r9@$S2/pid" "$RS/rewake/rw/r9@$S1/error" "$RS/rewake/rw/r9@$S1/error.cleared"
   mv "$C1" "$C1.off"
   out=$(rewake r9 RHOOK="$PH_C" AGENT_MAILBOX_REWAKE_MAX=60); rc=$?
   mv "$C1.off" "$C1"
@@ -6164,7 +6164,7 @@ fi
 # multi-store pre-watch limit check: two stores both fail quickly (already reported), sleep past max, and hit the
 # top-of-loop limit check -> parent exits 2 with the daily-limit notice
 C1="$W/home-rw/.config/agent-mailbox/config"
-rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid "$RS/rewake/rw/r9@$S1/pid" "$RS/rewake/rw/r9@$S2/pid" "$RS/rewake/rw/r9@$S1/error" "$RS/rewake/rw/r9@$S2/error"
+rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid "$RS/rewake/rw/r9@$S1/pid" "$RS/rewake/rw/r9@$S2/pid" "$RS/rewake/rw/r9@$S1/error" "$RS/rewake/rw/r9@$S2/error" "$RS/rewake/rw/r9@$S1/error.cleared" "$RS/rewake/rw/r9@$S2/error.cleared"
 mv "$C1" "$C1.off"
 rewake r9 AGENT_MAILBOX_REWAKE_MAX=60 >/dev/null 2>&1 || :
 mv "$C1.off" "$C1"; mv "$C2" "$C2.off"
@@ -6178,7 +6178,7 @@ rm -f "$RS/rewake/rw/r9@$S1/error" "$RS/rewake/rw/r9@$S2/error"
   no "a multi-store hook hitting the top-of-loop limit check didn't exit 2 with the notice (exit $rc)" "$out"
 # multi-store still-failing daily limit: two stores both fail slowly past max (via $P2 FAKEHANG, after recording the
 # error once) -> parent exits 2 with the still-failing daily-limit notice
-rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid "$RS/rewake/rw/r9@$S1/pid" "$RS/rewake/rw/r9@$S2/pid" "$RS/rewake/rw/r9@$S1/error" "$RS/rewake/rw/r9@$S2/error"
+rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid "$RS/rewake/rw/r9@$S1/pid" "$RS/rewake/rw/r9@$S2/pid" "$RS/rewake/rw/r9@$S1/error" "$RS/rewake/rw/r9@$S2/error" "$RS/rewake/rw/r9@$S1/error.cleared" "$RS/rewake/rw/r9@$S2/error.cleared"
 (RWMAX=60 rewake r9 RHOOK="$P2/hooks/claude-rewake.sh" FAKEERR="$T/fakeerr" FAKEN="$T/faken" FAKEHANG=0) >/dev/null 2>&1 || :
 # seed both stores' error file so neither exits early on "can't go on"
 cp "$RS/rewake/rw/r9@$S1/error" "$RS/rewake/rw/r9@$S2/error" 2>/dev/null || cp "$RS/rewake/rw/r9@$S2/error" "$RS/rewake/rw/r9@$S1/error" 2>/dev/null || :
