@@ -7,6 +7,25 @@
   plugin from a local-folder marketplace runs from that folder and isn't checked, and installs scoped to a project
   aren't checked. (#228)
 
+- **The Claude Code rewake hook's own lock now records its process start time, and both hooks check it so a reused pid
+  no longer stops a new hook from starting or satisfies the Stop guard.**
+
+- **`JOIN.md`'s "Leaving" step now has you stop your watcher by the pid `doctor` reports.** For a watcher started by
+  this version, which records its start time, a stale pid file whose pid now belongs to another agent's watcher no
+  longer leads you to stop that watcher.
+
+- **A reused pid no longer counts as this agent's watcher, because `watch` records its process start time in its pid
+  files and `doctor`, `watch`, and the Claude Code hooks check it.**
+
+- **With the git adapter, the damaged-clone error and `docs/security.md` no longer say to check `sent` and send again
+  what's missing.** `sent` lists only mail that's still waiting, so that advice could send a second copy of mail the
+  recipient had already consumed. The error still says to remove the clone and run again, and that anything it hadn't
+  published goes with it.
+
+- **With the git adapter, a damaged local branch ref now stops sync with an error naming the ref and the clone, instead
+  of clearing the clone's index and working files.** Only a truly unborn branch is still read as empty; a HEAD that
+  isn't on the branch and names no readable commit also stops sync.
+
 - **With the git adapter, a broken or unreadable local tracking ref now stops the command with an error naming the ref
   and the clone.** Before, a dangling ref or a failed read was taken as a first sync, which could miss a rewind of the
   store's branch and republish the commits it dropped; other broken refs stopped later with a raw git error.

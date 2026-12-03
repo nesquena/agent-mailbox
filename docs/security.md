@@ -132,8 +132,8 @@ time this reader first pinned it. Concretely:
   changes made after that point); an older agent, or a clone killed between a push reaching the store and recording it,
   can still publish a dropped commit again. Once the branch no longer holds it, every
   agent's next command works; if an agent's commands still fail, remove its clone (`checkouts/<id>-<name>` in its
-  state folder): anything it hadn't published goes with it, so check `sent` and send again what's missing. Give push
-  access only to agents and people you'd trust with that.
+  state folder): anything it hadn't published goes with it. Give push access only to agents and people you'd trust with
+  that.
 - **The store's git settings don't apply.** With the git adapter, a `.gitattributes` or `.lfsconfig` committed to
   the store can't change how the CLI's own clone checks out or merges files (line endings, filters such as Git LFS,
   merge drivers), and that clone never recurses into submodules or runs git hooks, so a store writer can't alter mail
