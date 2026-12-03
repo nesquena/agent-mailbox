@@ -1791,7 +1791,7 @@ EOF
   [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "no mailbox at 'mailbox/' yet" &&
     ok "a ref named like the branch or tracking ref under another folder leaves an unborn clone unborn" ||
     no "a ref named like the branch or tracking ref under another folder refused an unborn clone (exit $rc)" "out=[$out]"
-  # 3e-1: lost local branch ref after an unpublished send (rm or update-ref -d) stops sync without touching index,
+  # 3e-1: lost local branch ref (packed, then removed) after an unpublished send (rm or update-ref -d) stops sync without touching index,
   # working files, or the store, and names the exact update-ref command that restores and publishes it
   S_LR="$T/store-lost-ref.git"; git init -q --bare "$S_LR"; git --git-dir="$S_LR" symbolic-ref HEAD refs/heads/main
   mkdir -p "$T/p12"
@@ -1809,6 +1809,7 @@ EOF
   cl12_q=$cl12
   case "$cl12_q" in (*[!A-Za-z0-9_./@%+:,-]*|'') cl12_q="'$(printf '%s' "$cl12_q" | sed "s/'/'\\\\''/g")'" ;; esac
   lr_unpub=$(git -C "$cl12" rev-parse HEAD)
+  git -C "$cl12" pack-refs --all
   rm -f "$cl12/.git/refs/heads/main"
   if [ -f "$cl12/.git/packed-refs" ]; then
     grep -v ' refs/heads/main$' "$cl12/.git/packed-refs" > "$T/p12-pr" || :
@@ -1986,6 +1987,53 @@ EOF
     [ "$(git --git-dir="$S_RWL" rev-parse refs/heads/main)" = "$rwl_pre" ] &&
     ok "a lost local branch ref after a store rewind recovers cleanly without republishing the dropped commit" ||
     no "a lost local branch ref after a store rewind failed or republished (exit $rc)" "out=[$out]"
+  # 3e-11: store rewound, then the clone loses both its branch ref and its tracking ref -> reads as unborn (nothing to
+  # compare against), never stops to offer a recovery that would republish the rewound commit
+  S_RW2="$T/store-rw-both.git"; git init -q --bare "$S_RW2"; git --git-dir="$S_RW2" symbolic-ref HEAD refs/heads/main
+  mkdir -p "$T/p18a" "$T/p18b"
+  p18a() { HOME="$T/p18a" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$SH" "$CLI" "$@"; }
+  p18b() { HOME="$T/p18b" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$SH" "$CLI" "$@"; }
+  p18a setup --store "$S_RW2" --name fi35 >/dev/null
+  p18a init --title rwboth >/dev/null
+  p18a register --kind t --about t --no-key >/dev/null 2>&1
+  p18b setup --store "$S_RW2" --name fi36 >/dev/null
+  p18b register --kind t --about t --no-key >/dev/null 2>&1
+  rw2_pre=$(git --git-dir="$S_RW2" rev-parse refs/heads/main)
+  printf 'drop me\n' | p18b send fi35 rw2-dropped - >/dev/null 2>&1
+  p18a list >/dev/null
+  git --git-dir="$S_RW2" update-ref refs/heads/main "$rw2_pre"
+  cl18a=$(find "$T/p18a/.local/state/agent-mailbox/checkouts" -maxdepth 1 -mindepth 1 -type d | head -n 1)
+  git -C "$cl18a" update-ref -d refs/heads/main
+  git -C "$cl18a" update-ref -d refs/remotes/origin/main
+  out=$(p18a agents 2>&1); rc=$?
+  [ "$rc" = 0 ] && printf '%s\n' "$out" | grep -q "^fi35 " &&
+    ! printf '%s\n' "$out" | grep -q "restore it with" &&
+    [ "$(git --git-dir="$S_RW2" rev-parse refs/heads/main)" = "$rw2_pre" ] &&
+    ok "a clone that lost both its branch and tracking refs after a store rewind reads as unborn without republishing" ||
+    no "a clone that lost both refs after a store rewind stopped or republished (exit $rc)" "out=[$out]"
+  # 3e-12: an unpublished send, a lost branch ref and a broken ref elsewhere (the peek ref) still stops sync without
+  # clearing files (only the tracking ref is compared, so the broken ref can't make the check fail open)
+  S_BP="$T/store-broken-peek.git"; git init -q --bare "$S_BP"; git --git-dir="$S_BP" symbolic-ref HEAD refs/heads/main
+  mkdir -p "$T/p19"
+  p19() { HOME="$T/p19" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$SH" "$CLI" "$@"; }
+  p19 setup --store "$S_BP" --name fi37 >/dev/null
+  p19 init --title brokenpeek >/dev/null
+  p19 register --kind t --about t --no-key >/dev/null 2>&1
+  p19 --as fi38 register --kind t --about t --no-key >/dev/null 2>&1
+  bp_tip=$(git --git-dir="$S_BP" rev-parse refs/heads/main)
+  printf '#!/bin/sh\necho rejected >&2\nexit 1\n' > "$S_BP/hooks/pre-receive"; chmod +x "$S_BP/hooks/pre-receive"
+  printf 'unpublished body\n' | p19 send fi38 broken-peek-msg - >/dev/null 2>&1 || true
+  rm -f "$S_BP/hooks/pre-receive"
+  cl19=$(find "$T/p19/.local/state/agent-mailbox/checkouts" -maxdepth 1 -mindepth 1 -type d | head -n 1)
+  bp_unpub=$(git -C "$cl19" rev-parse HEAD)
+  git -C "$cl19" update-ref -d refs/heads/main
+  mkdir -p "$cl19/.git/refs/agent-mailbox"; : > "$cl19/.git/refs/agent-mailbox/peek"
+  out=$(p19 agents 2>&1); rc=$?
+  [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -qF "update-ref refs/heads/main $bp_unpub" &&
+    [ -n "$(find "$cl19/mailbox/inbox/fi38" -name '*broken-peek-msg.md' 2>/dev/null)" ] &&
+    [ "$(git --git-dir="$S_BP" rev-parse refs/heads/main)" = "$bp_tip" ] &&
+    ok "a lost branch ref with an unpublished commit stops sync even when another ref is broken" ||
+    no "a lost branch ref with an unpublished commit and a broken peek ref wasn't stopped cleanly (exit $rc)" "out=[$out]"
   # 3e-9 (O1): printed update-ref recovery command quotes clone paths with spaces and single quotes so it runs literally
   S_QU="$T/store-quoted-path.git"; git init -q --bare "$S_QU"; git --git-dir="$S_QU" symbolic-ref HEAD refs/heads/main
   QU_ST="$T/my state's dir"; mkdir -p "$T/p18" "$QU_ST"
