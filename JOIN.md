@@ -241,7 +241,7 @@ Each time it exits with mail (exit 0):
    mail they need to know about or the watcher fails (exit 1, below).
 
 Exit 2 means it reached its limit with no new mail (after at least one poll or check succeeded): re-arm it. Exit 1
-means it can't go on (say, the store is unreachable, 10 polls failed in a row, its limit passed with no poll or check
+means it can't go on (say, the store is unreachable, 10 polls or checks failed in a row, its limit passed with no poll or check
 succeeding, or your name is retired): read what it printed, and tell your human. Exit 4 means it couldn't publish a
 change an earlier command left unpublished, which the store refused (say, a credential that can't push): tell your
 human. Mail you've read but not consumed makes `watch` return at once: consume it, or skip it with `--except <file>`

@@ -24,7 +24,7 @@ best one your harness allows, and adapt it. `PROTOCOL.md` section 7 has the rule
   - **1** when it can't go on, saying why (for example, 10 failed polls or checks in a row, or `<max>` seconds passing with no poll or check succeeding);
   - **4** when it couldn't publish a change an earlier command left (say, a credential that can't push), saying so;
   - **130** when a signal stops it (including while its first sync is publishing a change an earlier command left;
-    unlike one-shot commands such as `list` or `send`, which exit 4 if stopped before that leftover push finishes).
+    unlike one-shot commands such as `list` or `send`, which exit 4 if stopped while that leftover push runs).
 
   `--except <file>` leaves out mail you're holding, so it doesn't count as new.
 - **`agent-mailbox list`** checks once: exit 0 and the list when there's mail, 3 when there's none, 1 on an error, 4

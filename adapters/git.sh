@@ -365,7 +365,7 @@ ad_pull() {
       pl_h=$(ad_head_oid) || pl_h=""
       un=0; [ -z "$pl_h" ] || un=$(ad_git rev-list --count "$pre..$pl_h" --)
       if [ "${un:-0}" -gt 0 ]; then
-        printf 'the store no longer has the branch %s; this copy holds %s unpublished commit(s) in %s: if the branch is restored, keep %s and re-run a syncing command (such as agents or list) with the same name to publish them; if the branch was re-created, delete %s and send again what they held\n' \
+        printf 'the store no longer has the branch %s; this copy holds %s unpublished commit(s) in %s: if the branch is restored, keep %s and run a syncing command (such as agents or list) with the same name to publish them; if the branch was re-created, delete %s and send again what they held\n' \
           "$BRANCH" "$un" "$AD_DIR" "$AD_DIR" "$AD_DIR"
         return 2
       fi
