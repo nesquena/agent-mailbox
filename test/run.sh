@@ -5643,6 +5643,49 @@ if up "$RXS/run/rx.pid"; then rxp=$(cut -d' ' -f1 "$RXS/run/rx.pid")
   kill "$rxp" 2>/dev/null
 else no "a reused pid whose start time differs doesn't stop the rewake hook" "rx watcher didn't start"; fi
 wait "$rxj" 2>/dev/null
+# the same in the form /proc gives (start ticks and boot id), where /proc is readable: the live value and the live
+# ticks alone count for both hooks; other ticks (alone or with this boot) or another boot don't
+if [ -r /proc/self/stat ] && [ -r /proc/sys/kernel/random/boot_id ]; then
+  rm -f "$RXS/run/rx.pid" "$RXS/run/rx@"*.pid
+  as rx watch 1 60 >/dev/null 2>&1 & rxp2j=$!
+  if up "$RXS/run/rx.pid"; then rxp2=$(cut -d' ' -f1 "$RXS/run/rx.pid")
+    if [ -r "/proc/$rxp2/stat" ] && [ -r /proc/sys/kernel/random/boot_id ]; then
+      r2t=$(awk '{ sub(/.*\) /, ""); print $20 }' "/proc/$rxp2/stat") r2b=$(cat /proc/sys/kernel/random/boot_id)
+      echo hi | as rx send rw rw-proc-start - >/dev/null 2>&1
+      for c in "count:$r2t $r2b" "count:$r2t" "skip:$((r2t + 1)) $r2b" "skip:$((r2t + 1))" \
+               "skip:$r2t 00000000-0000-0000-0000-000000000000"; do
+        cs=${c#*:}
+        for f in "$RS/run/rw.pid" ${rwsid:+"$RS/run/rw@$rwsid.pid"}; do echo "$rxp2 rw ${rwsid:-none} $cs" > "$f"; done
+        rm -f "$R1/out"
+        if [ -f "$R1/woke" ]; then { grep -v 'rw-proc-start\.md$' "$R1/woke" || :; } > "$R1/woke.tmp" && mv -f "$R1/woke.tmp" "$R1/woke"; fi
+        if [ "${c%%:*}" = count ]; then
+          expect "a pid file with /proc start '$cs' (the live one) makes the rewake hook stand aside" 0 '^$' \
+            rewake r1 AGENT_MAILBOX_REWAKE_MAX=60
+          if command -v jq >/dev/null 2>&1; then rm -f "$R1/declined" "$R1/last" "$R1/start" "$R1/pid"
+            for f in "$RS/run/rw.pid" ${rwsid:+"$RS/run/rw@$rwsid.pid"}; do echo "$rxp2 rw ${rwsid:-none} $cs" > "$f"; done
+            g=$(printf '{"session_id":"r1"}' | env HOME="$W/home-rw" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_STATE= \
+              "$SH" "$P/hooks/claude-watch-guard.sh" | jq -r '.reason // empty')
+            [ -z "$g" ] && ok "and satisfies the Stop guard ($cs)" || no "and satisfies the Stop guard ($cs)" "$g"
+          else sk "and satisfies the Stop guard ($cs) (no jq)"; fi
+        else
+          wakes "a pid file with /proc start '$cs' (not the live one) doesn't stop the rewake hook" "rw-proc-start.md" \
+            rewake r1 AGENT_MAILBOX_REWAKE_MAX=60
+          if command -v jq >/dev/null 2>&1; then rm -f "$R1/declined" "$R1/last" "$R1/start" "$R1/pid"
+            for f in "$RS/run/rw.pid" ${rwsid:+"$RS/run/rw@$rwsid.pid"}; do echo "$rxp2 rw ${rwsid:-none} $cs" > "$f"; done
+            g=$(printf '{"session_id":"r1"}' | env HOME="$W/home-rw" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_STATE= \
+              "$SH" "$P/hooks/claude-watch-guard.sh" | jq -r '.reason // empty')
+            case "$g" in (*"is not running"*) ok "nor does it satisfy the Stop guard ($cs)" ;;
+              (*) no "nor does it satisfy the Stop guard ($cs)" "$g" ;; esac
+          else sk "nor does it satisfy the Stop guard ($cs) (no jq)"; fi
+        fi
+      done
+    else sk "hooks /proc start ticks and boot id (no /proc/<pid>/stat here)"; fi
+    kill "$rxp2" 2>/dev/null
+  else no "hooks /proc start ticks and boot id" "rx watcher didn't start"; fi
+  wait "$rxp2j" 2>/dev/null
+else
+  sk "hooks /proc start ticks and boot id (no /proc here)"
+fi
 # legacy 3-field pid file (no start time, from an older CLI) still counts for both hooks
 rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid
 mwatch 30 > /dev/null 2>&1 & mw3=$!
