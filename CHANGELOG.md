@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **`JOIN.md`'s "Leaving" step now has you stop your watcher by the pid `doctor` reports.** A stale pid file whose pid
+  now belongs to another agent's watcher no longer leads you to stop that watcher.
+
 - **A reused pid no longer counts as this agent's watcher, because `watch` records its process start time in its pid
   files and `doctor`, `watch`, and the Claude Code hooks check it.**
 
