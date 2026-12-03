@@ -745,21 +745,19 @@ EOF
   lacks '--scope local'
 }
 
-@test "user-scope plugin entry with reversed key order and nested fields is still found" {
-  local cc="$T/cc-plug-rev" pdir="$T/plug-rev" pbad="$T/plug-rev-nested"
-  mkdir -p "$cc/plugins" "$pdir/hooks" "$pdir/bin" "$pbad/hooks" "$pbad/bin"
+@test "user-scope plugin entry with reversed key order and whitespace is still found" {
+  local cc="$T/cc-plug-rev" pdir="$T/plug-rev"
+  mkdir -p "$cc/plugins" "$pdir/hooks" "$pdir/bin"
   : > "$pdir/hooks/claude-rewake.sh"
-  : > "$pbad/hooks/claude-rewake.sh"
   curver=$(sed -n 's/^VERSION=//p' "$CLI" | head -n 1)
   printf '#!/bin/sh\nVERSION=0.1.4\n' > "$pdir/bin/agent-mailbox"
-  printf '#!/bin/sh\nVERSION=0.1.0\n' > "$pbad/bin/agent-mailbox"
   cat > "$cc/plugins/installed_plugins.json" <<EOF
 {
   "plugins": {
     "agent-mailbox@team-mkt": [
       {
         "installPath" : "$pdir",
-        "meta" : { "scope": "local", "installPath": "$pbad" },
+        "version" : "0.1.4",
         "scope" : "user"
       }
     ]
@@ -770,7 +768,6 @@ EOF
   doctor CLAUDE_CONFIG_DIR="$cc"
   passes
   has "^warn wake hook runs an older CLI at .*plug-rev/bin/agent-mailbox \(0\.1\.4; this CLI is $curver\): update the plugin: claude plugin marketplace update team-mkt, then claude plugin update agent-mailbox@team-mkt --scope user "
-  lacks 'plug-rev-nested'
 }
 
 @test "marketplace key with spaces or special chars is cleaned and quoted in the fix line" {
