@@ -2056,8 +2056,10 @@ EOF
     [ "$(git --git-dir="$S_QU" rev-parse refs/heads/main)" = "$qu_unpub" ] &&
     ok "the printed update-ref recovery command runs literally for a clone path with spaces and single quotes" ||
     no "the printed update-ref recovery command failed for a path with spaces/quotes (exit $rc)" "out=[$out] cmd=[$qu_cmd]"
-  # 3e-10 (O3): branch-gone ad_open reflog state (clone: from ..., then empty-message old==new no-op from symbolic-ref,
-  # then delete line, with both branch and tracking refs absent) reads as unborn and syncs cleanly
+  # 3e-10 (O3): an unborn clone whose tracking ref (refs/remotes/origin/mail, kept by git clone without --single-branch)
+  # is present and whose logs/HEAD holds only a clone: from line, an empty-message old==new no-op (as written by git
+  # update-ref without -m to the current oid, or git symbolic-ref HEAD <existing-branch> without -m on newer git such as
+  # 2.56; git 2.43's symbolic-ref without -m writes no reflog line), and a delete line reads as unborn and syncs cleanly
   mkdir -p "$T/p15d"
   p15d() { HOME="$T/p15d" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$SH" "$CLI" "$@"; }
   p15d setup --store "$S_OB" --branch mail --name fi34 >/dev/null
@@ -2077,6 +2079,60 @@ EOF
   [ "$rc" = 0 ] && printf '%s\n' "$out" | grep -q "^fi27 " &&
     ok "an unborn clone left with a branch-gone empty-message no-op in logs/HEAD still syncs cleanly" ||
     no "an unborn clone with a branch-gone empty-message no-op in logs/HEAD stopped sync (exit $rc)" "out=[$out]"
+  # 3e-13 (M3): lost branch ref with a present tracking ref, an unpublished send, and a bogus oid as the last logs/HEAD
+  # line reads as unborn and clears the clone (the documented ceiling for a pruned/unreadable last reflog commit)
+  S_M3="$T/store-lost-m3.git"; git init -q --bare "$S_M3"; git --git-dir="$S_M3" symbolic-ref HEAD refs/heads/main
+  mkdir -p "$T/p20"
+  p20() { HOME="$T/p20" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$SH" "$CLI" "$@"; }
+  p20 setup --store "$S_M3" --name fi39 >/dev/null
+  p20 init --title lostm3 >/dev/null
+  p20 register --kind t --about t --no-key >/dev/null 2>&1
+  p20 --as fi40 register --kind t --about t --no-key >/dev/null 2>&1
+  printf '#!/bin/sh\necho rejected >&2\nexit 1\n' > "$S_M3/hooks/pre-receive"; chmod +x "$S_M3/hooks/pre-receive"
+  printf 'unpublished m3\n' | p20 send fi40 m3-unpub-msg - >/dev/null 2>&1 || true
+  rm -f "$S_M3/hooks/pre-receive"
+  cl20=$(find "$T/p20/.local/state/agent-mailbox/checkouts" -maxdepth 1 -mindepth 1 -type d -name '*-fi39' | head -n 1)
+  git -C "$cl20" update-ref -d refs/heads/main
+  printf '0000000000000000000000000000000000000000 deadbeefdeadbeefdeadbeefdeadbeefdeadbeef t <t@example.invalid> 1700000000 +0000\tcommit: pruned\n' >> "$cl20/.git/logs/HEAD"
+  if ! git -C "$cl20" rev-parse -q --verify refs/remotes/origin/main >/dev/null 2>&1; then
+    no "M3 precondition failed: tracking ref refs/remotes/origin/main missing" "$(git -C "$cl20" show-ref 2>&1)"
+  else
+    out=$(p20 agents 2>&1); rc=$?
+    [ "$rc" = 0 ] && printf '%s\n' "$out" | grep -q "^fi39 " &&
+      [ -z "$(find "$cl20/mailbox/inbox/fi40" -name '*m3-unpub-msg.md' 2>/dev/null)" ] &&
+      ok "a lost branch ref with a present tracking ref and a bogus last reflog oid reads as unborn and clears the clone" ||
+      no "a lost branch ref with a present tracking ref and a bogus last reflog oid didn't read as unborn (exit $rc)" "out=[$out]"
+  fi
+  # 3e-14 (M4): a rev-list failure in ad_lost_head_oid stops sync (unpublished send Y, hand-made commit X on top,
+  # branch ref deleted, Y's loose object removed so git rev-list -n 1 X --not <tracking> exits 128)
+  S_M4="$T/store-lost-m4.git"; git init -q --bare "$S_M4"; git --git-dir="$S_M4" symbolic-ref HEAD refs/heads/main
+  mkdir -p "$T/p21"
+  p21() { HOME="$T/p21" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$SH" "$CLI" "$@"; }
+  p21 setup --store "$S_M4" --name fi41 >/dev/null
+  p21 init --title lostm4 >/dev/null
+  p21 register --kind t --about t --no-key >/dev/null 2>&1
+  p21 --as fi42 register --kind t --about t --no-key >/dev/null 2>&1
+  m4_tip=$(git --git-dir="$S_M4" rev-parse refs/heads/main)
+  printf '#!/bin/sh\necho rejected >&2\nexit 1\n' > "$S_M4/hooks/pre-receive"; chmod +x "$S_M4/hooks/pre-receive"
+  printf 'unpublished m4\n' | p21 send fi42 m4-unpub-msg - >/dev/null 2>&1 || true
+  rm -f "$S_M4/hooks/pre-receive"
+  cl21=$(find "$T/p21/.local/state/agent-mailbox/checkouts" -maxdepth 1 -mindepth 1 -type d -name '*-fi41' | head -n 1)
+  m4_y=$(git -C "$cl21" rev-parse HEAD)
+  git -C "$cl21" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m "m4 top"
+  m4_x=$(git -C "$cl21" rev-parse HEAD)
+  git -C "$cl21" update-ref -d refs/heads/main
+  rm -f "$cl21/.git/objects/$(printf '%s' "$m4_y" | cut -c1-2)/$(printf '%s' "$m4_y" | cut -c3-)"
+  git -C "$cl21" rev-list -n 1 "$m4_x" --not refs/remotes/origin/main -- >/dev/null 2>&1; m4_rl=$?
+  if [ "$m4_rl" != 128 ]; then
+    no "M4 precondition failed: expected git rev-list to exit 128 after removing Y's object (got $m4_rl)" "y=[$m4_y] x=[$m4_x]"
+  else
+    out=$(p21 agents 2>&1); rc=$?
+    [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -qF "update-ref refs/heads/main $m4_x" &&
+      [ -n "$(find "$cl21/mailbox/inbox/fi42" -name '*m4-unpub-msg.md' 2>/dev/null)" ] &&
+      [ "$(git --git-dir="$S_M4" rev-parse refs/heads/main)" = "$m4_tip" ] &&
+      ok "a rev-list failure on a lost branch ref stops sync, prints the recovery command, and keeps the mail file" ||
+      no "a rev-list failure on a lost branch ref didn't stop sync cleanly (exit $rc)" "out=[$out] files=[$(ls "$cl21/mailbox/inbox/fi42" 2>&1)]"
+  fi
   # case 4: git keeps its usual repository-ownership check on clones owned by another account
   if [ "$(id -u)" = 0 ]; then
     mkdir -p "$T/p4"
