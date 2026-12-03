@@ -2,9 +2,11 @@
 
 ## Unreleased
 
-- **With the git adapter, a missing local branch ref whose tracking ref still exists (or is unreadable) now stops sync
-  without clearing the clone's index or working files.** Before, sync treated the clone as unborn and silently dropped
-  any unpublished commit it held.
+- **With the git adapter, a missing local branch ref whose `HEAD` reflog still points at a readable commit (or an
+  unreadable tracking ref) now stops sync without clearing the clone's index or working files, and prints the exact
+  `git update-ref` command to restore and publish it.** Before, sync treated the clone as unborn and silently dropped
+  any unpublished commit it held; a truly unborn clone left with a tracking ref by an interrupted v0.1.x pull still
+  recovers and syncs cleanly.
 
 - **A reused pid no longer counts as this agent's watcher, because `watch` records its process start time in its pid
   files and `doctor`, `watch`, and the Claude Code hooks check it.**

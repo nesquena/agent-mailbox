@@ -119,6 +119,39 @@ ad_head_oid() {
   ad_is_oid "$ho_id" || return 1
   ad_git rev-parse -q --verify "${ho_id}^{commit}" 2>/dev/null
 }
+# ad_lost_head_oid: when refs/heads/$BRANCH is absent with HEAD on it, print a readable commit id from HEAD's reflog if
+# this clone had moved HEAD onto commits on this branch, else fail.
+# - files backend: reads .git/logs/HEAD directly (`git reflog show HEAD` and `git log -g HEAD` fail with "ambiguous
+#   argument 'HEAD'" once HEAD's branch is gone), taking the last non-zero new-oid that isn't a discarded default-branch
+#   `clone: from ` line or empty-message no-op, and verifying it still resolves to a commit.
+# - reftable backend (no .git/logs/HEAD): git 2.45-2.56 has no per-ref reader for an unborn HEAD's reflog, so uses
+#   `rev-list -n 1 --topo-order --reflog --not --all --`, which surfaces an unpublished commit recorded in the reflog
+#   without tripping on fetched tracking or staging refs (already in --all).
+# ceiling: core.logAllRefUpdates=false, an expired or empty reflog, or a pruned/unreadable last reflog commit leaves no
+# signal and reads as unborn; on reftable, after an earlier rebase without an unpublished commit (or on a pre-existing
+# unborn reftable clone of a store with another default branch), rev-list can surface an unreachable reflog commit
+# ordered by committer date rather than reflog order
+ad_lost_head_oid() {
+  lh_oid=""
+  if [ -f "$AD_DIR/.git/logs/HEAD" ] && [ ! -L "$AD_DIR/.git/logs/HEAD" ]; then
+    lh_oid=$(LC_ALL=C awk '
+      {
+        n = $2
+        if ((length(n) != 40 && length(n) != 64) || n ~ /[^0-9a-f]/ || n ~ /^0+$/) next
+        tab = index($0, "\t")
+        msg = tab ? substr($0, tab + 1) : ""
+        if (index(msg, "clone: from ") == 1) next
+        if (msg == "" && $1 == n) next
+        oid = n
+      }
+      END { if (oid != "") print oid }
+    ' "$AD_DIR/.git/logs/HEAD" 2>/dev/null)
+  elif [ "$(ad_git rev-parse --show-ref-format 2>/dev/null)" = reftable ]; then
+    lh_oid=$(ad_git rev-list -n 1 --topo-order --reflog --not --all -- 2>/dev/null)
+  fi
+  ad_is_oid "$lh_oid" || return 1
+  ad_git rev-parse -q --verify "${lh_oid}^{commit}" 2>/dev/null
+}
 # ad_rebase_head_oid: stopped commit id during ad_unstick, read from git's state files rather than by short name
 # (REBASE_HEAD on git 2.17+; rebase-merge/stopped-sha writes a full id from git 2.29 and abbreviated ids are rejected
 # fail-closed; rebase-apply/original-commit on git 2.9+; refuse if a fresh REBASE_HEAD.lock is held)
@@ -350,7 +383,9 @@ ad_open() {
     # (git's output is kept for the one die line, never passed through: it prints a path it can't create as it is)
     cerr=""
     if [ "$fr" = 0 ] && ad_remote_has_branch; then cerr=$(ad_git checkout -q -B "$BRANCH" "refs/remotes/origin/$BRANCH" 2>&1)
-    else cerr=$( { ad_git symbolic-ref HEAD "refs/heads/$BRANCH" && ad_git read-tree --empty; } 2>&1 )
+    else
+      cerr=$( { ad_git symbolic-ref HEAD "refs/heads/$BRANCH" && ad_git read-tree --empty; } 2>&1 ) &&
+        { ad_git reflog expire --expire=now --expire-unreachable=now --all >/dev/null 2>&1 || :; }
     fi || { rm -rf "$AD_DIR"; die "can't check out the store${cerr:+: $(printf '%s\n' "$cerr" | ad_gist)}"; }
     # another command may set up the same clone meanwhile: whichever moves first is kept, and is never removed. A loser
     # that moved after it lands inside it, so that copy goes too
@@ -834,12 +869,11 @@ ad_sync() {
     ad_git rebase --abort >/dev/null 2>&1 || rm -rf "$AD_DIR/.git/rebase-merge" "$AD_DIR/.git/rebase-apply"; fi
   if as_h=$(ad_head_oid); then ad_git reset -q --hard "$as_h" 2>/dev/null
   else
-    # only a truly unborn branch is read as empty: the branch ref absent, HEAD on it, and no tracking ref (no
-    # agent-mailbox path leaves refs/remotes/origin/<branch> present with refs/heads/<branch> absent). The branch ref
-    # is classified first, so git's own HEAD read below can't follow a damaged one to another name.
-    # ceiling: if both refs/heads/<branch> and refs/remotes/origin/<branch> were lost together (e.g. packed-refs
-    # deleted after gc) or an unpublished init lost its branch ref before the store ever had <branch>, this still
-    # reads as unborn
+    # only a truly unborn branch is read as empty: the branch ref absent, HEAD on it, the tracking ref not broken, and
+    # no readable prior HEAD commit in the reflog (an interrupted v0.1.x pull can leave refs/remotes/origin/<branch>
+    # present on an unborn clone with nothing committed locally, so a valid tracking ref alone is not a lost branch
+    # ref). The branch ref is classified first, so git's own HEAD read below can't follow a damaged one to another
+    # name; see ad_lost_head_oid for the reflog ceiling
     ad_ref_state "refs/heads/$BRANCH"; as_rs=$?
     [ "$as_rs" != 2 ] || die "can't read this copy's branch ref refs/heads/$BRANCH in $AD_DIR${rs_err:+ ($rs_err)}"
     as_href=$(ad_git symbolic-ref -q HEAD 2>/dev/null)
@@ -848,10 +882,12 @@ ad_sync() {
     [ "$as_rs" = 1 ] || die "can't read this copy's branch ref refs/heads/$BRANCH in $AD_DIR"
     ad_tracking_ref; as_tr=$?
     case $as_tr in
-      (0) die "this copy's branch ref refs/heads/$BRANCH is missing in $AD_DIR though its tracking ref refs/remotes/origin/$BRANCH exists: remove the clone and run again; anything it hadn't published goes with it" ;;
-      (1) ;;
+      (0|1) ;;
       (*) die "can't read this copy's tracking ref refs/remotes/origin/$BRANCH in $AD_DIR${tr_err:+ ($tr_err)}" ;;
     esac
+    if as_lost=$(ad_lost_head_oid); then
+      die "this copy's branch ref refs/heads/$BRANCH is missing in $AD_DIR (HEAD's reflog last pointed at $as_lost): run 'git -C $AD_DIR update-ref refs/heads/$BRANCH $as_lost', then run agents (or another syncing command) to publish anything it hadn't pushed"
+    fi
     as_h=""; ad_git read-tree --empty 2>/dev/null || rm -f "$AD_DIR/.git/index"
   fi
   # (-x: files the store's own .gitignore names are debris too)

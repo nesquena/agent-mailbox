@@ -1791,8 +1791,8 @@ EOF
   [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "no mailbox at 'mailbox/' yet" &&
     ok "a ref named like the branch or tracking ref under another folder leaves an unborn clone unborn" ||
     no "a ref named like the branch or tracking ref under another folder refused an unborn clone (exit $rc)" "out=[$out]"
-  # 3e-1: lost local branch ref (deleted while tracking ref exists) after an unpublished send stops sync without
-  # touching index, working files, or the store; broken tracking ref with absent branch ref also stops without touching files
+  # 3e-1: lost local branch ref after an unpublished send (rm or update-ref -d) stops sync without touching index,
+  # working files, or the store, and names the exact update-ref command that restores and publishes it
   S_LR="$T/store-lost-ref.git"; git init -q --bare "$S_LR"; git --git-dir="$S_LR" symbolic-ref HEAD refs/heads/main
   mkdir -p "$T/p12"
   p12am() { HOME="$T/p12" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$SH" "$CLI" "$@"; }
@@ -1806,6 +1806,7 @@ EOF
   printf 'unpublished body\n' | p12am send fi17 lost-ref-msg - >/dev/null 2>&1 || true
   rm -f "$S_LR/hooks/pre-receive"
   cl12=$(find "$T/p12/.local/state/agent-mailbox/checkouts" -maxdepth 1 -mindepth 1 -type d -name '*-fi16' | head -n 1)
+  lr_unpub=$(git -C "$cl12" rev-parse HEAD)
   rm -f "$cl12/.git/refs/heads/main"
   if [ -f "$cl12/.git/packed-refs" ]; then
     grep -v ' refs/heads/main$' "$cl12/.git/packed-refs" > "$T/p12-pr" || :
@@ -1813,13 +1814,25 @@ EOF
   fi
   out=$(p12am agents 2>&1); rc=$?
   [ "$rc" = 1 ] &&
-    printf '%s\n' "$out" | grep -qF "this copy's branch ref refs/heads/main is missing in $cl12 though its tracking ref refs/remotes/origin/main exists: remove the clone and run again; anything it hadn't published goes with it" &&
+    printf '%s\n' "$out" | grep -qF "git -C $cl12 update-ref refs/heads/main $lr_unpub" &&
     [ -f "$cl12/mailbox/store.md" ] &&
     [ -n "$(find "$cl12/mailbox/inbox/fi17" -name '*lost-ref-msg.md' 2>/dev/null)" ] &&
     git -C "$cl12" ls-files --error-unmatch mailbox/store.md >/dev/null 2>&1 &&
     [ "$(git --git-dir="$S_LR" rev-parse refs/heads/main)" = "$lr_store_tip" ] &&
-    ok "a missing local branch ref with a tracking ref stops sync without clearing files or changing the store" ||
-    no "a missing local branch ref with a tracking ref wasn't stopped cleanly (exit $rc)" "out=[$out] files=[$(ls "$cl12/mailbox" 2>&1)]"
+    ok "a missing local branch ref (removed file) stops sync without clearing files and names the update-ref recovery" ||
+    no "a missing local branch ref (removed file) wasn't stopped cleanly (exit $rc)" "out=[$out] files=[$(ls "$cl12/mailbox" 2>&1)]"
+  # 3e-1b: same after git update-ref -d refs/heads/main (which deletes logs/refs/heads/main and appends a zero line to logs/HEAD)
+  git -C "$cl12" update-ref refs/heads/main "$lr_unpub"
+  git -C "$cl12" update-ref -d refs/heads/main
+  out=$(p12am agents 2>&1); rc=$?
+  [ "$rc" = 1 ] &&
+    printf '%s\n' "$out" | grep -qF "git -C $cl12 update-ref refs/heads/main $lr_unpub" &&
+    [ -f "$cl12/mailbox/store.md" ] &&
+    [ -n "$(find "$cl12/mailbox/inbox/fi17" -name '*lost-ref-msg.md' 2>/dev/null)" ] &&
+    git -C "$cl12" ls-files --error-unmatch mailbox/store.md >/dev/null 2>&1 &&
+    [ "$(git --git-dir="$S_LR" rev-parse refs/heads/main)" = "$lr_store_tip" ] &&
+    ok "a missing local branch ref (update-ref -d) stops sync without clearing files and names the update-ref recovery" ||
+    no "a missing local branch ref (update-ref -d) wasn't stopped cleanly (exit $rc)" "out=[$out] files=[$(ls "$cl12/mailbox" 2>&1)]"
   # 3e-2: absent branch ref + broken tracking ref stops without clearing files
   mkdir -p "$cl12/.git/refs/remotes/origin"
   printf 'garbage\n' > "$cl12/.git/refs/remotes/origin/main"
@@ -1831,7 +1844,16 @@ EOF
     git -C "$cl12" ls-files --error-unmatch mailbox/store.md >/dev/null 2>&1 &&
     ok "an absent branch ref with a broken tracking ref stops sync without clearing files" ||
     no "an absent branch ref with a broken tracking ref wasn't stopped cleanly (exit $rc)" "out=[$out] files=[$(ls "$cl12/mailbox" 2>&1)]"
-  # 3e-3: same lost-branch-ref check on a reftable clone (git 2.45+)
+  # 3e-1c: following the printed update-ref recovery command restores the branch ref and publishes the unpublished mail
+  printf '%s\n' "$lr_store_tip" > "$cl12/.git/refs/remotes/origin/main"
+  git -C "$cl12" update-ref refs/heads/main "$lr_unpub"
+  out=$(p12am agents 2>&1); rc=$?
+  [ "$rc" = 0 ] &&
+    [ "$(git --git-dir="$S_LR" rev-parse refs/heads/main)" = "$lr_unpub" ] &&
+    git --git-dir="$S_LR" ls-tree -r --name-only refs/heads/main mailbox/inbox/fi17 | grep -q 'lost-ref-msg\.md$' &&
+    ok "restoring a missing branch ref with the printed update-ref command publishes the unpublished commit" ||
+    no "restoring a missing branch ref didn't publish the unpublished commit (exit $rc)" "out=[$out]"
+  # 3e-3: same lost-branch-ref check and recovery on a reftable clone (git 2.45+)
   if git init -q --ref-format=reftable "$T/p12-rt-probe" 2>/dev/null; then
     S_LRT="$T/store-lost-ref-rt.git"; git init -q --bare --ref-format=reftable "$S_LRT"; git --git-dir="$S_LRT" symbolic-ref HEAD refs/heads/main
     mkdir -p "$T/p12rt"
@@ -1846,18 +1868,22 @@ EOF
     printf 'unpublished rt body\n' | p12rtam send fi19 lost-rt-msg - >/dev/null 2>&1 || true
     rm -f "$S_LRT/hooks/pre-receive"
     cl12rt=$(find "$T/p12rt/.local/state/agent-mailbox/checkouts" -maxdepth 1 -mindepth 1 -type d -name '*-fi18' | head -n 1)
+    lrt_unpub=$(git -C "$cl12rt" rev-parse HEAD)
     git -C "$cl12rt" update-ref -d refs/heads/main
     out=$(p12rtam agents 2>&1); rc=$?
     [ "$rc" = 1 ] &&
-      printf '%s\n' "$out" | grep -qF "this copy's branch ref refs/heads/main is missing in $cl12rt though its tracking ref refs/remotes/origin/main exists: remove the clone and run again; anything it hadn't published goes with it" &&
+      printf '%s\n' "$out" | grep -qF "git -C $cl12rt update-ref refs/heads/main $lrt_unpub" &&
       [ -f "$cl12rt/mailbox/store.md" ] &&
       [ -n "$(find "$cl12rt/mailbox/inbox/fi19" -name '*lost-rt-msg.md' 2>/dev/null)" ] &&
       git -C "$cl12rt" ls-files --error-unmatch mailbox/store.md >/dev/null 2>&1 &&
       [ "$(git --git-dir="$S_LRT" rev-parse refs/heads/main)" = "$lrt_tip" ] &&
-      ok "a missing local branch ref with a tracking ref stops sync on a reftable clone without clearing files" ||
-      no "a missing local branch ref on a reftable clone wasn't stopped cleanly (exit $rc)" "out=[$out] files=[$(ls "$cl12rt/mailbox" 2>&1)]"
+      git -C "$cl12rt" update-ref refs/heads/main "$lrt_unpub" &&
+      p12rtam agents >/dev/null 2>&1 &&
+      [ "$(git --git-dir="$S_LRT" rev-parse refs/heads/main)" = "$lrt_unpub" ] &&
+      ok "a missing local branch ref stops sync on a reftable clone without clearing files and recovers via update-ref" ||
+      no "a missing local branch ref on a reftable clone wasn't stopped/recovered cleanly (exit $rc)" "out=[$out] files=[$(ls "$cl12rt/mailbox" 2>&1)]"
   else
-    sk "a missing local branch ref with a tracking ref on a reftable clone (git lacks --ref-format=reftable)"
+    sk "a missing local branch ref stops sync on a reftable clone (git lacks --ref-format=reftable)"
   fi
   # 3e-4: a pull cut off on an unborn clone after fetching into refs/agent-mailbox/fetched (no tracking ref yet) still syncs
   S_PF="$T/store-cut-pull.git"; git init -q --bare "$S_PF"; git --git-dir="$S_PF" symbolic-ref HEAD refs/heads/main
@@ -1875,6 +1901,86 @@ EOF
   [ "$rc" = 0 ] && printf '%s\n' "$out" | grep -q "^fi21 " &&
     ok "an unborn clone cut off mid-pull (only refs/agent-mailbox/fetched present) still syncs cleanly" ||
     no "an unborn clone cut off mid-pull failed to sync (exit $rc)" "out=[$out]"
+  # 3e-5: v0.1.x state (unborn clone with refs/remotes/origin/main fetched before reset --hard, nothing committed) syncs
+  S_V1="$T/store-v01x-cut.git"; git init -q --bare "$S_V1"; git --git-dir="$S_V1" symbolic-ref HEAD refs/heads/main
+  mkdir -p "$T/p14a" "$T/p14b"
+  p14a() { HOME="$T/p14a" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$SH" "$CLI" "$@"; }
+  p14b() { HOME="$T/p14b" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$SH" "$CLI" "$@"; }
+  p14a setup --store "$S_V1" --name fi22 >/dev/null
+  p14a agents >/dev/null 2>&1 || true
+  p14b setup --store "$S_V1" --name fi23 >/dev/null
+  p14b init --title v01xcut >/dev/null
+  p14b register --kind t --about t --no-key >/dev/null 2>&1
+  p14b --as fi22 register --kind t --about t --no-key >/dev/null 2>&1
+  printf 'v01x body\n' | p14b send fi22 v01x-recovery - >/dev/null 2>&1
+  cl14a=$(find "$T/p14a/.local/state/agent-mailbox/checkouts" -maxdepth 1 -mindepth 1 -type d | head -n 1)
+  git -C "$cl14a" fetch -q origin "+refs/heads/main:refs/remotes/origin/main"
+  out=$(p14a list 2>&1); rc=$?
+  [ "$rc" = 0 ] && printf '%s\n' "$out" | grep -q "v01x-recovery" &&
+    ok "an unborn clone left with a tracking ref by a cut-off v0.1.x pull syncs cleanly and lists mail" ||
+    no "an unborn clone left with a tracking ref by a cut-off v0.1.x pull failed to sync (exit $rc)" "out=[$out]"
+  # 3e-5b: same v0.1.x state on a reftable clone (git 2.45+)
+  if git init -q --ref-format=reftable "$T/p14-rt-probe" 2>/dev/null; then
+    mkdir -p "$T/p14rt"
+    p14rt() { GIT_DEFAULT_REF_FORMAT=reftable HOME="$T/p14rt" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$SH" "$CLI" "$@"; }
+    S_V1RT="$T/store-v01x-rt.git"; git init -q --bare --ref-format=reftable "$S_V1RT"; git --git-dir="$S_V1RT" symbolic-ref HEAD refs/heads/main
+    p14rt setup --store "$S_V1RT" --name fi24 >/dev/null
+    p14rt agents >/dev/null 2>&1 || true
+    mkdir -p "$T/p14rtb"
+    p14rtb() { GIT_DEFAULT_REF_FORMAT=reftable HOME="$T/p14rtb" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$SH" "$CLI" "$@"; }
+    p14rtb setup --store "$S_V1RT" --name fi25 >/dev/null
+    p14rtb init --title v01xrt >/dev/null
+    p14rtb register --kind t --about t --no-key >/dev/null 2>&1
+    p14rtb --as fi24 register --kind t --about t --no-key >/dev/null 2>&1
+    printf 'v01x rt body\n' | p14rtb send fi24 v01x-rt-recovery - >/dev/null 2>&1
+    cl14rt=$(find "$T/p14rt/.local/state/agent-mailbox/checkouts" -maxdepth 1 -mindepth 1 -type d | head -n 1)
+    git -C "$cl14rt" fetch -q origin "+refs/heads/main:refs/remotes/origin/main"
+    out=$(p14rt list 2>&1); rc=$?
+    [ "$rc" = 0 ] && printf '%s\n' "$out" | grep -q "v01x-rt-recovery" &&
+      ok "an unborn reftable clone with a fetched tracking ref syncs cleanly and lists mail" ||
+      no "an unborn reftable clone with a fetched tracking ref failed to sync (exit $rc)" "out=[$out]"
+  else
+    sk "an unborn reftable clone with a fetched tracking ref syncs cleanly (git lacks --ref-format=reftable)"
+  fi
+  # 3e-6: unborn clone of a store with another default branch (including pre-existing clone: from reflog line) and an
+  # unborn clone whose HEAD reflog ends in an unreadable oid both still read as unborn and sync cleanly
+  S_OB="$T/store-other-branch.git"; git init -q --bare "$S_OB"; git --git-dir="$S_OB" symbolic-ref HEAD refs/heads/master
+  git init -q "$T/ob-seed"; git -C "$T/ob-seed" symbolic-ref HEAD refs/heads/master
+  printf 'seed\n' > "$T/ob-seed/readme.txt"; git -C "$T/ob-seed" add readme.txt
+  git -C "$T/ob-seed" -c user.name=t -c user.email=t@example.invalid commit -q -m "seed master"
+  ob_master=$(git -C "$T/ob-seed" rev-parse HEAD)
+  git -C "$T/ob-seed" push -q "$S_OB" master
+  mkdir -p "$T/p15a" "$T/p15b"
+  p15a() { HOME="$T/p15a" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$SH" "$CLI" "$@"; }
+  p15b() { HOME="$T/p15b" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$SH" "$CLI" "$@"; }
+  p15a setup --store "$S_OB" --branch mail --name fi26 >/dev/null
+  p15a agents >/dev/null 2>&1 || true
+  cl15a=$(find "$T/p15a/.local/state/agent-mailbox/checkouts" -maxdepth 1 -mindepth 1 -type d | head -n 1)
+  # simulate an older pre-existing clone whose logs/HEAD still kept the default branch's clone: from line
+  mkdir -p "$cl15a/.git/logs"
+  printf '0000000000000000000000000000000000000000 %s t <t@example.invalid> 1700000000 +0000\tclone: from %s\n' "$ob_master" "$S_OB" > "$cl15a/.git/logs/HEAD"
+  printf '0000000000000000000000000000000000000000 0000000000000000000000000000000000000000 t <t@example.invalid> 1700000000 +0000\n' >> "$cl15a/.git/logs/HEAD"
+  p15b setup --store "$S_OB" --branch mail --name fi27 >/dev/null
+  p15b init --title otherbranch >/dev/null
+  p15b register --kind t --about t --no-key >/dev/null 2>&1
+  p15b --as fi26 register --kind t --about t --no-key >/dev/null 2>&1
+  printf 'ob body\n' | p15b send fi26 ob-msg - >/dev/null 2>&1
+  out=$(p15a list 2>&1); rc=$?
+  [ "$rc" = 0 ] && printf '%s\n' "$out" | grep -q "ob-msg" &&
+    ok "an unborn clone of a store with another default branch (even with a clone: from reflog line) syncs cleanly" ||
+    no "an unborn clone of a store with another default branch failed to sync (exit $rc)" "out=[$out]"
+  # unreadable/pruned oid in HEAD reflog on an unborn clone reads as unborn
+  mkdir -p "$T/p15c"
+  p15c() { HOME="$T/p15c" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$SH" "$CLI" "$@"; }
+  p15c setup --store "$S_OB" --branch mail2 --name fi28 >/dev/null
+  p15c agents >/dev/null 2>&1 || true
+  cl15c=$(find "$T/p15c/.local/state/agent-mailbox/checkouts" -maxdepth 1 -mindepth 1 -type d | head -n 1)
+  mkdir -p "$cl15c/.git/logs"
+  printf '0000000000000000000000000000000000000000 deadbeefdeadbeefdeadbeefdeadbeefdeadbeef t <t@example.invalid> 1700000000 +0000\tcommit: pruned\n' > "$cl15c/.git/logs/HEAD"
+  out=$(p15c agents 2>&1); rc=$?
+  [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "no mailbox at 'mailbox/' yet" &&
+    ok "an unborn clone whose HEAD reflog names an unreadable oid still reads as unborn" ||
+    no "an unborn clone with an unreadable reflog oid didn't read as unborn (exit $rc)" "out=[$out]"
   # case 4: git keeps its usual repository-ownership check on clones owned by another account
   if [ "$(id -u)" = 0 ]; then
     mkdir -p "$T/p4"
