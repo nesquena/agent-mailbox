@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **With the git adapter on reftable clones (git 2.45–2.55), a damaged branch or tracking ref naming a missing object
+  now still stops sync even when another ref shares its name suffix (such as `refs/heads/refs/heads/main`).** Before,
+  git's ambiguity warning left `rev-parse --symbolic-full-name` empty, which was read as an absent ref instead of a
+  broken one.
+
 - **With the git adapter, the damaged-clone error and `docs/security.md` no longer say to check `sent` and send again
   what's missing.** `sent` lists only mail that's still waiting, so that advice could send a second copy of mail the
   recipient had already consumed. The error still says to remove the clone and run again, and that anything it hadn't

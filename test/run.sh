@@ -1791,6 +1791,50 @@ EOF
   [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "no mailbox at 'mailbox/' yet" &&
     ok "a ref named like the branch or tracking ref under another folder leaves an unborn clone unborn" ||
     no "a ref named like the branch or tracking ref under another folder refused an unborn clone (exit $rc)" "out=[$out]"
+  # 3d-10: on a reftable clone, an ambiguous stray ref (refs/heads/refs/heads/main) next to a refs/heads/main entry
+  # naming a missing object must not make rev-parse --symbolic-full-name fail open as absent; on git 2.56+, where
+  # for-each-ref itself exits 128 before the rev-parse fallback runs, wrap only that for-each-ref call to match
+  # git 2.45-2.55 while running the real git binary for rev-parse
+  if git init -q --ref-format=reftable "$T/p11-probe" 2>/dev/null; then
+    S_RT="$T/store-rt-ambig.git"; git init -q --bare --ref-format=reftable "$S_RT"; git --git-dir="$S_RT" symbolic-ref HEAD refs/heads/main
+    mkdir -p "$T/p11"
+    p11am() { GIT_DEFAULT_REF_FORMAT=reftable HOME="$T/p11" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$SH" "$CLI" "$@"; }
+    p11am setup --store "$S_RT" --name fi15 >/dev/null
+    p11am init --title rtambig >/dev/null
+    p11am register --kind t --about t --no-key >/dev/null 2>&1
+    echo "keep rt" | p11am send fi15 t39-mail - >/dev/null 2>&1
+    cl11=$(find "$T/p11/.local/state/agent-mailbox/checkouts" -maxdepth 1 -mindepth 1 -type d | head -n 1)
+    rt11_tip=$(git -C "$cl11" show-ref --verify -s refs/heads/main)
+    rt11_tree=$(git -C "$cl11" rev-parse "$rt11_tip^{tree}")
+    git -C "$cl11" update-ref refs/heads/refs/heads/main "$rt11_tip"
+    rt11_gone=$(git -C "$cl11" -c user.name=t -c user.email=t@example.invalid commit-tree "$rt11_tree" -p "$rt11_tip" -m gone)
+    git -C "$cl11" update-ref refs/heads/main "$rt11_gone"
+    rt11_obj="$cl11/.git/objects/$(printf '%s' "$rt11_gone" | cut -c1-2)/$(printf '%s' "$rt11_gone" | cut -c3-)"
+    if [ -f "$rt11_obj" ] && rm -f "$rt11_obj" && [ ! -e "$cl11/.git/refs/heads/main" ]; then
+      p11_path=$PATH
+      if ! git -C "$cl11" for-each-ref --format='%(objectname) %(objecttype) %(refname)' -- refs/heads/main >/dev/null 2>&1; then
+        mkdir -p "$T/p11wrap"
+        cat > "$T/p11wrap/git" <<EOF
+#!/bin/sh
+case " \$* " in (*" for-each-ref "*" -- refs/heads/main "*) exit 0 ;; esac
+exec '$p7_real_git' "\$@"
+EOF
+        chmod +x "$T/p11wrap/git"
+        p11_path="$T/p11wrap:$PATH"
+      fi
+      out=$(PATH="$p11_path" p11am list 2>&1); rc=$?
+      [ "$rc" = 1 ] &&
+        printf '%s\n' "$out" | grep -qF "can't read this copy's branch ref refs/heads/main in $cl11 (refs/heads/main names an object that can't be read)" &&
+        [ -f "$cl11/mailbox/store.md" ] &&
+        [ -n "$(find "$cl11/mailbox/inbox/fi15" -name '*t39-mail.md' 2>/dev/null)" ] &&
+        ok "a reftable branch ref naming a missing object stops sync even with an ambiguous stray ref" ||
+        no "a reftable branch ref naming a missing object with an ambiguous stray ref wasn't refused (exit $rc)" "out=[$out] files=[$(ls "$cl11/mailbox" 2>&1)]"
+    else
+      no "the reftable ambiguous-ref setup didn't hold" "obj=$rt11_obj loose=$(ls "$cl11/.git/refs/heads" 2>&1)"
+    fi
+  else
+    sk "a reftable branch ref naming a missing object with an ambiguous stray ref (git lacks --ref-format=reftable)"
+  fi
   # case 4: git keeps its usual repository-ownership check on clones owned by another account
   if [ "$(id -u)" = 0 ]; then
     mkdir -p "$T/p4"
