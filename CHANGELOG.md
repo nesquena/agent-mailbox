@@ -2,11 +2,12 @@
 
 ## Unreleased
 
-- **With the git adapter, a missing local branch ref whose `HEAD` reflog still points at a readable commit (or an
-  unreadable tracking ref) now stops sync without clearing the clone's index or working files, and prints the exact
-  `git update-ref` command to restore and publish it.** Before, sync treated the clone as unborn and silently dropped
-  any unpublished commit it held; a truly unborn clone left with a tracking ref by an interrupted v0.1.x pull still
-  recovers and syncs cleanly.
+- **With the git adapter, a missing local branch ref whose `HEAD` reflog still points at an unpublished commit now
+  stops sync without clearing the clone's index or working files, and prints the `git update-ref` command to restore
+  and publish it (files ref format).** An unreadable tracking ref also stops sync without clearing the clone. Before,
+  sync treated a missing branch ref as unborn and silently dropped any unpublished commit it held; a truly unborn clone
+  (including one left with a tracking ref by an interrupted v0.1.x pull) or one whose last reflog commit is already
+  published still recovers and syncs cleanly.
 
 - **The Claude Code rewake hook's own lock now records its process start time, and both hooks check it so a reused pid
   no longer stops a new hook from starting or satisfies the Stop guard.**
