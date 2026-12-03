@@ -1572,7 +1572,7 @@ watch)
   trap unmark EXIT
   trap 'exit 130' INT TERM HUP
   # (one for the name, and one for the name on this store, since one name can be in use on several stores; the process
-  # start time lets readers reject a pid reused by another agent's watcher, even one started without --as)
+  # start time lets readers reject the pid once another process reuses it)
   for pf in "$STATE/run/$ME.pid" "$STATE/run/$ME@$STORE_ID.pid"; do printf '%s\n' "$$ $ME $STORE_ID${ws:+ $ws}" > "$pf"; done
   # the health record beside them says how the polls go, for doctor: when the store was last reached, the failures
   # since and why, and when mail was last reported and which (kept across watchers for the name on this store: a
