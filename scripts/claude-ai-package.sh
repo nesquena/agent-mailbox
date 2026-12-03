@@ -30,8 +30,9 @@ repo=$(CDPATH= cd -P -- "$(dirname "$0")/.." && pwd -P) && [ -n "$repo" ] ||
 # never inherit a caller's GIT_DIR / GIT_WORK_TREE
 # shellcheck disable=SC2046
 unset $(git rev-parse --local-env-vars 2>/dev/null)
-# nor tar's, zip's or unzip's default options
-unset TAR_OPTIONS ZIPOPT ZIP UNZIP
+# nor tar's, zip's or unzip's default options, nor the repository's replace refs
+unset TAR_OPTIONS ZIPOPT ZIP UNZIP UNZIPOPT
+GIT_NO_REPLACE_OBJECTS=1; export GIT_NO_REPLACE_OBJECTS
 
 commit=$(git -C "$repo" rev-parse --verify "${ref}^{commit}" 2>/dev/null) ||
   die "can't resolve commit for '$ref'"
@@ -74,10 +75,12 @@ out_zip="${out_abs%/}/$zip_name"
 (cd "$tmp/stage" && zip -q -r "$zip_tmp" .) || die "zip failed"
 
 # the zip must hold exactly the commit's files, byte for byte (bin/ as cli/, without what's dropped above), so that
-# nothing in the builder's setup (a git attribute such as eol=crlf or export-ignore, a tar or zip setting) changes
-# what ships without an error. Links and submodules are refused
+# common builder settings (a git attribute such as eol=crlf or export-ignore, a tar or zip setting) fail the build
+# rather than ship. Links and submodules are refused
+# ceiling: the check runs the builder's own tools, so a setup that changes them (a wrapper on PATH, an exported shell
+# function) isn't caught, and file modes aren't compared; releases are built on a clean runner
 gd=$(git -C "$repo" rev-parse --absolute-git-dir) && [ -n "$gd" ] || die "can't find the git folder of $repo"
-git -C "$repo" ls-tree -r "$commit" > "$tmp/tree.txt" || die "git ls-tree failed for $commit"
+git -c core.quotePath=false -C "$repo" ls-tree -r "$commit" > "$tmp/tree.txt" || die "git ls-tree failed for $commit"
 awk -F '\t' '{ split($1, m, " ") }
   $2 ~ /^(test|\.github|scripts)\// || $2 == "install.sh" { next }
   m[1] != "100644" && m[1] != "100755" { bad = 1 }

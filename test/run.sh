@@ -8797,6 +8797,28 @@ if command -v zip >/dev/null 2>&1 && command -v unzip >/dev/null 2>&1 &&
   else
     no "claude-ai-package.sh with ZIPOPT and TAR_OPTIONS failed or dropped files" "$(cat "$T/opts.list" 2>&1)"
   fi
+  # unzip's default options don't hide a change from the check (text files only, which unzip -a converts back)
+  printf '*.sh text eol=crlf\nbin/agent-mailbox text eol=crlf\n*.md text eol=crlf\n' > "$T/crlftext.attributes"
+  printf '[core]\n\tattributesFile = %s\n' "$T/crlftext.attributes" > "$T/crlftext.gitconfig"
+  expect "claude-ai-package.sh refuses a changed zip under UNZIPOPT=-a" 1 "doesn't match the files of" \
+    env TMPDIR="$T/tmp" GIT_CONFIG_GLOBAL="$T/crlftext.gitconfig" UNZIPOPT=-a "$SH" "$PKG" HEAD "$T/out-unzipopt"
+  # a replace ref doesn't change which commit is packed: in a clone whose HEAD is replaced by a commit of an empty
+  # tree, the zip still holds HEAD's files
+  rc_dir="$T/replaced"; rm -rf "$rc_dir"
+  if git clone -q --no-local "$ROOTDIR" "$rc_dir" 2>/dev/null &&
+     rh=$(git -C "$rc_dir" rev-parse --verify "HEAD^{commit}") &&
+     et=$(git -C "$rc_dir" mktree < /dev/null) &&
+     ec=$(git -C "$rc_dir" -c user.name=t -c user.email=t@e commit-tree "$et" -m empty) &&
+     git -C "$rc_dir" replace "$rh" "$ec"; then
+    if env TMPDIR="$T/tmp" "$SH" "$rc_dir/scripts/claude-ai-package.sh" "$rh" "$T/out-replaced" >/dev/null 2>&1 &&
+       unzip -l "$T/out-replaced/agent-mailbox-$ver-claude-ai.zip" 2>/dev/null | grep -q ' cli/agent-mailbox$'; then
+      ok "claude-ai-package.sh packs the named commit, not its replacement"
+    else
+      no "claude-ai-package.sh followed a replace ref or failed"
+    fi
+  else
+    sk "claude-ai-package.sh with a replace ref (can't clone the repository here)"
+  fi
   pout=$(TMPDIR="$T/tmp" "$SH" "$PKG" HEAD "$T/out" 2>&1); prc=$?
   Z="$(CDPATH= cd -P -- "$T/out" && pwd -P)/agent-mailbox-$ver-claude-ai.zip"
   if [ "$prc" = 0 ] && [ -f "$Z" ]; then

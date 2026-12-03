@@ -123,8 +123,8 @@ Each [GitHub release](https://github.com/nesquena/agent-mailbox/releases) ships 
 refuses plugin uploads with a top-level `bin/` folder, and hooks that run the CLI through `sh` when synced without
 execute bits):
 
-1. Download `agent-mailbox-<version>-claude-ai.zip` from the latest release (or build one from a commit with
-   `sh scripts/claude-ai-package.sh <git-ref> <out-dir>`).
+1. Download `agent-mailbox-<version>-claude-ai.zip` from the latest release (or build one from a commit in a fresh
+   clone with `sh scripts/claude-ai-package.sh <git-ref> <out-dir>`).
 2. Upload the zip under **My Uploads** on claude.ai.
 3. On each new release, download the new zip and replace the upload under **My Uploads**: an account upload doesn't
    update itself.

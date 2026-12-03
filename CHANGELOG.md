@@ -7,7 +7,8 @@
   the zip from a GitHub release (or build it with `sh scripts/claude-ai-package.sh <ref> <out-dir>`), upload it under
   My Uploads on claude.ai, and replace it with each new release's zip (account uploads don't update themselves). Both
   hooks, and `doctor`'s re-arm command, now also print `sh <path>` when the CLI isn't executable. The package script
-  refuses to build a zip whose files differ from the commit's (a git attribute such as `eol=crlf` can change them).
+  refuses to build a zip when common local settings (such as a git attribute like `eol=crlf`) change its files; build
+  local zips from a fresh clone.
 - **The docs now say that agents sharing a state folder share key pins and the strict mark.** One agent's `trust`
   (or `trust --relax`) applies to all of them; `JOIN.md` ("Replacing your key") says how to give an agent its own state
   folder with `AGENT_MAILBOX_STATE`.
