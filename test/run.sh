@@ -2114,7 +2114,7 @@ exec "$real" "$@"
   out=$(echo delsend | env PATH="$T/delpush:$PATH" HOME="$W/home-rw1" "$SH" "$CLI" send rw2 del-mid - 2>&1); rc=$?
   [ "$rc" = 4 ] &&
     printf '%s\n' "$out" | grep -q "the store no longer has the branch main" &&
-    printf '%s\n' "$out" | grep -q "keep .* and re-run" &&
+    printf '%s\n' "$out" | grep -q "keep .* and run a syncing command" &&
     printf '%s\n' "$out" | grep -q "delete .* and send again" &&
     ! printf '%s\n' "$out" | grep -q "don't resend" &&
     ! git --git-dir="$S" show-ref -q --verify refs/heads/main &&
@@ -8727,6 +8727,19 @@ if [ -n "$DL" ] && mkdir "$DL/st" 2>/dev/null && ln -s "$DL/st" "$T/dstore" &&
   expect "and by name" 0 "^verified" as dd1 verify "$dm"
   expect "and a path elsewhere, which it can't check, is refused" 1 "can't check the path of .*deep-outside\.md" \
     as dd1 verify "$T/deep-outside.md"
+  # fallback path calls no_link: symlinks named with a space or '*' must still be refused (no word splitting or globbing)
+  mkdir -p "$T/deep-ext" "$T/dstore/plain dir"
+  cp "$T/dstore/mailbox/inbox/dd1/$dm" "$T/dstore/mailbox/inbox/dd1/$dm.sig" "$T/deep-ext/" 2>/dev/null || true
+  cp "$T/dstore/mailbox/inbox/dd1/$dm" "$T/dstore/mailbox/inbox/dd1/$dm.sig" "$T/dstore/plain dir/" 2>/dev/null || true
+  ln -s "$T/deep-ext" "$T/dstore/sp ace"
+  ln -s "$T/deep-ext" "$T/dstore/*"
+  expect "fallback verify refuses a symlink with a space in its name" 1 "refusing to read through a symlink in the store: sp ace" \
+    as dd1 verify "$T/dstore/sp ace/$dm"
+  expect "fallback verify refuses a symlink named '*'" 1 "refusing to read through a symlink in the store: \*" \
+    as dd1 verify "$T/dstore/*/$dm"
+  expect "fallback verify still allows a plain folder with a space in its name" 0 "^verified" \
+    as dd1 verify "$T/dstore/plain dir/$dm"
+  rm -f "$T/dstore/sp ace" "$T/dstore/*"; rm -rf "$T/dstore/plain dir" "$T/deep-ext"
   chmod 700 "$DB"
 else
   [ ! -d "$DB" ] || chmod 700 "$DB"
@@ -8974,6 +8987,60 @@ out=$(PATH="$T/fcat:$PATH" HOME="$W/home-dc1" XDG_CONFIG_HOME= XDG_STATE_HOME= A
 [ "$rc" = 1 ] && ! printf '%s\n' "$out" | grep -q "to dc3" &&
   ok "sent with a copy failure on an earlier inbox exits 1 instead of printing only later inboxes" ||
   no "sent printed partial rows after a copy failure on an earlier inbox (exit $rc)" "$out"
+# 9. no_link and dir ad_peek walk components without word splitting or globbing (spaces, '*', '?', '[a]')
+mkdir -p "$T/nl-store/mailbox" "$T/nl-ext" "$T/nl-cwd"
+: > "$T/nl-store/mailbox/store.md"; : > "$T/nl-cwd/a"; : > "$T/nl-cwd/decoy"
+ln -s "$T/nl-ext" "$T/nl-store/sp ace"
+ln -s "$T/nl-ext" "$T/nl-store/*"
+ln -s "$T/nl-ext" "$T/nl-store/?"
+ln -s "$T/nl-ext" "$T/nl-store/[a]"
+mkdir -p "$T/nl-store/plain dir" "$T/nl-store/plain_star"
+nl_fn=$(sed -n '/^no_link()/,/^}/p' "$CLI")
+rel_fn=$(sed -n '/^rel()/p' "$CLI")
+for badname in "sp ace" "*" "?" "[a]"; do
+  for verb in write read; do
+    out=$(cd "$T/nl-cwd" && AD_DIR="$T/nl-store" "$SH" -c "die() { printf 'agent-mailbox: %s\n' \"\$*\" >&2; exit 1; }; $rel_fn; $nl_fn; no_link \"\$1\" \"\$2\"" sh "$T/nl-store/$badname/sub/m.md" "$verb" 2>&1); rc=$?
+    [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -qF "refusing to $verb through a symlink in the store: $badname" &&
+      ok "no_link ($verb) refuses symlink named '$badname'" ||
+      no "no_link ($verb) followed symlink named '$badname' (exit $rc)" "$out"
+  done
+  out=$(cd "$T/nl-cwd" && AD_DIR="$T/nl-store" ROOT=mailbox "$SH" -c 'die() { exit 1; }; warn() { :; }; . "$1"; ad_peek "$2"' sh "$ROOTDIR/adapters/dir.sh" "$badname/sub" 2>&1); rc=$?
+  [ "$rc" != 0 ] && printf '%s\n' "$out" | grep -qF "refusing to read through a symlink in the store: $badname" &&
+    ok "dir ad_peek refuses symlink named '$badname'" ||
+    no "dir ad_peek followed symlink named '$badname' (exit $rc)" "$out"
+done
+out=$(cd "$T/nl-cwd" && AD_DIR="$T/nl-store" "$SH" -c "die() { printf 'agent-mailbox: %s\n' \"\$*\" >&2; exit 1; }; $rel_fn; $nl_fn; no_link \"\$1\" write && no_link \"\$2\" read" sh "$T/nl-store/plain dir/m.md" "$T/nl-store/plain_star/m.md" 2>&1); rc=$?
+[ "$rc" = 0 ] && ok "no_link allows plain folders (including spaces)" || no "no_link refused plain folders (exit $rc)" "$out"
+# end-to-end send, consume, and verify with space/'*' symlinks and a store path holding spaces/'*'
+NLST="$T/sp ace*store"
+as nl1 setup --store "$NLST" --adapter dir --name nl1 >/dev/null 2>&1
+as nl2 setup --store "$NLST" --adapter dir --name nl2 >/dev/null 2>&1
+as nl1 init >/dev/null 2>&1
+as nl1 register --kind t --about t --no-key >/dev/null 2>&1
+as nl2 register --kind t --about t --no-key >/dev/null 2>&1
+echo "plain ok" | as nl1 send nl2 p1 - >/dev/null 2>&1
+nlm=$(as nl2 list 2>/dev/null | sed 's#.*/##' | head -n 1)
+[ -n "$nlm" ] && ok "send works in a dir store whose path has a space and '*'" || no "send failed in a space/'*' dir store"
+mkdir -p "$NLST/plain dir" "$T/nl-vext"
+cp "$NLST/mailbox/inbox/nl2/$nlm" "$NLST/plain dir/$nlm"
+cp "$NLST/mailbox/inbox/nl2/$nlm" "$T/nl-vext/$nlm"
+ln -s "$T/nl-vext" "$NLST/sp ace"
+ln -s "$T/nl-vext" "$NLST/*"
+expect "verify refuses a symlink named 'sp ace' inside the store" 1 "refusing to read through a symlink in the store: sp ace" \
+  as nl2 verify "$NLST/sp ace/$nlm"
+expect "verify refuses a symlink named '*' inside the store" 1 "refusing to read through a symlink in the store: \*" \
+  as nl2 verify "$NLST/*/$nlm"
+expect "verify allows a plain file under a folder with a space inside the store" 6 "^unsigned$" \
+  as nl2 verify "$NLST/plain dir/$nlm"
+rm -f "$NLST/sp ace" "$NLST/*"
+mv "$NLST/mailbox/inbox/nl2" "$T/nl-vext/nl2_real"
+ln -s "$T/nl-vext/nl2_real" "$NLST/mailbox/inbox/nl2"
+expect "send refuses a symlinked inbox in a space/'*' store" 1 "refusing to write through a symlink in the store: mailbox/inbox/nl2" \
+  sh -c "echo hi | HOME='$W/home-nl1' '$SH' '$CLI' send nl2 p2 -"
+expect "consume refuses a symlinked inbox in a space/'*' store" 1 "refusing to write through a symlink in the store: mailbox/inbox/nl2" \
+  as nl2 consume "$nlm"
+rm -f "$NLST/mailbox/inbox/nl2"; mv "$T/nl-vext/nl2_real" "$NLST/mailbox/inbox/nl2"
+expect "consume works once the inbox is a plain folder again" 0 "^consumed$" as nl2 consume "$nlm"
 }
 section dir-read-consistency sec_dir_read_consistency dir
 sec_dir_watch_reads() {
@@ -9442,6 +9509,293 @@ out=$(PATH="$T/shim-holds:$PATH" RACE_RM="$I/ub/$m2"; export PATH RACE_RM; as ub
 else sk "dir-unreadable (no ssh-keygen -Y)"; fi
 }
 section dir-unreadable sec_dir_unreadable dir
+
+sec_claude_ai_package() {
+echo "== claude.ai plugin package and cli/ non-exec hooks"
+T="$W/claude-ai"; mkdir -p "$T/out" "$T/tmp" "$T/nozip"
+PKG="$ROOTDIR/scripts/claude-ai-package.sh"
+ver=$(sed -n 's/^VERSION=\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)$/\1/p' "$CLI" | head -n 1)
+# PATH without any folder holding agent-mailbox, so watch-guard emits the plugin's own CLI path
+NOPATH=$(printf '%s\n' "$PATH" | tr ':' '\n' | while IFS= read -r d; do [ -z "$d" ] || [ -e "$d/agent-mailbox" ] ||
+  printf '%s:' "$d"; done); NOPATH=${NOPATH%:}
+PTY=""; command -v python3 >/dev/null 2>&1 && python3 -c 'import os, pty; os.waitstatus_to_exitcode' 2>/dev/null && PTY=1
+HAVE_JQ=""; PATH=$NOPATH command -v jq >/dev/null 2>&1 && HAVE_JQ=1
+
+# helper: run a rewake hook in an interactive pty stand-in Claude Code for agent $1, session $2, hook $3
+printf '%s\n' 'j=$1; shift; [ -z "${CCERR:-}" ] || exec 2>|"$CCERR"' \
+  'printf "%s" "$j" | env CLAUDE_PID="$$" "$RSH" "$RHOOK"; exit $?' > "$T/cc.sh"
+printf '%s\n' 'e=$(mktemp "${TMPDIR:-/tmp}/capty.XXXXXX") || exit 1' \
+  'CCERR=$e python3 -c "import os, pty, sys' \
+  'sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))" "$@" < /dev/null > /dev/null 2>&1 && r=0 || r=$?' \
+  'cat "$e"; rm -f "$e"; exit $r' > "$T/onterm.sh"
+ca_rewake() { a=$1 s=$2 h=$3; shift 3
+  env HOME="$W/home-$a" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_CONFIG= AGENT_MAILBOX_STATE= \
+    AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= AI_AGENT=claude-code_2-1-318_harness \
+    CLAUDE_PID= CLAUDE_CODE_ENTRYPOINT= AGENT_MAILBOX_REWAKE_INTERVAL=1 AGENT_MAILBOX_REWAKE_MAX=30 \
+    RSH="$SH" RHOOK="$h" "$@" "$SH" "$T/onterm.sh" "$SH" "$T/cc.sh" "{\"session_id\":\"$s\"}"; }
+ca_guard() { a=$1 s=$2 h=$3; shift 3
+  printf '{"session_id":"%s","prompt_id":"ca-guard"}' "$s" | env PATH="$NOPATH" HOME="$W/home-$a" XDG_CONFIG_HOME= XDG_STATE_HOME= \
+    AGENT_MAILBOX_CONFIG= AGENT_MAILBOX_STATE= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+    AGENT_MAILBOX_NAME= "$@" "$SH" "$h" | jq -r .reason; }
+ca_guard_cmd() { printf '%s\n' "$1" | awk -F'`' -v n="$2" '{ print $(2 * n) }'; }
+
+# --- Part 1: hook cli/ lookup and non-exec fallback directly against this working tree ---
+as ca setup --store "$T/dir-store" --adapter dir --name ca >/dev/null
+as ca init >/dev/null; as ca register --kind t --about t --no-key >/dev/null
+P="$T/wt plug 'in'"; mkdir -p "$P/hooks" "$P/cli" "$P/adapters"
+cp "$ROOTDIR/hooks/claude-rewake.sh" "$ROOTDIR/hooks/claude-watch-guard.sh" "$P/hooks/"
+cp "$ROOTDIR/bin/agent-mailbox" "$P/cli/agent-mailbox"
+cp "$ROOTDIR/adapters/dir.sh" "$ROOTDIR/adapters/git.sh" "$P/adapters/"
+find "$P" -type f -exec chmod a-x {} +
+[ ! -x "$P/cli/agent-mailbox" ] && ok "working-tree cli/ fixture has no execute bit" || no "working-tree cli/ fixture still executable"
+
+echo "hello from wt" | as ca send ca ca-wt-1 - >/dev/null 2>&1
+HOME="$W/home-ca" AGENT_MAILBOX_SESSION=s1 "$SH" "$P/cli/agent-mailbox" watch 1 1 >/dev/null 2>&1
+if [ -n "$PTY" ]; then
+  out=$(time_cap 60 ca_rewake ca s1 "$P/hooks/claude-rewake.sh" 2>&1); rc=$?
+  rcmd=$(printf '%s\n' "$out" | sed -n 's/.*Read it: //p')
+  vcmd=$(printf '%s\n' "$rcmd" | sed 's/ --config .*//; s/ --as .*//')
+  case "$rc:$rcmd" in
+    (2:"sh '"*"/cli/agent-mailbox'"*" read")
+      ok "rewake hook finds non-exec cli/agent-mailbox, runs it via sh, and prints sh <quoted path>" ;;
+    (*) no "rewake hook failed on non-exec cli/agent-mailbox (exit $rc)" "$out" ;;
+  esac
+  expect "running --version via rewake hook's printed lookup succeeds" 0 "^agent-mailbox $ver \(protocol 1\)\$" \
+    env HOME="$W/home-ca" "$SH" -c "$vcmd --version"
+  expect "running rewake hook's printed Read it command reads mail (adapters resolve)" 0 "ca-wt-1\.md" \
+    env PATH="$NOPATH" HOME="$W/home-ca" "$SH" -c "$rcmd"
+  # woke-list pruning runs `list` through the same CLI helper
+  m1=$(as ca list | head -n 1); as ca consume "$m1" >/dev/null
+  echo "hello 2" | as ca send ca ca-wt-2 - >/dev/null 2>&1
+  out2=$(time_cap 60 ca_rewake ca s1 "$P/hooks/claude-rewake.sh" 2>&1); rc2=$?
+  if [ "$rc2" = 2 ] && printf '%s\n' "$out2" | grep -q '^agent-mailbox: new mail for ca (1 new message)'; then
+    ok "rewake hook prunes woke list via non-exec cli/agent-mailbox and wakes for new mail"
+  else no "rewake hook woke-list prune failed on non-exec cli/agent-mailbox (exit $rc2)" "$out2"; fi
+  # with execute bit restored on cli/agent-mailbox, rewake runs directly without sh prefix
+  chmod +x "$P/cli/agent-mailbox"
+  m2=$(as ca list | head -n 1); as ca consume "$m2" >/dev/null
+  echo "hello 3" | as ca send ca ca-wt-3 - >/dev/null 2>&1
+  out3=$(time_cap 60 ca_rewake ca s1 "$P/hooks/claude-rewake.sh" 2>&1); rc3=$?
+  rcmd3=$(printf '%s\n' "$out3" | sed -n 's/.*Read it: //p')
+  case "$rc3:$rcmd3" in
+    (2:"sh "*) no "rewake hook prefixed sh even though cli/agent-mailbox is executable" "$out3" ;;
+    (2:"'"*"/cli/agent-mailbox'"*" read") ok "rewake hook runs executable cli/agent-mailbox directly without sh prefix" ;;
+    (*) no "rewake hook failed on executable cli/agent-mailbox (exit $rc3)" "$out3" ;;
+  esac
+  # bin/agent-mailbox without execute bit also falls back to sh, and wins over cli/ when both exist
+  mkdir -p "$P/bin"; cp "$ROOTDIR/bin/agent-mailbox" "$P/bin/agent-mailbox"; chmod a-x "$P/bin/agent-mailbox"
+  m3=$(as ca list | head -n 1); as ca consume "$m3" >/dev/null
+  echo "hello 4" | as ca send ca ca-wt-4 - >/dev/null 2>&1
+  out4=$(time_cap 60 ca_rewake ca s1 "$P/hooks/claude-rewake.sh" 2>&1); rc4=$?
+  rcmd4=$(printf '%s\n' "$out4" | sed -n 's/.*Read it: //p')
+  case "$rc4:$rcmd4" in
+    (2:"sh '"*"/bin/agent-mailbox'"*" read")
+      ok "rewake hook prefers bin/ over cli/ and prefixes sh when bin/agent-mailbox isn't executable" ;;
+    (*) no "rewake hook precedence/non-exec bin/ failed (exit $rc4)" "$out4" ;;
+  esac
+  rm -rf "$P/bin"; chmod a-x "$P/cli/agent-mailbox"
+else
+  sk "rewake hook cli/ non-exec tests (no python3 pty)"
+fi
+
+if [ -n "$HAVE_JQ" ]; then
+  g=$(ca_guard ca s1 "$P/hooks/claude-watch-guard.sh")
+  gc1=$(ca_guard_cmd "$g" 1); gc2=$(ca_guard_cmd "$g" 2)
+  case "$gc1" in
+    ("sh '"*"/cli/agent-mailbox'"*" read")
+      ok "watch-guard finds non-exec cli/agent-mailbox and prints sh <quoted path>" ;;
+    (*) no "watch-guard did not print sh <quoted cli/ path>" "$g" ;;
+  esac
+  expect "watch-guard printed read command works with non-exec cli/" 0 "ca-wt-" \
+    env PATH="$NOPATH" HOME="$W/home-ca" "$SH" -c "$gc1"
+  expect "watch-guard printed watch command works with non-exec cli/" 0 "^mail for ca:" \
+    env PATH="$NOPATH" HOME="$W/home-ca" "$SH" -c "$gc2"
+  chmod +x "$P/cli/agent-mailbox"
+  gx=$(ca_guard ca s1 "$P/hooks/claude-watch-guard.sh"); gxc1=$(ca_guard_cmd "$gx" 1)
+  case "$gxc1" in
+    ("sh "*) no "watch-guard prefixed sh for executable cli/agent-mailbox" "$gx" ;;
+    ("'"*"/cli/agent-mailbox'"*" read") ok "watch-guard omits sh prefix when cli/agent-mailbox is executable" ;;
+    (*) no "watch-guard unexpected command for executable cli/" "$gx" ;;
+  esac
+  mkdir -p "$P/bin"; cp "$ROOTDIR/bin/agent-mailbox" "$P/bin/agent-mailbox"; chmod a-x "$P/bin/agent-mailbox"
+  gb=$(ca_guard ca s1 "$P/hooks/claude-watch-guard.sh"); gbc1=$(ca_guard_cmd "$gb" 1)
+  case "$gbc1" in
+    ("sh '"*"/bin/agent-mailbox'"*" read")
+      ok "watch-guard prefers bin/ over cli/ and prefixes sh when bin/agent-mailbox isn't executable" ;;
+    (*) no "watch-guard precedence/non-exec bin/ failed" "$gb" ;;
+  esac
+  rm -rf "$P/bin"; chmod a-x "$P/cli/agent-mailbox"
+else
+  sk "watch-guard cli/ non-exec tests (no jq)"
+fi
+
+# --- Part 2: scripts/claude-ai-package.sh build, archive layout, and unzipped non-exec run ---
+if [ ! -f "$PKG" ]; then
+  no "scripts/claude-ai-package.sh is present"
+  return
+fi
+ln -s "$(command -v git)" "$T/nozip/git"
+sh_bin=$(command -v "$SH")
+expect "claude-ai-package.sh fails clearly when zip is missing" 1 "zip" \
+  env PATH="$T/nozip" TMPDIR="$T/tmp" "$sh_bin" "$PKG" HEAD "$T/out"
+
+if command -v zip >/dev/null 2>&1 && command -v unzip >/dev/null 2>&1 &&
+   git -C "$ROOTDIR" rev-parse --verify "HEAD^{commit}" >/dev/null 2>&1; then
+  expect "claude-ai-package.sh fails cleanly on an unknown git ref" 1 "can't resolve commit" \
+    env TMPDIR="$T/tmp" "$SH" "$PKG" no-such-ref-claude-ai "$T/out"
+  # a commit from before the package script: its hooks only know bin/
+  pre=$(git -C "$ROOTDIR" log --format=%H -n 1 --diff-filter=A -- scripts/claude-ai-package.sh 2>/dev/null)
+  if [ -n "$pre" ] && git -C "$ROOTDIR" rev-parse -q --verify "$pre^^{commit}" >/dev/null 2>&1; then
+    expect "claude-ai-package.sh refuses a commit from before it" 1 "predates the claude.ai package" \
+      env TMPDIR="$T/tmp" "$SH" "$PKG" "$pre^" "$T/out-pre"
+  else
+    sk "claude-ai-package.sh on a commit from before it (history not available)"
+  fi
+  # the builder's line-end settings don't reach the scripts
+  printf '[core]\n\tautocrlf = true\n' > "$T/crlf.gitconfig"
+  if TMPDIR="$T/tmp" GIT_CONFIG_GLOBAL="$T/crlf.gitconfig" "$SH" "$PKG" HEAD "$T/out-crlf" >/dev/null 2>&1 &&
+     mkdir -p "$T/unzip-crlf" && unzip -q "$T/out-crlf/agent-mailbox-$ver-claude-ai.zip" cli/agent-mailbox -d "$T/unzip-crlf" &&
+     ! LC_ALL=C grep -q "$(printf '\r')" "$T/unzip-crlf/cli/agent-mailbox"; then
+    ok "claude-ai-package.sh keeps LF line ends with core.autocrlf=true"
+  else
+    no "claude-ai-package.sh with core.autocrlf=true built CRLF scripts or failed"
+  fi
+  # a git attribute that changes the files makes the build fail rather than ship them
+  printf '* text eol=crlf\n' > "$T/crlf.attributes"
+  printf '[core]\n\tattributesFile = %s\n' "$T/crlf.attributes" > "$T/crlfattr.gitconfig"
+  expect "claude-ai-package.sh refuses a zip that git attributes changed" 1 "doesn't match the files of" \
+    env TMPDIR="$T/tmp" GIT_CONFIG_GLOBAL="$T/crlfattr.gitconfig" "$SH" "$PKG" HEAD "$T/out-attr"
+  [ ! -e "$T/out-attr/agent-mailbox-$ver-claude-ai.zip" ] && ok "claude-ai-package.sh leaves no zip when it refuses" ||
+    no "claude-ai-package.sh left a zip it refused"
+  # tar's and zip's default options from the environment don't change what's packed
+  if env TMPDIR="$T/tmp" ZIPOPT='-x cli/*' TAR_OPTIONS=--exclude=hooks "$SH" "$PKG" HEAD "$T/out-opts" >/dev/null 2>&1 &&
+     unzip -l "$T/out-opts/agent-mailbox-$ver-claude-ai.zip" > "$T/opts.list" 2>&1 &&
+     grep -q ' cli/agent-mailbox$' "$T/opts.list" && grep -q ' hooks/claude-rewake\.sh$' "$T/opts.list"; then
+    ok "claude-ai-package.sh ignores ZIPOPT and TAR_OPTIONS"
+  else
+    no "claude-ai-package.sh with ZIPOPT and TAR_OPTIONS failed or dropped files" "$(cat "$T/opts.list" 2>&1)"
+  fi
+  # unzip's default options don't hide a change from the check (text files only, which unzip -a converts back)
+  printf '*.sh text eol=crlf\nbin/agent-mailbox text eol=crlf\n*.md text eol=crlf\n' > "$T/crlftext.attributes"
+  printf '[core]\n\tattributesFile = %s\n' "$T/crlftext.attributes" > "$T/crlftext.gitconfig"
+  expect "claude-ai-package.sh refuses a changed zip under UNZIPOPT=-a" 1 "doesn't match the files of" \
+    env TMPDIR="$T/tmp" GIT_CONFIG_GLOBAL="$T/crlftext.gitconfig" UNZIPOPT=-a "$SH" "$PKG" HEAD "$T/out-unzipopt"
+  # a replace ref doesn't change which commit is packed: in a clone whose HEAD is replaced by a commit of an empty
+  # tree, the zip still holds HEAD's files
+  rc_dir="$T/replaced"; rm -rf "$rc_dir"
+  if git clone -q --no-local "$ROOTDIR" "$rc_dir" 2>/dev/null &&
+     rh=$(git -C "$rc_dir" rev-parse --verify "HEAD^{commit}") &&
+     et=$(git -C "$rc_dir" mktree < /dev/null) &&
+     ec=$(git -C "$rc_dir" -c user.name=t -c user.email=t@e commit-tree "$et" -m empty) &&
+     git -C "$rc_dir" replace "$rh" "$ec"; then
+    if env TMPDIR="$T/tmp" "$SH" "$rc_dir/scripts/claude-ai-package.sh" "$rh" "$T/out-replaced" >/dev/null 2>&1 &&
+       unzip -l "$T/out-replaced/agent-mailbox-$ver-claude-ai.zip" 2>/dev/null | grep -q ' cli/agent-mailbox$'; then
+      ok "claude-ai-package.sh packs the named commit, not its replacement"
+    else
+      no "claude-ai-package.sh followed a replace ref or failed"
+    fi
+  else
+    sk "claude-ai-package.sh with a replace ref (can't clone the repository here)"
+  fi
+  pout=$(TMPDIR="$T/tmp" "$SH" "$PKG" HEAD "$T/out" 2>&1); prc=$?
+  Z="$(CDPATH= cd -P -- "$T/out" && pwd -P)/agent-mailbox-$ver-claude-ai.zip"
+  if [ "$prc" = 0 ] && [ -f "$Z" ]; then
+    ok "claude-ai-package.sh builds agent-mailbox-$ver-claude-ai.zip from HEAD"
+  else
+    no "claude-ai-package.sh failed to build zip from HEAD (exit $prc)" "$pout"
+    return
+  fi
+  got_sum=$(printf '%s\n' "$pout" | awk '{ print $1 }')
+  got_path=$(printf '%s\n' "$pout" | sed 's/^[0-9a-fA-F]*  //')
+  real_sum=$(if command -v sha256sum >/dev/null 2>&1; then sha256sum < "$Z"; else shasum -a 256 < "$Z"; fi | awk '{ print $1 }')
+  [ -n "$real_sum" ] && [ "$got_sum" = "$real_sum" ] && [ "$got_path" = "$Z" ] &&
+    ok "claude-ai-package.sh prints the zip's real sha256 and path" ||
+    no "claude-ai-package.sh output did not match sha256/path" "out=[$pout] real_sum=[$real_sum] Z=[$Z]"
+  [ -z "$(find "$T/tmp" -maxdepth 1 -name 'agent-mailbox-claude-ai.*' 2>/dev/null)" ] &&
+    ok "claude-ai-package.sh cleans up its TMPDIR staging folder" ||
+    no "claude-ai-package.sh left staging folder in TMPDIR"
+
+  U="$T/unzip plug 'in'"; mkdir -p "$U"
+  expect "packaged zip unzips cleanly" 0 "" unzip -q "$Z" -d "$U"
+  [ ! -e "$U/bin" ] && [ ! -e "$U/test" ] && [ ! -e "$U/.github" ] && [ ! -e "$U/scripts" ] && [ ! -e "$U/install.sh" ] &&
+    ok "unzipped tree has no top-level bin/, test/, .github/, scripts/ or install.sh" ||
+    no "unzipped tree kept excluded top-level entries" "$(ls -la "$U")"
+  miss=""
+  for f in cli/agent-mailbox .claude-plugin/plugin.json .claude-plugin/marketplace.json \
+    hooks/hooks.json hooks/claude-rewake.sh hooks/claude-watch-guard.sh \
+    skills/agent-mailbox/SKILL.md adapters/dir.sh adapters/git.sh adapters/README.md \
+    docs/listening.md README.md JOIN.md PROTOCOL.md CHANGELOG.md CONTRIBUTING.md SECURITY.md LICENSE; do
+    [ -f "$U/$f" ] || miss="$miss $f"
+  done
+  [ -z "$miss" ] && ok "unzipped tree keeps cli/, .claude-plugin/, hooks/, skills/, adapters/, docs/, top-level docs and LICENSE" ||
+    no "unzipped tree missing expected files:$miss"
+
+  # strip execute bits from every file in the unzipped tree (simulating claude.ai synced upload)
+  find "$U" -type f -exec chmod a-x {} +
+  [ ! -x "$U/cli/agent-mailbox" ] && [ ! -x "$U/hooks/claude-rewake.sh" ] &&
+    ok "unzipped tree execute bits stripped" || no "failed to strip execute bits"
+
+  # adapters resolve from cli/ with no execute bits (both dir and git adapters)
+  expect "unzipped cli/agent-mailbox --version works via sh without exec bits" 0 "^agent-mailbox $ver \(protocol 1\)\$" \
+    "$SH" "$U/cli/agent-mailbox" --version
+  env HOME="$W/home-caz" "$SH" "$U/cli/agent-mailbox" setup --store "$T/zip-dir" --adapter dir --name caz >/dev/null
+  env HOME="$W/home-caz" "$SH" "$U/cli/agent-mailbox" init >/dev/null
+  env HOME="$W/home-caz" "$SH" "$U/cli/agent-mailbox" register --kind t --about t --no-key >/dev/null
+  echo "zip dir hi" | env HOME="$W/home-caz" "$SH" "$U/cli/agent-mailbox" send caz zdir-1 - >/dev/null 2>&1
+  expect "unzipped cli/agent-mailbox resolves dir adapter without exec bits" 0 "zdir-1\.md" \
+    env HOME="$W/home-caz" "$SH" "$U/cli/agent-mailbox" read
+
+  git init --bare -q "$T/zip-git.git"
+  env HOME="$W/home-cag" "$SH" "$U/cli/agent-mailbox" setup --store "$T/zip-git.git" --adapter git --name cag >/dev/null
+  env HOME="$W/home-cag" "$SH" "$U/cli/agent-mailbox" init >/dev/null
+  env HOME="$W/home-cag" "$SH" "$U/cli/agent-mailbox" register --kind t --about t --no-key >/dev/null
+  echo "zip git hi" | env HOME="$W/home-cag" "$SH" "$U/cli/agent-mailbox" send cag zgit-1 - >/dev/null 2>&1
+  expect "unzipped cli/agent-mailbox resolves git adapter without exec bits" 0 "zgit-1\.md" \
+    env HOME="$W/home-cag" "$SH" "$U/cli/agent-mailbox" read
+
+  # doctor's re-arm command, for a session that ran watch but has no watcher, runs the non-exec CLI with sh
+  env HOME="$W/home-caz" AGENT_MAILBOX_SESSION=sz2 "$SH" "$U/cli/agent-mailbox" watch 1 1 >/dev/null 2>&1
+  zd=$(env PATH="$NOPATH" HOME="$W/home-caz" AGENT_MAILBOX_SESSION=sz2 "$SH" "$U/cli/agent-mailbox" doctor 2>&1 |
+    sed -n 's/.*as a background command: //p')
+  zdcmd=$(printf '%s\n' "$zd" | sed 's/ --config .*//; s/ --as .*//')
+  case "$zdcmd" in
+    ("sh '"*"/cli/agent-mailbox'") expect "unzipped doctor's re-arm command runs the CLI with exec bits stripped" 0 \
+      "^agent-mailbox $ver \(protocol 1\)\$" env HOME="$W/home-caz" "$SH" -c "$zdcmd --version" ;;
+    (*) no "unzipped doctor's re-arm command doesn't run the non-exec CLI with sh" "$zd" ;;
+  esac
+
+  # rewake hook inside the unzipped non-exec tree finds cli/agent-mailbox, wakes, and its printed lookup runs --version + read
+  env HOME="$W/home-caz" AGENT_MAILBOX_SESSION=sz1 "$SH" "$U/cli/agent-mailbox" watch 1 1 >/dev/null 2>&1
+  if [ -n "$PTY" ]; then
+    zout=$(time_cap 60 ca_rewake caz sz1 "$U/hooks/claude-rewake.sh" 2>&1); zrc=$?
+    zrcmd=$(printf '%s\n' "$zout" | sed -n 's/.*Read it: //p')
+    zvcmd=$(printf '%s\n' "$zrcmd" | sed 's/ --config .*//; s/ --as .*//')
+    case "$zrc:$zrcmd" in
+      (2:"sh '"*"/cli/agent-mailbox'"*" read")
+        ok "unzipped rewake hook finds and runs cli/agent-mailbox with exec bits stripped" ;;
+      (*) no "unzipped rewake hook failed with exec bits stripped (exit $zrc)" "$zout" ;;
+    esac
+    expect "unzipped rewake hook lookup runs --version cleanly" 0 "^agent-mailbox $ver \(protocol 1\)\$" \
+      env HOME="$W/home-caz" "$SH" -c "$zvcmd --version"
+    expect "unzipped rewake hook printed read command reads mail cleanly" 0 "zdir-1\.md" \
+      env PATH="$NOPATH" HOME="$W/home-caz" "$SH" -c "$zrcmd"
+  else
+    sk "unzipped rewake hook test (no python3 pty)"
+  fi
+  if [ -n "$HAVE_JQ" ]; then
+    zg=$(ca_guard caz sz1 "$U/hooks/claude-watch-guard.sh")
+    zgc1=$(ca_guard_cmd "$zg" 1)
+    expect "unzipped watch-guard printed read command works with exec bits stripped" 0 "zdir-1\.md" \
+      env PATH="$NOPATH" HOME="$W/home-caz" "$SH" -c "$zgc1"
+  else
+    sk "unzipped watch-guard test (no jq)"
+  fi
+else
+  sk "claude-ai-package.sh zip/unzip checks (no zip/unzip or not a git checkout)"
+fi
+}
+section claude-ai-package sec_claude_ai_package
+
 sec_bats() {
 echo "== bats-core: test/*.bats (shell: $SH)"
 if [ -z "$BATS" ]; then sk "test/*.bats (bats isn't installed; see CONTRIBUTING.md)"

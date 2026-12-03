@@ -69,8 +69,12 @@ fi
 printf '%s\n' "$name" | grep -Eq '^[a-z0-9][a-z0-9.-]{0,62}$' || exit 0
 # (a plugin folder whose path can't be read back comes back empty from some shells' pwd: then there's no CLI to run)
 pd=$(CDPATH= cd -P -- "$(dirname "$0")/.." && pwd -P) && [ -n "$pd" ] || exit 0
-cli="$pd/bin/agent-mailbox"
-[ -f "$cli" ] || exit 0
+# (claude.ai plugin uploads rename bin/ to cli/ and arrive without execute bits: fall back to cli/, and run through sh
+# when the CLI isn't executable)
+if [ -f "$pd/bin/agent-mailbox" ]; then cli="$pd/bin/agent-mailbox"
+elif [ -f "$pd/cli/agent-mailbox" ]; then cli="$pd/cli/agent-mailbox"
+else exit 0; fi
+if [ -x "$cli" ]; then cli_sh=""; else cli_sh=sh; fi
 # args <pid>: that process's command line, its arguments joined by spaces
 args() { if [ -r "/proc/$1/cmdline" ]; then tr '\0' ' ' < "/proc/$1/cmdline"; else ps -p "$1" -o args= 2>/dev/null; fi; }
 # ppid <pid>: its parent's pid
@@ -345,7 +349,7 @@ set -- --as "$name"; [ -z "$conf" ] || set -- --config "$conf" "$@"
 # word <text>: <text> as one shell word, quoted unless it's only characters the shell reads literally
 word() { case "$1" in (*[!A-Za-z0-9_./@%+:,-]*|'') printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")" ;; (*) printf '%s' "$1" ;; esac; }
 # cmd: the CLI, with this store's config when it has its own, and this name, quoted for a shell
-cmd() { c=$(word "$cli"); [ -z "$conf" ] || c="$c --config $(word "$conf")"; printf '%s --as %s' "$c" "$name"; }
+cmd() { c="${cli_sh:+$cli_sh }$(word "$cli")"; [ -z "$conf" ] || c="$c --config $(word "$conf")"; printf '%s --as %s' "$c" "$name"; }
 # the interval (1 s to an hour) and the day's limit: whole seconds, the limit kept under the hook's timeout (86400 s) by
 # an interval and a minute, since Claude Code kills a hook at its timeout without a word, and the session would hear
 # nothing
@@ -377,7 +381,7 @@ dog=$!
 # the list is kept as it is)
 if [ -s "$run/woke" ]; then
   # (in the background, so a stop can end it too)
-  "$cli" "$@" list > "$run/list" 2>/dev/null & child=$!; wait "$child"; lrc=$?; child=""; inbox=$(cat "$run/list")
+  ${cli_sh:+"$cli_sh"} "$cli" "$@" list > "$run/list" 2>/dev/null & child=$!; wait "$child"; lrc=$?; child=""; inbox=$(cat "$run/list")
   if [ $lrc = 0 ] || [ $lrc = 3 ]; then
     inbox=$(printf '%s\n' "$inbox" | sed 's#.*/##')
     while IFS= read -r f; do
@@ -404,8 +408,8 @@ while :; do
   # ceiling: an --also the agent runs before this hook's first watcher in the session still replaces it; the
   # CHANGELOG says to add stores in a session started after updating)
   if [ -n "$legacy" ] && [ ! -s "$state/session-stores/$sid" ]; then
-    AGENT_MAILBOX_SESSION=$sid CLAUDE_CODE_SESSION_ID= "$cli" "$@" watch "$iv" "$left" $ex --also > "$run/out" 2>&1 &
-  else AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= "$cli" "$@" watch "$iv" "$left" $ex > "$run/out" 2>&1 & fi
+    AGENT_MAILBOX_SESSION=$sid CLAUDE_CODE_SESSION_ID= ${cli_sh:+"$cli_sh"} "$cli" "$@" watch "$iv" "$left" $ex --also > "$run/out" 2>&1 &
+  else AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= ${cli_sh:+"$cli_sh"} "$cli" "$@" watch "$iv" "$left" $ex > "$run/out" 2>&1 & fi
   child=$!; echo "$child" > "$run/child"
   wait "$child"; rc=$?; child=""
   case $rc in
