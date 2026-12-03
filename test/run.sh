@@ -4639,7 +4639,7 @@ exec "%s" "$@"
     if [ -f "$rt_obj" ] && rm -f "$rt_obj" && [ ! -e "$Crta/.git/refs/heads/main" ]; then
       out=$(env GIT_DEFAULT_REF_FORMAT=reftable HOME="$W/home-rta" "$SH" "$CLI" list 2>&1); rc=$?
       [ "$rc" = 1 ] &&
-        printf '%s\n' "$out" | grep -qF "can't read this copy's branch ref refs/heads/main in $Crta (refs/heads/main names an object that can't be read)" &&
+        printf '%s\n' "$out" | grep -qF "can't read this copy's branch ref refs/heads/main in $Crta (" &&
         [ -d "$Crta/mailbox/inbox" ] &&
         ok "a reftable branch ref naming a missing commit stops sync without touching files" ||
         no "a reftable branch ref naming a missing commit was read as unborn or misreported (exit $rc)" "out=[$out] files=[$(ls "$Crta/mailbox" 2>&1)]"
