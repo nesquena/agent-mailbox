@@ -115,6 +115,46 @@ watched() { local sid=$1; shift
   has '^info no watcher for alice is running on this store$'
 }
 
+@test "a watcher for another agent on the same store doesn't count when a pid is reused" {
+  "$SH" "$CLI" --as dave register --kind assistant --about "other" --no-key >/dev/null
+  # case 1: dave's watcher started with --as dave, its pid planted into alice's 3-field pid files
+  rm -f "$STATE/run/dave@$SID.pid" "$STATE/run/dave.pid"
+  "$SH" "$CLI" --as dave watch 1 30 >/dev/null 2>&1 3>&- &
+  bpid=$!
+  n=0; until [ -s "$STATE/run/dave@$SID.pid" ] || [ $n -ge 50 ]; do sleep 0.1; n=$((n+1)); done
+  for f in "$STATE/run/alice@$SID.pid" "$STATE/run/alice.pid"; do echo "$bpid alice $SID" > "$f"; done
+  doctor
+  kill "$bpid" 2>/dev/null; wait "$bpid" 2>/dev/null || true
+  rm -f "$STATE/run/alice@$SID.pid" "$STATE/run/alice.pid"
+  passes
+  has '^info no watcher for alice is running on this store$'
+
+  # case 2: dave's watcher started without --as (from config), its pid in alice's pid files with an older start time
+  "$SH" "$CLI" --config "$T/dave.cfg" setup --store "$T/store" --adapter dir --name dave >/dev/null
+  rm -f "$STATE/run/dave@$SID.pid" "$STATE/run/dave.pid"
+  "$SH" "$CLI" --config "$T/dave.cfg" watch 1 30 >/dev/null 2>&1 3>&- &
+  bpid=$!
+  n=0; until [ -s "$STATE/run/dave@$SID.pid" ] || [ $n -ge 50 ]; do sleep 0.1; n=$((n+1)); done
+  for f in "$STATE/run/alice@$SID.pid" "$STATE/run/alice.pid"; do echo "$bpid alice $SID Mon Jan 1 00:00:00 2024" > "$f"; done
+  doctor
+  kill "$bpid" 2>/dev/null; wait "$bpid" 2>/dev/null || true
+  rm -f "$STATE/run/alice@$SID.pid" "$STATE/run/alice.pid"
+  passes
+  has '^info no watcher for alice is running on this store$'
+}
+
+@test "a watcher started without --as (from AGENT_MAILBOX_NAME) still counts as its own" {
+  grep -v '^name' "$HOME/.config/agent-mailbox/config" > "$T/noname.cfg"
+  rm -f "$STATE/run/alice@$SID.pid" "$STATE/run/alice.pid"
+  AGENT_MAILBOX_NAME=alice "$SH" "$CLI" --config "$T/noname.cfg" watch 1 30 >/dev/null 2>&1 3>&- &
+  wpid=$!
+  n=0; until [ -s "$STATE/run/alice@$SID.pid" ] || [ $n -ge 50 ]; do sleep 0.1; n=$((n+1)); done
+  run env AGENT_MAILBOX_NAME=alice "$(command -v "$SH")" "$CLI" --config "$T/noname.cfg" doctor
+  kill "$wpid" 2>/dev/null; wait "$wpid" 2>/dev/null || true
+  passes
+  has "^info a watcher for alice is running on this store \(pid $wpid\)$"
+}
+
 @test "when this session ran watch and no watcher runs now, doctor warns, and still passes" {
   watched s2
   doctor AGENT_MAILBOX_SESSION=s2

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **`doctor`, `watch`, and the Claude Code hooks no longer count another agent's watcher as this agent's when a pid is
+  reused.** `watch` records its process start time in its pid files and readers check the start time and any `--as`
+  name on the command line, while watchers whose name comes from the config or `AGENT_MAILBOX_NAME` still count as
+  their own.
 - **Read commands (`list`, `read`, `holds`, `watch`, `sent`, `verify`, `reply` and `send --in-reply-to`) now refuse a
   symlinked inbox or parent folder inside the store, as `send` and `consume` do.** They stop instead of following the
   link outside the store or reading the inbox as empty. `verify` does so too for a message named through `..`, a link
