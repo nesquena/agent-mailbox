@@ -3042,6 +3042,152 @@ EOF
     ok "watch TERMed during retry ad_pull exits 130 without retrying push" ||
     no "watch TERMed during retry ad_pull misbehaved (rc=$rc pushes=$np pulled=$(ls "$T/wp/pulled" 2>&1))" "$out"
   as sp1 agents >/dev/null 2>&1
+  # 17. ad_pull refuses an unreadable or broken tracking ref (garbage, empty, dangling symref/symlink, missing object,
+  #     tree, or transient git read failure) with exit 1 naming the clone, never treating it as a first sync over a rewind
+  git init -q --bare "$T/tr.git"; git --git-dir="$T/tr.git" symbolic-ref HEAD refs/heads/main
+  for a in tr1 tr2; do as $a setup --store "$T/tr.git" --name $a >/dev/null; done
+  expect "true first sync (init on empty store with no tracking ref yet) still succeeds" 0 "initialized a mailbox" as tr1 init
+  for a in tr1 tr2; do as $a register --kind t --about t --no-key >/dev/null 2>&1; done
+  as tr1 send tr2 t1 "$T/m" >/dev/null 2>&1; trc1=$(git --git-dir="$T/tr.git" rev-parse refs/heads/main)
+  as tr1 send tr2 t2 "$T/m" >/dev/null 2>&1; trc2=$(git --git-dir="$T/tr.git" rev-parse refs/heads/main)
+  as tr2 list >/dev/null 2>&1
+  trcl=$(find "$W/home-tr2/.local/state/agent-mailbox/checkouts" -maxdepth 1 -mindepth 1 -type d | head -n 1)
+  tr_tree=$(git -C "$trcl" rev-parse HEAD^{tree})
+  # tr_reset packed: the tracking ref is also in packed-refs (as git clone writes it), under the loose file each kind
+  # breaks; tr_reset loose: packed-refs has no entry for it, so the on-disk check is what refuses it
+  tr_reset() {
+    git --git-dir="$T/tr.git" update-ref refs/heads/main "$trc1"
+    rm -f "$trcl/.git/refs/remotes/origin/main"
+    git -C "$trcl" reset -q --hard "$trc2"
+    git -C "$trcl" update-ref refs/remotes/origin/main "$trc2"
+    if [ "${1:-}" = loose ]; then
+      if [ -f "$trcl/.git/packed-refs" ]; then
+        grep -v ' refs/remotes/origin/main$' "$trcl/.git/packed-refs" > "$T/tr-packed" || :
+        mv -f "$T/tr-packed" "$trcl/.git/packed-refs"
+      fi
+    else
+      git -C "$trcl" pack-refs --all
+    fi
+    # (newer git removes the emptied refs/remotes/origin folder when packing; each kind writes its file there)
+    mkdir -p "$trcl/.git/refs/remotes/origin"
+  }
+  for tr_case in garbage:packed empty:packed dangling-symref:packed dangling-symlink:packed missing-obj:packed \
+                 tree:packed garbage:loose empty:loose dangling-symref:loose dangling-symlink:loose missing-obj:loose; do
+    tr_kind=${tr_case%:*} tr_mode=${tr_case#*:}
+    tr_reset "$tr_mode"
+    if [ "$tr_mode" = loose ] && grep -q ' refs/remotes/origin/main$' "$trcl/.git/packed-refs" 2>/dev/null; then
+      no "loose mode left a packed entry for the tracking ref" "$(cat "$trcl/.git/packed-refs")"; continue
+    fi
+    if [ "$tr_mode" = packed ] && ! grep -q ' refs/remotes/origin/main$' "$trcl/.git/packed-refs" 2>/dev/null; then
+      no "packed mode has no packed entry for the tracking ref" "$(cat "$trcl/.git/packed-refs" 2>&1)"; continue
+    fi
+    tr_rf="$trcl/.git/refs/remotes/origin/main"
+    case $tr_kind in
+      (garbage) echo garbage > "$tr_rf" ;;
+      (empty) : > "$tr_rf" ;;
+      (dangling-symref) echo 'ref: refs/remotes/origin/nope' > "$tr_rf" ;;
+      (dangling-symlink) rm -f "$tr_rf"; ln -s nowhere "$tr_rf" ;;
+      (missing-obj) echo 1111111111111111111111111111111111111111 > "$tr_rf" ;;
+      (tree) git -C "$trcl" update-ref --no-deref refs/remotes/origin/main "$tr_tree" ;;
+    esac
+    out=$(as tr2 send tr1 "t-$tr_kind" "$T/m" 2>&1); rc=$?
+    trtip=$(git --git-dir="$T/tr.git" rev-parse refs/heads/main)
+    if [ "$rc" = 1 ] && [ "$trtip" = "$trc1" ] &&
+       printf '%s\n' "$out" | grep -qF "can't read this copy's tracking ref refs/remotes/origin/main in $trcl"; then
+      ok "ad_pull refuses $tr_kind tracking ref ($tr_mode) with exit 1 naming the clone and keeps rewind"
+    else
+      no "ad_pull mishandled $tr_kind tracking ref ($tr_mode) (rc=$rc tip=$trtip want=$trc1)" "$out"
+    fi
+  done
+  # transient git error when reading tracking ref: must refuse with exit 1, never republish dropped trc2
+  tr_reset
+  mkdir -p "$T/trwrap"; rm -f "$T/trwrap/fired"
+  cat > "$T/trwrap/git" <<EOF
+#!/bin/sh
+case " \$* " in
+  (*" for-each-ref "*" refs/remotes/origin/main "*|*" show-ref -q --verify refs/remotes/origin/main "*)
+    if [ ! -f "$T/trwrap/fired" ]; then : > "$T/trwrap/fired"; echo "fatal: simulated transient error" >&2; exit 128; fi ;;
+esac
+exec '$REAL_GIT' "\$@"
+EOF
+  chmod +x "$T/trwrap/git"
+  out=$(HOME="$W/home-tr2" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+    AGENT_MAILBOX_NAME= PATH="$T/trwrap:$T/fast:$PATH" "$SH" "$CLI" send tr1 t-transient "$T/m" 2>&1); rc=$?
+  trtip=$(git --git-dir="$T/tr.git" rev-parse refs/heads/main)
+  if [ -f "$T/trwrap/fired" ] && [ "$rc" = 1 ] && [ "$trtip" = "$trc1" ] &&
+     printf '%s\n' "$out" | grep -qF "can't read this copy's tracking ref refs/remotes/origin/main in $trcl"; then
+    ok "ad_pull refuses transient tracking-ref read error with exit 1 naming the clone and keeps rewind"
+  else
+    no "ad_pull mishandled transient tracking-ref error (rc=$rc tip=$trtip want=$trc1 fired=$(ls "$T/trwrap/fired" 2>&1))" "$out"
+  fi
+  # the same failure on the leftover check's read (the second read of the tracking ref in one sync) stops too
+  tr_reset
+  mkdir -p "$T/trwrap2"; rm -f "$T/trwrap2/n"
+  cat > "$T/trwrap2/git" <<EOF
+#!/bin/sh
+case " \$* " in
+  (*" for-each-ref "*" refs/remotes/origin/main "*|*" show-ref -q --verify refs/remotes/origin/main "*)
+    echo x >> "$T/trwrap2/n"
+    if [ "\$(grep -c . "$T/trwrap2/n")" = 2 ]; then echo "fatal: simulated transient error" >&2; exit 128; fi ;;
+esac
+exec '$REAL_GIT' "\$@"
+EOF
+  chmod +x "$T/trwrap2/git"
+  out=$(HOME="$W/home-tr2" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+    AGENT_MAILBOX_NAME= PATH="$T/trwrap2:$T/fast:$PATH" "$SH" "$CLI" list 2>&1); rc=$?
+  trtip=$(git --git-dir="$T/tr.git" rev-parse refs/heads/main)
+  # (the rewound warning shows the first read passed and the pull finished, so the failing read is the leftover check's)
+  if [ "$rc" = 1 ] && [ "$trtip" = "$trc1" ] && ! printf '%s\n' "$out" | grep -q "publishing" &&
+     printf '%s\n' "$out" | grep -q "the store's branch was rewound" &&
+     printf '%s\n' "$out" | grep -qF "can't read this copy's tracking ref refs/remotes/origin/main in $trcl"; then
+    ok "a tracking-ref read that fails at the leftover check stops with exit 1 and publishes nothing"
+  else
+    no "a failing leftover-check read of the tracking ref went on (rc=$rc tip=$trtip want=$trc1 reads=$(grep -c . "$T/trwrap2/n" 2>&1))" "$out"
+  fi
+  # control: healthy tracking ref spots the rewind, drops trc2, and sends cleanly
+  tr_reset
+  out=$(as tr2 send tr1 t-ctrl "$T/m" 2>&1); rc=$?
+  trtip=$(git --git-dir="$T/tr.git" rev-parse refs/heads/main)
+  if [ "$rc" = 0 ] && printf '%s\n' "$out" | grep -q "the store's branch was rewound" &&
+     ! git --git-dir="$T/tr.git" merge-base --is-ancestor "$trc2" "$trtip"; then
+    ok "control rewind with healthy tracking ref drops rewound commit and sends cleanly"
+  else
+    no "control rewind with healthy tracking ref misbehaved (rc=$rc tip=$trtip)" "$out"
+  fi
+  # a push that's rejected and then can't read the tracking ref on its retry stops with exit 4 (written locally, not
+  # published, don't resend), naming the ref; the next command publishes the mail once
+  mkdir -p "$T/trwrap3"; rm -f "$T/trwrap3/rejected"
+  cat > "$T/trwrap3/git" <<EOF
+#!/bin/sh
+case " \$* " in
+  (*" push "*)
+    if [ ! -f "$T/trwrap3/rejected" ]; then
+      : > "$T/trwrap3/rejected"; echo " ! [rejected]        main -> main (fetch first)" >&2; exit 1
+    fi ;;
+  (*" for-each-ref "*" refs/remotes/origin/main "*)
+    if [ -f "$T/trwrap3/rejected" ]; then echo "fatal: simulated transient error" >&2; exit 128; fi ;;
+esac
+exec '$REAL_GIT' "\$@"
+EOF
+  chmod +x "$T/trwrap3/git"
+  trtip0=$(git --git-dir="$T/tr.git" rev-parse refs/heads/main)
+  out=$(HOME="$W/home-tr2" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+    AGENT_MAILBOX_NAME= PATH="$T/trwrap3:$T/fast:$PATH" "$SH" "$CLI" send tr1 t-retry "$T/m" 2>&1); rc=$?
+  trtip=$(git --git-dir="$T/tr.git" rev-parse refs/heads/main)
+  if [ -f "$T/trwrap3/rejected" ] && [ "$rc" = 4 ] && [ "$trtip" = "$trtip0" ] &&
+     printf '%s\n' "$out" | grep -qF "can't read this copy's tracking ref refs/remotes/origin/main in $trcl" &&
+     printf '%s\n' "$out" | grep -q "written locally, not published.*don't resend"; then
+    ok "a push retry that can't read the tracking ref stops with exit 4, written locally, not published"
+  else
+    no "a push retry that can't read the tracking ref misreported (rc=$rc tip=$trtip was=$trtip0)" "$out"
+  fi
+  out=$(as tr2 list 2>&1); rc=$?
+  trn=$(git --git-dir="$T/tr.git" log --format=%s refs/heads/main | grep -c 't-retry')
+  if [ "$rc" = 0 ] && printf '%s\n' "$out" | grep -q "publishing 1 commit(s) left from an earlier command" && [ "$trn" = 1 ]; then
+    ok "the next command publishes the mail the failed retry wrote, once"
+  else
+    no "the next command didn't publish the mail once (rc=$rc in store=$trn)" "$out"
+  fi
   }
   section git-signal-push sec_git_signal_push git
 
