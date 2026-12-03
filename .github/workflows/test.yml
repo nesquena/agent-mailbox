@@ -124,7 +124,7 @@ jobs:
         run: |
           for s in sh dash bash zsh; do
             command -v "$s" >/dev/null || { echo "$s not installed"; exit 1; }
-            for f in bin/agent-mailbox adapters/git.sh adapters/dir.sh hooks/claude-watch-guard.sh hooks/claude-rewake.sh install.sh test/run.sh test/bench.sh test/shards-cover.sh; do
+            for f in bin/agent-mailbox adapters/git.sh adapters/dir.sh hooks/claude-watch-guard.sh hooks/claude-rewake.sh install.sh scripts/claude-ai-package.sh test/run.sh test/bench.sh test/shards-cover.sh; do
               "$s" -n "$f" || { echo "$s can't parse $f"; exit 1; }
             done
             echo "$s ok"

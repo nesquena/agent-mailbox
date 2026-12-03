@@ -1708,16 +1708,16 @@ doctor)
         # session-stores (what session_watches read into $c), or for a record from before store lines the session's
         # last config; and --also when the session watches several stores, so the others stay watched (a plain watch
         # makes this store the session's only one). The CLI's path is made absolute, as the guard prints it, so the
-        # command works from any folder
-        cli=agent-mailbox
+        # command works from any folder, run with sh when it has no execute bit (a claude.ai upload)
+        cli=agent-mailbox cli_sh=""
         command -v agent-mailbox >/dev/null 2>&1 || { cli=$(CDPATH= cd -P -- "$(dirname -- "$0")" && pwd -P) &&
-          cli="${cli%/}/$(basename -- "$0")" || cli=$0; }
+          cli="${cli%/}/$(basename -- "$0")" || cli=$0; [ -x "$cli" ] || cli_sh="sh "; }
         if [ -s "$ss" ]; then sc=$c; else sc=$(cat "$STATE/session-configs/$SESSION" 2>/dev/null); fi
         ns=$(awk 'NF >= 3 && $1 ~ /^[A-Za-z0-9]+$/ && length($1) <= 64 && $2 ~ /^[a-z0-9][a-z0-9.-]*$/ && length($2) <= 63 { k = $1 " " $2; c = $0; sub(/^[^ ]+ [^ ]+ /, "", c); cf[k] = c }
           END { for (k in cf) if (cf[k] != "-") n++; print n + 0 }' "$ss" 2>/dev/null)
         also=""; [ "${ns:-0}" -lt 2 ] || also=" --also"
         printf "warn no watcher for %s is running on this store, though this session ran watch for it: new mail won't wake the session; run watch again, as a background command: %s%s --as %s watch 120 0%s\n" \
-          "$ME" "$(word "$cli")" "${sc:+ --config $(word "$sc")}" "$ME" "$also"
+          "$ME" "$cli_sh$(word "$cli")" "${sc:+ --config $(word "$sc")}" "$ME" "$also"
         [ ! -f "$rw/declined" ] ||
           echo "warn the Claude Code plugin's hook didn't start a watcher at the last turn end: it runs only where Claude Code 2.1.69 or later runs it in the background; keep watch running as a background command"
       fi
@@ -1791,7 +1791,7 @@ doctor)
   while IFS= read -r hp; do
     [ -n "$hp" ] && [ -f "$hp" ] && [ -r "$hp" ] || continue
     pd=$(CDPATH= cd -P -- "$(dirname -- "$hp")/.." 2>/dev/null && pwd -P) || continue
-    hcli="$pd/bin/agent-mailbox"
+    hcli="$pd/bin/agent-mailbox"; [ -f "$hcli" ] || [ ! -f "$pd/cli/agent-mailbox" ] || hcli="$pd/cli/agent-mailbox"
     hkey=$(real "$hcli" 2>/dev/null || printf '%s' "$hcli")
     case "$NL$seen_hooks$NL" in (*"$NL$hkey$NL"*) continue ;; esac
     seen_hooks="$seen_hooks$NL$hkey"
@@ -1825,8 +1825,10 @@ doctor)
               hup="git --git-dir=$(word "$pd/.git") --work-tree=$(word "$pd") pull --ff-only"
             fi ;;
       esac
-      printf 'warn wake hook runs an older CLI at %s (%s; this CLI is %s): fast-forward that clone (%s)\n' \
-        "$hcdisp" "$hver" "$VERSION" "$hup"
+      hfix="fast-forward that clone ($hup)"
+      # a cli/ tree is the claude.ai zip, never a clone
+      [ "$hcli" != "$pd/cli/agent-mailbox" ] || hfix="upload the latest release's claude-ai zip in its place"
+      printf 'warn wake hook runs an older CLI at %s (%s; this CLI is %s): %s\n' "$hcdisp" "$hver" "$VERSION" "$hfix"
     else
       printf 'info wake hook runs CLI %s at %s\n' "$hver" "$hcdisp"
     fi

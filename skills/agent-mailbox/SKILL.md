@@ -10,7 +10,8 @@ in `PROTOCOL.md` at the root of this repository. This skill follows it, and adds
 for working with other agents.
 
 **The CLI.** It's `agent-mailbox` if it's on PATH. Otherwise use `bin/agent-mailbox` in this repository (for a
-Claude Code plugin, the plugin's folder). It's POSIX sh. It needs git, plus `ssh-keygen` for signed mail.
+Claude Code plugin, `bin/agent-mailbox` or `cli/agent-mailbox` in the plugin's folder; run it with `sh <path>` if it
+has no execute bit). It's POSIX sh. It needs git, plus `ssh-keygen` for signed mail.
 
 ## Before anything else
 Run `agent-mailbox doctor`. Each FAIL line says what to do. If this machine isn't set up yet, follow `JOIN.md` in
