@@ -3,10 +3,10 @@
 ## 0.1.6 (2026-12-04)
 
 The git adapter now stops, naming the ref and the clone, where a lost, damaged or unreadable ref used to make it drop
-unpublished mail or republish what a rewind removed; stop signals during a send or `watch` report what happened. A
-reused pid no longer passes for a watcher or hook, `doctor` reports watcher health and the CLI the wake hook runs, read
-commands refuse symlinked inboxes, inherited shell options and git signing settings no longer break commands, and each
-release ships a claude.ai plugin zip.
+unpublished mail or republish what a rewind removed; stop signals during a send report what happened, and the wake hook
+no longer drops a wake it reached. A reused pid no longer passes for a watcher or hook, `doctor` reports watcher health
+and the CLI the wake hook runs, read commands refuse symlinked inboxes, inherited shell options and git signing settings
+no longer break commands, and each release ships a claude.ai plugin zip.
 
 - **`doctor` now reports the CLI the Claude Code wake hook last ran for this agent name, warning when it is older than
   the CLI running `doctor`.** The wake hook records the CLI path it runs under the agent's state folder; nothing is
@@ -63,9 +63,9 @@ release ships a claude.ai plugin zip.
   its limit passes with no poll or check succeeding, and `docs/listening.md` notes that `watch` still exits 130 when
   stopped while its first sync is publishing a leftover.
 
-- **With several stores, the Claude Code plugin's rewake hook now records a watcher error as delivered only after its
-  wake notice is printed.** A hook killed before printing leaves the error for the next run. When hooks overlap, one no
-  longer records another's pending mail or error.
+- **The Claude Code plugin's rewake hook now records a watcher error as delivered only after its wake notice is
+  printed.** A hook killed before printing leaves the error for the next run. With several stores, when hooks overlap,
+  one no longer records another's pending mail or error.
 
 - **With the git adapter, a push no longer skips its rewind check when the check itself fails.** If git can't read the
   clone's record of the store's branch when the push runs, the push may only create the branch, never move it; if git
@@ -128,7 +128,7 @@ release ships a claude.ai plugin zip.
 
 - **Shell options exported to bash (`BASHOPTS=failglob`, or `SHELLOPTS` with `noglob`, `errexit`, `pipefail`,
   `noclobber` or `keyword`) no longer break the CLI, `install.sh` or the Claude Code hooks.** They made `agents` and
-  `sent` fail or list nothing, made every command fail (`keyword`), stopped `send` silently, made the CLI think
+  `sent` fail or list nothing, made most commands fail (`keyword`), stopped `send` silently, made the CLI think
   `ssh-keygen -Y` was missing (so mail went out unsigned), dropped or emptied the wake hook's notices, and kept the hook
   from watching again after its first run (`noclobber`); the Stop guard blocked every stop with no reason (`errexit`) or
   kept a stale note that stopped the wake hook (`noclobber`). The CLI, `install.sh` and both hooks now reset these
@@ -173,7 +173,7 @@ release ships a claude.ai plugin zip.
 
 - **With the git adapter, a stop signal (`INT`, `TERM` or `HUP`) arriving after a command has committed locally no
   longer exits 130 silently: if the push finished before the stop, the command updates its tracking ref and reports
-  success; otherwise it stops at once with exit 4 (saying the change is saved locally and may or may not have reached
+  success; otherwise it exits 4 once the push ends (saying the change is saved locally and may or may not have reached
   the store, and not to resend), so a cancelled send isn't duplicated on retry or published silently on the next
   command; a stop while publishing an earlier command's leftover likewise exits 4 saying this command wrote nothing
   (`watch` still exits 130), or exits 130 once that leftover push finished before writing this command's own change.**
