@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **With the git adapter, a missing local branch ref whose `HEAD` reflog still points at a commit the tracking ref
+  doesn't reach now stops sync without clearing the clone's index or working files, and prints the `git update-ref`
+  command to restore and publish it (files ref format).** An unreadable tracking ref also stops sync without clearing
+  the clone. Before, sync treated a missing branch ref as unborn and silently dropped any unpublished commit it held. A
+  truly unborn clone (including one left with a tracking ref by an interrupted v0.1.x pull), one whose last reflog
+  commit the tracking ref already reaches, and one that has lost its tracking ref too still read as unborn, as before.
+
 - **`doctor` no longer says no watcher is running after a second watcher for the same name stops while the first still
   runs.** When a second watcher exits, it now restores the earlier watcher's pid files if that watcher is still running,
   instead of removing them.
