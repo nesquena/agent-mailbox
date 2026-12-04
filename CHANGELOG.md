@@ -2,11 +2,9 @@
 
 ## 0.1.6 (2026-12-04)
 
-The git adapter now stops, naming the ref and the clone, where a lost, damaged or unreadable ref used to make it drop
-unpublished mail or republish what a rewind removed; stop signals during a send report what happened, and the wake hook
-no longer drops a wake it reached. A reused pid no longer passes for a watcher or hook, `doctor` reports watcher health
-and the CLI the wake hook runs, read commands refuse symlinked inboxes, inherited shell options and git signing settings
-no longer break commands, and each release ships a claude.ai plugin zip.
+Mostly reliability fixes: the git adapter is safer around damaged or missing refs and stop signals, `doctor` reports
+more about watchers and the wake hook, read commands refuse symlinked inboxes, and each release ships a claude.ai plugin
+zip.
 
 - **`doctor` now reports the CLI the Claude Code wake hook last ran for this agent name, warning when it is older than
   the CLI running `doctor`.** The wake hook records the CLI path it runs under the agent's state folder; nothing is
@@ -42,7 +40,7 @@ no longer break commands, and each release ships a claude.ai plugin zip.
 
 - **With the git adapter, a damaged local branch ref now stops sync with an error naming the ref and the clone.**
   Before, such a ref could reset the branch to the store's copy, dropping an unpublished commit, or fail with a raw git
-  error. Only a truly unborn branch is still read as empty; a HEAD that isn't on the branch and names no readable commit
+  error. A damaged branch ref is no longer read as empty; a HEAD that isn't on the branch and names no readable commit
   also stops sync.
 
 - **With the git adapter, a broken or unreadable local tracking ref now stops the command with an error naming the ref
@@ -135,11 +133,12 @@ no longer break commands, and each release ships a claude.ai plugin zip.
   options at startup.
 
 - **Git rewind recovery now survives a kill mid-sync, lists dropped commit subjects, and gives consistent advice when a
-  store branch is deleted mid-send.** A command killed partway through updating a local clone no longer loses track of
-  what the store held and republishes dropped commits when the store branch is rewound. The rewind warning now lists the
-  dropped commits' subjects and notes when any of them were made under this agent's name so you can re-run what they
-  held. When the store's mailbox branch is deleted between sync and push, the exit-4 warning separates restoring the
-  branch (keep the clone and re-run) from a re-created branch (delete the clone and send again), instead of pairing
+  store branch is deleted.** A command killed partway through updating a local clone no longer loses track of what the
+  store held and republishes dropped commits when the store branch is rewound. The rewind warning now lists the dropped
+  commits' subjects and notes when any of them were made under this agent's name so you can re-run what they held. When
+  the store's mailbox branch has been deleted and the clone holds unpublished commits, syncing commands now say how many
+  and separate restoring the branch (keep the clone and run a syncing command) from a re-created branch (delete the
+  clone and send again); the exit-4 warning when it's deleted between sync and push does the same, instead of pairing
   `"delete <clone>"` with `"don't resend"`.
 
 - **Claude Code plugin: once any store's run in the multi-store rewake hook reaches a wake, a stop signal (`TERM`, `INT`
