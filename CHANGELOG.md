@@ -15,10 +15,11 @@ release ships a claude.ai plugin zip.
 
 - **With the git adapter, a missing local branch ref whose `HEAD` reflog still points at a commit the tracking ref
   doesn't reach now stops sync without clearing the clone's index or working files, and prints the `git update-ref`
-  command to restore and publish it (files ref format).** An unreadable tracking ref also stops sync without clearing
-  the clone. Before, sync treated a missing branch ref as unborn and silently dropped any unpublished commit it held. A
-  truly unborn clone (including one left with a tracking ref by an interrupted v0.1.x pull), one whose last reflog
-  commit the tracking ref already reaches, and one that has lost its tracking ref too still read as unborn, as before.
+  command to restore it, after which a syncing command publishes it (files ref format).** An unreadable tracking ref
+  also stops sync without clearing the clone. Before, sync treated a missing branch ref as unborn and silently dropped
+  any unpublished commit it held. A truly unborn clone (including one left with a tracking ref by an interrupted v0.1.x
+  pull), one whose last reflog commit the tracking ref already reaches, and one that has lost its tracking ref too still
+  read as unborn, as before.
 
 - **`doctor` no longer says no watcher is running after a second watcher for the same name stops while the first still
   runs.** When a second watcher exits, it now restores the pid files of the earlier watcher it found running when it
@@ -39,9 +40,10 @@ release ships a claude.ai plugin zip.
   remove a damaged clone.** `sent` lists only mail that's still waiting, so that advice could send a second copy of mail
   the recipient had already consumed.
 
-- **With the git adapter, a damaged local branch ref now stops sync with an error naming the ref and the clone, instead
-  of clearing the clone's index and working files.** Only a truly unborn branch is still read as empty; a HEAD that
-  isn't on the branch and names no readable commit also stops sync.
+- **With the git adapter, a damaged local branch ref now stops sync with an error naming the ref and the clone.**
+  Before, such a ref could reset the branch to the store's copy, dropping an unpublished commit, or fail with a raw git
+  error. Only a truly unborn branch is still read as empty; a HEAD that isn't on the branch and names no readable commit
+  also stops sync.
 
 - **With the git adapter, a broken or unreadable local tracking ref now stops the command with an error naming the ref
   and the clone.** Before, a dangling ref or a failed read was taken as a first sync, which could miss a rewind of the
@@ -61,9 +63,9 @@ release ships a claude.ai plugin zip.
   its limit passes with no poll or check succeeding, and `docs/listening.md` notes that `watch` still exits 130 when
   stopped while its first sync is publishing a leftover.
 
-- **With several stores, the Claude Code plugin's rewake hook now records a watcher error or new mail as delivered only
-  after its wake notice is printed.** A hook killed before printing leaves the error or mail for the next run. When
-  hooks overlap, one no longer records another's pending mail or error.
+- **With several stores, the Claude Code plugin's rewake hook now records a watcher error as delivered only after its
+  wake notice is printed.** A hook killed before printing leaves the error for the next run. When hooks overlap, one no
+  longer records another's pending mail or error.
 
 - **With the git adapter, a push no longer skips its rewind check when the check itself fails.** If git can't read the
   clone's record of the store's branch when the push runs, the push may only create the branch, never move it; if git
@@ -114,10 +116,6 @@ release ships a claude.ai plugin zip.
 - **With the `dir` adapter, directory listings for `watch` and `holds` now retry once on failure and silence transient
   stderr.** A listing that fails, such as when a message is consumed mid-listing, is retried once without leaking
   stderr; a persistent directory read error still fails loudly rather than returning fewer rows.
-
-- **`agent-mailbox watch` stopped by `INT`, `TERM`, or `HUP` while publishing an earlier unpublished git commit now
-  exits 130 instead of 4.** The Claude Code wake hook and supervisor scripts no longer mistake a normal watcher stop
-  during initial sync for a publish failure, while genuine push failures and one-shot commands still exit 4.
 
 - **With the git adapter, an `init` stopped before its first commit on a store with no branch yet no longer breaks later
   commands with staged leftovers.** The next command clears the staged files left in the local clone, so a later `init`
@@ -177,8 +175,8 @@ release ships a claude.ai plugin zip.
   longer exits 130 silently: if the push finished before the stop, the command updates its tracking ref and reports
   success; otherwise it stops at once with exit 4 (saying the change is saved locally and may or may not have reached
   the store, and not to resend), so a cancelled send isn't duplicated on retry or published silently on the next
-  command; a stop while publishing an earlier command's leftover likewise exits 4 saying this command wrote nothing, or
-  exits 130 once that leftover push finished before writing this command's own change.**
+  command; a stop while publishing an earlier command's leftover likewise exits 4 saying this command wrote nothing
+  (`watch` still exits 130), or exits 130 once that leftover push finished before writing this command's own change.**
 
 - **The git adapter now ignores global git signing settings (`commit.gpgsign`, `push.gpgSign`, `tag.gpgSign`), so
   `init`, `register`, `update`, `send`, `reply`, `consume`, and rebases no longer fail, prompt for a personal signing
