@@ -670,8 +670,9 @@ EOF
   lacks 'wake hook'
 }
 
-@test "registered session with a wake hook in settings and no rewake folder prints info with watch 1 1, not watch 120 0" {
+@test "in Claude Code with a wake hook in settings and no rewake folder, doctor prints the warning and the wake-hook info note" {
   local cc="$T/cc-rearm-settings"
+  local note="^info a Claude Code wake hook is set up: in an interactive Claude Code 2\.1\.69 or later session it starts a watcher at this turn's end, so the watch above is needed only where it doesn't run \(claude -p, older Claude Code, the Agent SDK\)$"
   mkdir -p "$cc"
   rm -f "$STATE/rewake/alice/cli"
   cat > "$cc/settings.json" <<EOF
@@ -679,43 +680,94 @@ EOF
 EOF
   watched s-rh1
   rm -rf "$STATE/rewake/alice/s-rh1@$SID" "$STATE/rewake/alice/s-rh1"
-  doctor AGENT_MAILBOX_SESSION=s-rh1 CLAUDE_CONFIG_DIR="$cc"
+  doctor CLAUDE_CODE_SESSION_ID=s-rh1 CLAUDE_CONFIG_DIR="$cc"
   passes
-  has "^info no watcher for alice is running yet; the Claude Code wake hook starts one at this turn's end \(to re-arm by hand: .* --config '[^']*/config' --as alice watch 1 1\)$"
-  lacks 'watch 120 0'
-  lacks '^warn no watcher'
-  # multi-store appends --also
+  has "^warn no watcher for alice is running on this store, though this session ran watch for it: .* --config '[^']*/config' --as alice watch 120 0$"
+  has "$note"
+  # multi-store appends --also to the warning and still prints the info note
   cp "$STATE/session-stores/s-rh1" "$T/s-rh1.stores"
   echo "0123456789abcdef alice $HOME/other.config" >> "$STATE/session-stores/s-rh1"
-  doctor AGENT_MAILBOX_SESSION=s-rh1 CLAUDE_CONFIG_DIR="$cc"
+  doctor CLAUDE_CODE_SESSION_ID=s-rh1 CLAUDE_CONFIG_DIR="$cc"
   cp "$T/s-rh1.stores" "$STATE/session-stores/s-rh1"
   passes
-  has "^info no watcher for alice is running yet; the Claude Code wake hook starts one at this turn's end \(to re-arm by hand: .* --as alice watch 1 1 --also\)$"
-  lacks 'watch 120 0'
-  # legacy session record (only sessions/<id>) gets the same info line
+  has "^warn no watcher for alice is running on this store, though this session ran watch for it: .* --as alice watch 120 0 --also$"
+  has "$note"
+  # legacy session record (only sessions/<id>) gets the warning and the info note
   mkdir -p "$STATE/sessions"; echo alice > "$STATE/sessions/s-rh-leg"
-  doctor AGENT_MAILBOX_SESSION=s-rh-leg CLAUDE_CONFIG_DIR="$cc"
+  doctor CLAUDE_CODE_SESSION_ID=s-rh-leg CLAUDE_CONFIG_DIR="$cc"
   rm -f "$STATE/sessions/s-rh-leg"
   passes
-  has "^info no watcher for alice is running yet; the Claude Code wake hook starts one at this turn's end \(to re-arm by hand: .* --as alice watch 1 1\)$"
-  lacks 'watch 120 0'
+  has "^warn no watcher for alice is running on this store, though this session ran watch for it: .* --as alice watch 120 0$"
+  has "$note"
 }
 
-@test "registered session with only rewake/<name>/cli (plugin install) and no rewake folder prints info with watch 1 1, not watch 120 0" {
+@test "in Claude Code with only rewake/<name>/cli (plugin install) and no rewake folder, doctor prints the warning and the wake-hook info note" {
   local cc="$T/cc-rearm-plug"
+  local note="^info a Claude Code wake hook is set up: in an interactive Claude Code 2\.1\.69 or later session it starts a watcher at this turn's end, so the watch above is needed only where it doesn't run \(claude -p, older Claude Code, the Agent SDK\)$"
   mkdir -p "$cc" "$STATE/rewake/alice"
   watched s-rh-plug
   rm -rf "$STATE/rewake/alice/s-rh-plug@$SID" "$STATE/rewake/alice/s-rh-plug"
   printf '%s\n' "$CLI" > "$STATE/rewake/alice/cli"
-  doctor AGENT_MAILBOX_SESSION=s-rh-plug CLAUDE_CONFIG_DIR="$cc"
+  doctor CLAUDE_CODE_SESSION_ID=s-rh-plug CLAUDE_CONFIG_DIR="$cc"
   rm -f "$STATE/rewake/alice/cli"
   passes
-  has "^info no watcher for alice is running yet; the Claude Code wake hook starts one at this turn's end \(to re-arm by hand: .* --config '[^']*/config' --as alice watch 1 1\)$"
-  lacks 'watch 120 0'
-  lacks '^warn no watcher'
+  has "^warn no watcher for alice is running on this store, though this session ran watch for it: .* --config '[^']*/config' --as alice watch 120 0$"
+  has "$note"
 }
 
-@test "registered session with neither hook source, a missing hook file, or a declined hook still warns with watch 120 0" {
+@test "outside Claude Code (CLAUDE_CODE_SESSION_ID unset), doctor prints the warning and no wake-hook info note" {
+  local cc="$T/cc-rearm-outside" cc_empty="$T/cc-rearm-outside-empty"
+  mkdir -p "$cc" "$cc_empty" "$STATE/rewake/alice"
+  cat > "$cc/settings.json" <<EOF
+{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"sh '$ROOTDIR/hooks/claude-rewake.sh'"}]}]}}
+EOF
+  watched s-rh-out
+  rm -rf "$STATE/rewake/alice/s-rh-out@$SID" "$STATE/rewake/alice/s-rh-out"
+  # settings hook present, CLAUDE_CODE_SESSION_ID unset
+  rm -f "$STATE/rewake/alice/cli"
+  doctor -u CLAUDE_CODE_SESSION_ID AGENT_MAILBOX_SESSION=s-rh-out CLAUDE_CONFIG_DIR="$cc"
+  passes
+  has "^warn no watcher for alice is running on this store, though this session ran watch for it: .* --as alice watch 120 0$"
+  lacks '^info a Claude Code wake hook is set up:'
+  # recorded CLI only, CLAUDE_CODE_SESSION_ID unset
+  printf '%s\n' "$CLI" > "$STATE/rewake/alice/cli"
+  doctor -u CLAUDE_CODE_SESSION_ID AGENT_MAILBOX_SESSION=s-rh-out CLAUDE_CONFIG_DIR="$cc_empty"
+  rm -f "$STATE/rewake/alice/cli"
+  passes
+  has "^warn no watcher for alice is running on this store, though this session ran watch for it: .* --as alice watch 120 0$"
+  lacks '^info a Claude Code wake hook is set up:'
+}
+
+@test "with declined in another store's folder for this session, doctor warns with --also and prints no wake-hook info note" {
+  local cc="$T/cc-rearm-other-declined"
+  mkdir -p "$cc" "$STATE/rewake/alice"
+  cat > "$cc/settings.json" <<EOF
+{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"sh '$ROOTDIR/hooks/claude-rewake.sh'"}]}]}}
+EOF
+  watched s-rh-multi
+  cp "$STATE/session-stores/s-rh-multi" "$T/s-rh-multi.stores"
+  echo "0123456789abcdef alice $HOME/other.config" >> "$STATE/session-stores/s-rh-multi"
+  # store A declined, doctor runs on this store (B) which has no folder yet
+  rm -rf "$STATE/rewake/alice/s-rh-multi@$SID" "$STATE/rewake/alice/s-rh-multi"
+  mkdir -p "$STATE/rewake/alice/s-rh-multi@0123456789abcdef"
+  echo k1 > "$STATE/rewake/alice/s-rh-multi@0123456789abcdef/declined"
+  doctor CLAUDE_CODE_SESSION_ID=s-rh-multi CLAUDE_CONFIG_DIR="$cc"
+  rm -rf "$STATE/rewake/alice/s-rh-multi@0123456789abcdef"
+  passes
+  has "^warn no watcher for alice is running on this store, though this session ran watch for it: .* --as alice watch 120 0 --also$"
+  lacks '^info a Claude Code wake hook is set up:'
+  # declined in legacy session folder also suppresses the info note when watching two stores
+  mkdir -p "$STATE/rewake/alice/s-rh-multi"
+  echo k1 > "$STATE/rewake/alice/s-rh-multi/declined"
+  doctor CLAUDE_CODE_SESSION_ID=s-rh-multi CLAUDE_CONFIG_DIR="$cc"
+  rm -rf "$STATE/rewake/alice/s-rh-multi"
+  cp "$T/s-rh-multi.stores" "$STATE/session-stores/s-rh-multi"
+  passes
+  has "^warn no watcher for alice is running on this store, though this session ran watch for it: .* --as alice watch 120 0 --also$"
+  lacks '^info a Claude Code wake hook is set up:'
+}
+
+@test "with neither hook source, a missing settings hook file, or declined in this store's folder, doctor warns and prints no wake-hook info note" {
   local cc_empty="$T/cc-rearm-none" cc_missing="$T/cc-rearm-missing" cc_hook="$T/cc-rearm-declined"
   mkdir -p "$cc_empty" "$cc_missing" "$cc_hook" "$STATE/rewake/alice"
   rm -f "$STATE/rewake/alice/cli"
@@ -727,24 +779,24 @@ EOF
 EOF
   watched s-rh2
   # neither settings hook nor rewake/<name>/cli
-  doctor AGENT_MAILBOX_SESSION=s-rh2 CLAUDE_CONFIG_DIR="$cc_empty"
+  doctor CLAUDE_CODE_SESSION_ID=s-rh2 CLAUDE_CONFIG_DIR="$cc_empty"
   passes
   has "^warn no watcher for alice is running on this store, though this session ran watch for it: .* --as alice watch 120 0$"
-  lacks 'running yet'
+  lacks '^info a Claude Code wake hook is set up:'
   # settings hook pointing at a missing file
-  doctor AGENT_MAILBOX_SESSION=s-rh2 CLAUDE_CONFIG_DIR="$cc_missing"
+  doctor CLAUDE_CODE_SESSION_ID=s-rh2 CLAUDE_CONFIG_DIR="$cc_missing"
   passes
   has "^warn no watcher for alice is running on this store, though this session ran watch for it: .* --as alice watch 120 0$"
-  lacks 'running yet'
-  # declined hook still warns even with a settings hook or rewake/<name>/cli present
+  lacks '^info a Claude Code wake hook is set up:'
+  # declined hook in this store's folder still prints main's warnings and no info note
   mkdir -p "$STATE/rewake/alice/s-rh2@$SID"; echo k1 > "$STATE/rewake/alice/s-rh2@$SID/declined"
   printf '%s\n' "$CLI" > "$STATE/rewake/alice/cli"
-  doctor AGENT_MAILBOX_SESSION=s-rh2 CLAUDE_CONFIG_DIR="$cc_hook"
+  doctor CLAUDE_CODE_SESSION_ID=s-rh2 CLAUDE_CONFIG_DIR="$cc_hook"
   rm -rf "$STATE/rewake/alice/s-rh2@$SID" "$STATE/rewake/alice/cli"
   passes
   has "^warn no watcher for alice is running on this store, though this session ran watch for it: .* --as alice watch 120 0$"
   has "^warn the Claude Code plugin's hook didn't start a watcher at the last turn end: it runs only where Claude Code 2\.1\.69"
-  lacks 'running yet'
+  lacks '^info a Claude Code wake hook is set up:'
 }
 
 @test "a symlinked rewake/<name>/cli is ignored by doctor" {
@@ -756,9 +808,19 @@ EOF
   ln -s "$target" "$STATE/rewake/alice/cli"
   watched s-rh-sym
   rm -rf "$STATE/rewake/alice/s-rh-sym@$SID" "$STATE/rewake/alice/s-rh-sym"
-  doctor AGENT_MAILBOX_SESSION=s-rh-sym CLAUDE_CONFIG_DIR="$cc"
+  doctor CLAUDE_CODE_SESSION_ID=s-rh-sym CLAUDE_CONFIG_DIR="$cc"
   rm -f "$STATE/rewake/alice/cli"
   passes
   lacks 'wake hook'
   has "^warn no watcher for alice is running on this store, though this session ran watch for it: .* --as alice watch 120 0$"
+}
+
+@test "with HOME unset and XDG_* set, doctor still prints the watcher line and reads rewake/<name>/cli" {
+  mkdir -p "$STATE/rewake/alice"
+  printf '%s\n' "$CLI" > "$STATE/rewake/alice/cli"
+  doctor -u HOME -u CLAUDE_CONFIG_DIR XDG_CONFIG_HOME="$HOME/.config" XDG_STATE_HOME="$HOME/.local/state"
+  rm -f "$STATE/rewake/alice/cli"
+  passes
+  has '^info no watcher for alice is running on this store$'
+  has '^info the wake hook last ran this CLI '
 }

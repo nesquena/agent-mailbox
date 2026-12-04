@@ -1707,13 +1707,15 @@ doctor)
   # ceiling: settings files are scanned for absolute hooks/claude-rewake.sh paths ($HOME, ~, project/managed settings
   # aren't parsed); the recorded CLI reports what the hook last ran for this name (nothing until it has run once; a
   # removed install's record names a path that's gone and is skipped)
-  cdir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}" htab=$(printf '\t')
+  cdir="${CLAUDE_CONFIG_DIR:-${HOME:+$HOME/.claude}}" htab=$(printf '\t')
   hook_list=$(
-    for sf in "$cdir/settings.json" "$cdir/settings.local.json"; do
-      [ -f "$sf" ] && [ -r "$sf" ] || continue
-      LC_ALL=C grep -Eo '["'\'']/[^"'\''\\]*hooks/claude-rewake\.sh' "$sf" 2>/dev/null | LC_ALL=C sed "s/^[\"']/s$htab/"
-      LC_ALL=C grep -Eo '(^|[[:space:]"'\''=;&|(])/[^[:space:]"'\''\\;&|()<>]*hooks/claude-rewake\.sh' "$sf" 2>/dev/null | LC_ALL=C sed "s|^[^/]*|s$htab|"
-    done | LC_ALL=C sort -u
+    if [ -n "$cdir" ]; then
+      for sf in "$cdir/settings.json" "$cdir/settings.local.json"; do
+        [ -f "$sf" ] && [ -r "$sf" ] || continue
+        LC_ALL=C grep -Eo '["'\'']/[^"'\''\\]*hooks/claude-rewake\.sh' "$sf" 2>/dev/null | LC_ALL=C sed "s/^[\"']/s$htab/"
+        LC_ALL=C grep -Eo '(^|[[:space:]"'\''=;&|(])/[^[:space:]"'\''\\;&|()<>]*hooks/claude-rewake\.sh' "$sf" 2>/dev/null | LC_ALL=C sed "s|^[^/]*|s$htab|"
+      done | LC_ALL=C sort -u
+    fi
     if [ -n "$ME" ] && matches "$NAME_RE" "$ME"; then
       rcf="$STATE/rewake/$ME/cli"
       if [ -f "$rcf" ] && [ ! -L "$rcf" ] && [ -r "$rcf" ]; then
@@ -1769,14 +1771,21 @@ EOF
         ns=$(awk 'NF >= 3 && $1 ~ /^[A-Za-z0-9]+$/ && length($1) <= 64 && $2 ~ /^[a-z0-9][a-z0-9.-]*$/ && length($2) <= 63 { k = $1 " " $2; c = $0; sub(/^[^ ]+ [^ ]+ /, "", c); cf[k] = c }
           END { for (k in cf) if (cf[k] != "-") n++; print n + 0 }' "$ss" 2>/dev/null)
         also=""; [ "${ns:-0}" -lt 2 ] || also=" --also"
-        if [ -n "$has_hook" ] && [ ! -f "$rw/declined" ]; then
-          printf "info no watcher for %s is running yet; the Claude Code wake hook starts one at this turn's end (to re-arm by hand: %s%s --as %s watch 1 1%s)\n" \
-            "$ME" "$cli_sh$(word "$cli")" "${sc:+ --config $(word "$sc")}" "$ME" "$also"
-        else
-          printf "warn no watcher for %s is running on this store, though this session ran watch for it: new mail won't wake the session; run watch again, as a background command: %s%s --as %s watch 120 0%s\n" \
-            "$ME" "$cli_sh$(word "$cli")" "${sc:+ --config $(word "$sc")}" "$ME" "$also"
-          [ ! -f "$rw/declined" ] ||
-            echo "warn the Claude Code plugin's hook didn't start a watcher at the last turn end: it runs only where Claude Code 2.1.69 or later runs it in the background; keep watch running as a background command"
+        printf "warn no watcher for %s is running on this store, though this session ran watch for it: new mail won't wake the session; run watch again, as a background command: %s%s --as %s watch 120 0%s\n" \
+          "$ME" "$cli_sh$(word "$cli")" "${sc:+ --config $(word "$sc")}" "$ME" "$also"
+        [ ! -f "$rw/declined" ] ||
+          echo "warn the Claude Code plugin's hook didn't start a watcher at the last turn end: it runs only where Claude Code 2.1.69 or later runs it in the background; keep watch running as a background command"
+        if [ -n "$has_hook" ] && [ -n "${CLAUDE_CODE_SESSION_ID:-}" ]; then
+          any_declined=""
+          if [ -f "$STATE/rewake/$ME/$SESSION/declined" ]; then
+            any_declined=1
+          else
+            for df in "$STATE/rewake/$ME/$SESSION@"*/declined; do
+              [ -f "$df" ] && { any_declined=1; break; }
+            done
+          fi
+          [ -n "$any_declined" ] ||
+            echo "info a Claude Code wake hook is set up: in an interactive Claude Code 2.1.69 or later session it starts a watcher at this turn's end, so the watch above is needed only where it doesn't run (claude -p, older Claude Code, the Agent SDK)"
         fi
       fi
     else echo "info no watcher for $ME is running on this store"; fi
