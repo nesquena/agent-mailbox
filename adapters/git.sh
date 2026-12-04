@@ -122,9 +122,9 @@ ad_head_oid() {
 # ad_lost_head_oid <tracking oid>: when refs/heads/$BRANCH is absent with HEAD on it, print a readable commit id from
 # HEAD's reflog if the tracking ref doesn't reach it (an unpublished commit on the files ref backend), else fail.
 # Reads .git/logs/HEAD directly (`git reflog show HEAD` and `git log -g HEAD` fail with "ambiguous argument 'HEAD'" once
-# HEAD's branch is gone), takes the last non-zero new-oid that isn't a discarded default-branch `clone: from ` line or
-# empty-message no-op and verifies it resolves to a commit. Only the tracking ref counts as published: other refs (peek,
-# fetched, stuck) can hold commits the store no longer has, and a check git can't complete stops sync.
+# HEAD's branch is gone), takes the last non-zero new-oid that isn't a `clone: from ` line or empty-message no-op and
+# verifies it resolves to a commit. Only the tracking ref counts as published: other refs (peek, fetched, stuck) can hold
+# commits the store no longer has, and a check git can't complete stops sync.
 # ceiling: with no tracking ref there's nothing to compare against, so it reads as unborn (an unpublished init, or a
 # clone that lost both refs, is cleared as before); so do reftable clones (no .git/logs/HEAD), an unreadable or
 # symlinked .git/logs/HEAD, core.logAllRefUpdates=false, an expired or empty reflog, and a pruned/unreadable last
