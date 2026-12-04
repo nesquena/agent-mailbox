@@ -2058,8 +2058,9 @@ EOF
     no "the printed update-ref recovery command failed for a path with spaces/quotes (exit $rc)" "out=[$out] cmd=[$qu_cmd]"
   # 3e-10 (O3): an unborn clone whose tracking ref (refs/remotes/origin/mail, kept by git clone without --single-branch)
   # is present and whose logs/HEAD holds only a clone: from line, an empty-message old==new no-op (as written by git
-  # update-ref without -m to the current oid, or git symbolic-ref HEAD <existing-branch> without -m on newer git such as
-  # 2.56; git 2.43's symbolic-ref without -m writes no reflog line), and a delete line reads as unborn and syncs cleanly
+  # update-ref without -m to the current oid, or git symbolic-ref HEAD <branch> without -m when that branch exists and
+  # points where HEAD did; with no such branch, symbolic-ref writes no line), and a delete line reads as unborn and
+  # syncs cleanly
   mkdir -p "$T/p15d"
   p15d() { HOME="$T/p15d" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$SH" "$CLI" "$@"; }
   p15d setup --store "$S_OB" --branch mail --name fi34 >/dev/null
@@ -2092,6 +2093,8 @@ EOF
   printf 'unpublished m3\n' | p20 send fi40 m3-unpub-msg - >/dev/null 2>&1 || true
   rm -f "$S_M3/hooks/pre-receive"
   cl20=$(find "$T/p20/.local/state/agent-mailbox/checkouts" -maxdepth 1 -mindepth 1 -type d -name '*-fi39' | head -n 1)
+  # (a lookup that finds nothing points git at a missing folder, never at the current directory)
+  [ -n "$cl20" ] || cl20="$T/p20/no-clone"
   git -C "$cl20" update-ref -d refs/heads/main
   printf '0000000000000000000000000000000000000000 deadbeefdeadbeefdeadbeefdeadbeefdeadbeef t <t@example.invalid> 1700000000 +0000\tcommit: pruned\n' >> "$cl20/.git/logs/HEAD"
   if ! git -C "$cl20" rev-parse -q --verify refs/remotes/origin/main >/dev/null 2>&1; then
@@ -2117,6 +2120,8 @@ EOF
   printf 'unpublished m4\n' | p21 send fi42 m4-unpub-msg - >/dev/null 2>&1 || true
   rm -f "$S_M4/hooks/pre-receive"
   cl21=$(find "$T/p21/.local/state/agent-mailbox/checkouts" -maxdepth 1 -mindepth 1 -type d -name '*-fi41' | head -n 1)
+  # (a lookup that finds nothing points git at a missing folder, never at the current directory)
+  [ -n "$cl21" ] || cl21="$T/p21/no-clone"
   m4_y=$(git -C "$cl21" rev-parse HEAD)
   git -C "$cl21" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m "m4 top"
   m4_x=$(git -C "$cl21" rev-parse HEAD)
