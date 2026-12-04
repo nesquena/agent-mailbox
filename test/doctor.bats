@@ -669,3 +669,40 @@ EOF
   passes
   lacks 'wake hook'
 }
+
+@test "with HOME unset and XDG_* set, doctor passes, skips the settings scan, and still reads rewake/<name>/cli" {
+  local cc="$T/cc-home-unset"
+  mkdir -p "$cc" "$STATE/rewake/alice"
+  printf '%s\n' "$CLI" > "$STATE/rewake/alice/cli"
+  doctor -u HOME -u CLAUDE_CONFIG_DIR \
+    XDG_CONFIG_HOME="$HOME/.config" XDG_STATE_HOME="$HOME/.local/state" \
+    AGENT_MAILBOX_CONFIG="$HOME/.config/agent-mailbox/config"
+  rm -f "$STATE/rewake/alice/cli"
+  passes
+  has '^info no watcher for alice is running on this store$'
+  has '^info the wake hook last ran this CLI '
+  # with HOME unset and CLAUDE_CONFIG_DIR set, the settings scan still runs
+  cat > "$cc/settings.json" <<EOF
+{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"sh '$ROOTDIR/hooks/claude-rewake.sh'"}]}]}}
+EOF
+  doctor -u HOME CLAUDE_CONFIG_DIR="$cc" \
+    XDG_CONFIG_HOME="$HOME/.config" XDG_STATE_HOME="$HOME/.local/state" \
+    AGENT_MAILBOX_CONFIG="$HOME/.config/agent-mailbox/config"
+  passes
+  has '^info wake hook runs this CLI '
+}
+
+@test "with HOME and XDG_* unset, doctor still runs with AGENT_MAILBOX_CONFIG and AGENT_MAILBOX_STATE" {
+  rm -f "$STATE/rewake/alice/cli"
+  doctor -u HOME -u CLAUDE_CONFIG_DIR -u XDG_CONFIG_HOME -u XDG_STATE_HOME \
+    AGENT_MAILBOX_CONFIG="$HOME/.config/agent-mailbox/config" AGENT_MAILBOX_STATE="$STATE"
+  passes
+  has '^ok   alice is registered and active$'
+  has '^info no watcher for alice is running on this store$'
+  lacks '/keys/alice'
+  # with no HOME, XDG_STATE_HOME, or AGENT_MAILBOX_STATE, doctor fails cleanly instead of dying on set -u
+  doctor -u HOME -u CLAUDE_CONFIG_DIR -u XDG_CONFIG_HOME -u XDG_STATE_HOME -u AGENT_MAILBOX_STATE \
+    AGENT_MAILBOX_CONFIG="$HOME/.config/agent-mailbox/config"
+  [ "$status" -eq 1 ]
+  has 'no state folder'
+}

@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **`doctor` and CLI startup no longer abort under `set -u` when `HOME` is unset.** When `CLAUDE_CONFIG_DIR` and `HOME`
+  are unset, `doctor` skips the Claude Code settings scan and still reports everything else (including any recorded wake
+  hook CLI); when `XDG_CONFIG_HOME` is also unset, commands given `AGENT_MAILBOX_CONFIG`/`--config` and a state folder
+  still run, and missing state paths fail cleanly instead of exiting with a raw shell parameter error.
+
 ## 0.1.6 (2026-12-04)
 
 Mostly reliability fixes: the git adapter is safer around damaged or missing refs and stop signals, `doctor` reports

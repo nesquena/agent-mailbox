@@ -193,9 +193,14 @@ self_rev() { (
 ) }
 
 # --- configuration: flags > environment > config file > defaults ------------------------------------------------
-CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}/agent-mailbox"
-STATE="${AGENT_MAILBOX_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/agent-mailbox}"
-CONFIG="${AGENT_MAILBOX_CONFIG:-$CONFIG_HOME/config}"
+CONFIG_HOME="${XDG_CONFIG_HOME:-${HOME:+$HOME/.config}}"
+CONFIG_HOME="${CONFIG_HOME:+$CONFIG_HOME/agent-mailbox}"
+STATE="${AGENT_MAILBOX_STATE:-}"
+if [ -z "$STATE" ]; then
+  STATE="${XDG_STATE_HOME:-${HOME:+$HOME/.local/state}}"
+  STATE="${STATE:+$STATE/agent-mailbox}"
+fi
+CONFIG="${AGENT_MAILBOX_CONFIG:-${CONFIG_HOME:+$CONFIG_HOME/config}}"
 AS="" seen=""
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -205,6 +210,7 @@ while [ $# -gt 0 ]; do
     *) break ;;
   esac
 done
+[ -n "$STATE" ] || die "no state folder (set AGENT_MAILBOX_STATE, XDG_STATE_HOME or HOME)"
 cfg() { [ -f "$CONFIG" ] && sed -n "s/^$1[[:space:]]*=[[:space:]]*//p" "$CONFIG" | tail -n 1; }
 STORE="${AGENT_MAILBOX_STORE:-$(cfg store)}"
 ADAPTER="${AGENT_MAILBOX_ADAPTER:-$(cfg adapter)}"; ADAPTER="${ADAPTER:-git}"
@@ -241,7 +247,7 @@ session_watches() { [ -n "$SESSION" ] || return 1; t="$STATE/session-stores/$SES
     END { print c }' "$t" 2>/dev/null)
   if [ -s "$t" ]; then [ -n "$c" ] && [ "$c" != - ]; else [ "$(session_name)" = "$ME" ]; fi; }
 ME="${AS:-${AGENT_MAILBOX_NAME:-$(session_name || true)}}"; ME="${ME:-$(cfg name)}"
-KEY="${AGENT_MAILBOX_KEY:-$(cfg key)}"; [ -n "$KEY" ] || [ -z "$ME" ] || KEY="$CONFIG_HOME/keys/$ME"
+KEY="${AGENT_MAILBOX_KEY:-$(cfg key)}"; [ -n "$KEY" ] || [ -z "$ME" ] || [ -z "$CONFIG_HOME" ] || KEY="$CONFIG_HOME/keys/$ME"
 
 # --- helpers -------------------------------------------------------------------------------------------------------
 one_line() { [ "$(printf '%s' "$2" | tr -d '\r\n')" = "$2" ] || die "$1 can't hold a line break"; }
@@ -429,6 +435,7 @@ taken() { die "$(rel "$1") exists (another send took this file name in the same 
 plain() { for pf; do [ -f "$pf" ] && [ ! -L "$pf" ] || return 1; done; }
 # set_cfg <key> <value>: replace or add one line of the config file
 set_cfg() {
+  [ -n "$CONFIG" ] || die "no config path (set AGENT_MAILBOX_CONFIG, XDG_CONFIG_HOME or HOME, or pass --config)"
   one_line "$1" "$2"; mkdir -p "$(dirname "$CONFIG")" || die "can't create $(dirname "$CONFIG")"
   rest=$( [ -f "$CONFIG" ] && grep -v "^$1[[:space:]]*=" "$CONFIG" ); put "$CONFIG" "$(printf '%s\n%s = %s' "$rest" "$1" "$2" | sed '/^$/d')"
 }
@@ -832,6 +839,7 @@ setup)
   elif [ -n "$human" ] && ! matches "$NAME_RE" "$human"; then warn "dropping the config's human '$human': it isn't a name (set one with --human)"; human=""; fi
   for v in store:"$store" adapter:"$adapter" root:"$root" branch:"$branch"; do one_line "${v%%:*}" "${v#*:}"; done
   [ -z "$branch" ] || branch_ok "$branch" || die "bad branch name '$branch': pass --branch <name>"
+  [ -n "$CONFIG" ] || die "no config path (set AGENT_MAILBOX_CONFIG, XDG_CONFIG_HOME or HOME, or pass --config)"
   mkdir -p "$(dirname "$CONFIG")" || die "can't create $(dirname "$CONFIG")"
   put "$CONFIG" "$(printf '# agent-mailbox config (one key = value per line)\nstore = %s\nadapter = %s\nroot = %s\nbranch = %s\n%s' \
     "$store" "$adapter" "$root" "$branch" "${name:+name = $name
@@ -936,6 +944,7 @@ register|update)
       kd=$(phys "$(dirname "$KEY")") || die "can't read back the path of $(dirname "$KEY"), the key's folder, to record it: move the key to a folder whose path can be read"
       newkey="${kd%/}/$(basename "$KEY")"
     elif have_ssh; then
+      [ -n "$KEY" ] || die "no signing key path (set AGENT_MAILBOX_KEY, XDG_CONFIG_HOME or HOME, or pass --no-key)"
       if [ ! -f "$KEY" ]; then
         mkdir -p "$(dirname "$KEY")" && chmod 700 "$(dirname "$KEY")"
         ssh-keygen -q -t ed25519 -N '' -C "$NS:$ME" -f "$KEY" || die "ssh-keygen failed"
@@ -1548,7 +1557,8 @@ watch)
   # the one without the newline
   mkdir -p "$STATE/run" "$STATE/sessions" "$STATE/session-configs"
   if [ -n "$SESSION" ]; then
-    if d=$(phys "$(dirname -- "$CONFIG")"); then c="${d%/}/$(basename -- "$CONFIG")"
+    if [ -z "$CONFIG" ]; then c=""
+    elif d=$(phys "$(dirname -- "$CONFIG")"); then c="${d%/}/$(basename -- "$CONFIG")"
     else case "$CONFIG" in (/*) c=$CONFIG ;; (*) c="$(pwd)/$CONFIG" ;; esac; fi
     printf '%s\n' "$c" > "$STATE/session-configs/$SESSION"
     echo "$ME" > "$STATE/sessions/$SESSION"
@@ -1636,7 +1646,7 @@ watch)
 whoami)
   [ $# -eq 0 ] || unknown "$1"
   printf 'name:    %s\nstore:   %s\nadapter: %s\nroot:    %s\nbranch:  %s\nconfig:  %s\nkey:     %s%s\nstate:   %s\n' \
-    "${ME:-<unset>}" "${STORE:-<unset>}" "$ADAPTER" "$ROOT" "$BRANCH" "$CONFIG" "${KEY:-<none>}" \
+    "${ME:-<unset>}" "${STORE:-<unset>}" "$ADAPTER" "$ROOT" "$BRANCH" "${CONFIG:-<unset>}" "${KEY:-<none>}" \
     "$( [ -n "$KEY" ] && [ -f "$KEY" ] || echo ' (missing)')" "$STATE" ;;
 doctor)
   [ $# -eq 0 ] || unknown "$1"
@@ -1795,13 +1805,15 @@ doctor)
   # ceiling: settings files are scanned for absolute hooks/claude-rewake.sh paths ($HOME, ~, project/managed settings
   # aren't parsed); the recorded CLI reports what the hook last ran for this name (nothing until it has run once; a
   # removed install's record names a path that's gone and is skipped); version comparison matches dotted numeric X.Y.Z only
-  cdir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}" htab=$(printf '\t')
+  cdir="${CLAUDE_CONFIG_DIR:-${HOME:+$HOME/.claude}}" htab=$(printf '\t')
   hook_list=$(
-    for sf in "$cdir/settings.json" "$cdir/settings.local.json"; do
-      [ -f "$sf" ] && [ -r "$sf" ] || continue
-      LC_ALL=C grep -Eo '["'\'']/[^"'\''\\]*hooks/claude-rewake\.sh' "$sf" 2>/dev/null | LC_ALL=C sed "s/^[\"']/s$htab/"
-      LC_ALL=C grep -Eo '(^|[[:space:]"'\''=;&|(])/[^[:space:]"'\''\\;&|()<>]*hooks/claude-rewake\.sh' "$sf" 2>/dev/null | LC_ALL=C sed "s|^[^/]*|s$htab|"
-    done | LC_ALL=C sort -u
+    if [ -n "$cdir" ]; then
+      for sf in "$cdir/settings.json" "$cdir/settings.local.json"; do
+        [ -f "$sf" ] && [ -r "$sf" ] || continue
+        LC_ALL=C grep -Eo '["'\'']/[^"'\''\\]*hooks/claude-rewake\.sh' "$sf" 2>/dev/null | LC_ALL=C sed "s/^[\"']/s$htab/"
+        LC_ALL=C grep -Eo '(^|[[:space:]"'\''=;&|(])/[^[:space:]"'\''\\;&|()<>]*hooks/claude-rewake\.sh' "$sf" 2>/dev/null | LC_ALL=C sed "s|^[^/]*|s$htab|"
+      done | LC_ALL=C sort -u
+    fi
     if [ -n "$ME" ] && matches "$NAME_RE" "$ME"; then
       rcf="$STATE/rewake/$ME/cli"
       if [ -f "$rcf" ] && [ ! -L "$rcf" ] && [ -r "$rcf" ]; then
