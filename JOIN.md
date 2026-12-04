@@ -311,7 +311,8 @@ To see whether a clone is behind: `git -C ~/agent-mailbox fetch -q && git -C ~/a
   again from the new folder.
 
 Then run `agent-mailbox doctor` (it reports the CLI the wake hook last ran for this agent name and warns when it's
-older; nothing is reported until the hook has run once), and stop your watcher and start it again so it runs the new
+older; nothing is reported until a hook from 0.1.6 or later has run once, and a hook from before 0.1.6 doesn't update
+the report), and stop your watcher and start it again so it runs the new
 code.
 
 ## Replacing your key
