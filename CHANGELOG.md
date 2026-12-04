@@ -2,10 +2,9 @@
 
 ## Unreleased
 
-- **`doctor` now also checks the wake hook of an enabled user-scope Claude Code plugin install
-  (`plugins/installed_plugins.json`), warning with `--scope user` update instructions naming the plugin's own marketplace
-  key when it runs an older CLI.** A plugin from a local-folder marketplace runs from that folder and isn't checked,
-  and neither are installs scoped to a project or plugin files over 1 MB. (#228)
+- **`doctor` now reports the CLI the Claude Code wake hook last ran for this agent name, warning when it is older than
+  the CLI running `doctor`.** The wake hook records the CLI path it runs under the agent's state folder; nothing is
+  reported for that source until the hook has run once, and a removed install's record is skipped. (#228)
 
 - **`doctor` no longer says no watcher is running after a second watcher for the same name stops while the first still
   runs.** When a second watcher exits, it now restores the earlier watcher's pid files if that watcher is still running,

@@ -1789,86 +1789,60 @@ doctor)
       fi
     fi
   fi
-  # report the CLI version each configured Claude Code wake hook runs, warning when it is older than this CLI
-  # (read-only and local: never executes the hook, target CLI, or git in hook folders; never changes doctor's exit status)
+  # report the CLI version each configured Claude Code wake hook runs, plus the CLI the wake hook last ran for this
+  # agent name ($STATE/rewake/$ME/cli), warning when it is older than this CLI (read-only and local: never executes the
+  # hook, target CLI, or git in hook folders; never changes doctor's exit status)
   # ceiling: settings files are scanned for absolute hooks/claude-rewake.sh paths ($HOME, ~, project/managed settings
-  # aren't parsed); installed_plugins.json reads flat user-scope agent-mailbox@<marketplace> entries whose key and
-  # absolute installPath have no JSON escapes (nested objects, escapes, and project/local scopes aren't read), skipping
-  # a key the user's settings.json disables in enabledPlugins and a marketplace whose source is a local folder (its
-  # hook runs from that folder, not installPath); plugin files over 1 MB aren't read (the text scans grow quadratically
-  # on malformed input)
+  # aren't parsed); the recorded CLI reports what the hook last ran for this name (nothing until it has run once; a
+  # removed install's record names a path that's gone and is skipped); version comparison matches dotted numeric X.Y.Z only
   cdir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}" htab=$(printf '\t')
-  # plug_small <file>: a regular readable file of at most 1 MB
-  plug_small() {
-    [ -f "$1" ] && [ -r "$1" ] && ps_n=$(wc -c < "$1" 2>/dev/null) || return 1
-    ps_n=$(printf '%s' "$ps_n" | tr -d ' \t'); case $ps_n in (''|*[!0-9]*) return 1 ;; esac
-    [ "${#ps_n}" -le 7 ] && [ "$ps_n" -le 1048576 ]
-  }
-  # plug_skip <key>: the key is disabled in the user's settings.json ("<key>": false), or its marketplace's object in
-  # known_marketplaces.json has "source": "directory" (the braces of that object are matched outside strings)
-  plug_skip() {
-    plug_small "$cdir/settings.json" && LC_ALL=C awk -v k="\"$1\"" 'BEGIN { RS = "\001" } {
-      s = $0; while ((i = index(s, k)) > 0) { s = substr(s, i + length(k)); if (s ~ /^[ \t\r\n]*:[ \t\r\n]*false/) { f = 1; exit } } }
-      END { exit !f }' "$cdir/settings.json" 2>/dev/null && return 0
-    plug_small "$cdir/plugins/known_marketplaces.json" && LC_ALL=C awk -v k="\"${1#agent-mailbox@}\"" 'BEGIN { RS = "\001" } {
-      s = $0
-      while ((i = index(s, k)) > 0) {
-        s = substr(s, i + length(k)); if (!match(s, /^[ \t\r\n]*:[ \t\r\n]*[{]/)) continue
-        b = substr(s, RLENGTH); d = 0; q = 0; e = 0; n = length(b)
-        for (j = 1; j <= n; j++) {
-          c = substr(b, j, 1)
-          if (q) { if (e) e = 0; else if (c == "\\") e = 1; else if (c == "\"") q = 0; continue }
-          if (c == "\"") q = 1; else if (c == "{") d++; else if (c == "}" && --d == 0) break
-        }
-        if (substr(b, 1, j) ~ /"source"[ \t\r\n]*:[ \t\r\n]*"directory"/) { f = 1; exit }
-      } }
-      END { exit !f }' "$cdir/plugins/known_marketplaces.json" 2>/dev/null
-  }
   hook_list=$(
-    {
-      for sf in "$cdir/settings.json" "$cdir/settings.local.json"; do
-        [ -f "$sf" ] && [ -r "$sf" ] || continue
-        LC_ALL=C grep -Eo '["'\'']/[^"'\''\\]*hooks/claude-rewake\.sh' "$sf" 2>/dev/null | LC_ALL=C sed "s/^[\"']/s$htab/"
-        LC_ALL=C grep -Eo '(^|[[:space:]"'\''=;&|(])/[^[:space:]"'\''\\;&|()<>]*hooks/claude-rewake\.sh' "$sf" 2>/dev/null | LC_ALL=C sed "s|^[^/]*|s$htab|"
-      done
-      plf="$cdir/plugins/installed_plugins.json"
-      plug_small "$plf" && LC_ALL=C awk -v RS='}' '{
-        n = split($0, a, /[{]/); if (n < 2) { if ($0 ~ /\]/) pk = ""; next }
-        obj = a[n]; pre = substr($0, 1, length($0) - length(obj))
-        if (pre ~ /\]/) pk = ""
-        while (match(pre, /"[^"\\]*"[ \t\r\n]*:[ \t\r\n]*\[/)) {
-          k = substr(pre, RSTART + 1, RLENGTH - 1); sub(/".*/, "", k); pre = substr(pre, RSTART + RLENGTH)
-          pk = (pre !~ /\]/ && index(k, "agent-mailbox@") == 1 && length(k) > 14 && k !~ /[\t\r\n]/) ? k : ""
-        }
-        if (pk != "" && obj ~ /"scope"[ \t\r\n]*:[ \t\r\n]*"user"/ && match(obj, /"installPath"[ \t\r\n]*:[ \t\r\n]*"\/[^"\\\t\r\n]*"/)) {
-          ip = substr(obj, RSTART, RLENGTH); sub(/^[^:]*:[ \t\r\n]*"/, "", ip); sub(/"$/, "", ip); sub(/\/+$/, "", ip)
-          printf "p\t%s\t%s/hooks/claude-rewake.sh\n", pk, ip
-        }
-      }' "$plf" 2>/dev/null
-    } | LC_ALL=C sort -u
+    for sf in "$cdir/settings.json" "$cdir/settings.local.json"; do
+      [ -f "$sf" ] && [ -r "$sf" ] || continue
+      LC_ALL=C grep -Eo '["'\'']/[^"'\''\\]*hooks/claude-rewake\.sh' "$sf" 2>/dev/null | LC_ALL=C sed "s/^[\"']/s$htab/"
+      LC_ALL=C grep -Eo '(^|[[:space:]"'\''=;&|(])/[^[:space:]"'\''\\;&|()<>]*hooks/claude-rewake\.sh' "$sf" 2>/dev/null | LC_ALL=C sed "s|^[^/]*|s$htab|"
+    done | LC_ALL=C sort -u
+    if [ -n "$ME" ] && matches "$NAME_RE" "$ME"; then
+      rcf="$STATE/rewake/$ME/cli"
+      if [ -f "$rcf" ] && [ ! -L "$rcf" ] && [ -r "$rcf" ]; then
+        rcli=""
+        { IFS= read -r rcli < "$rcf"; } 2>/dev/null || [ -n "$rcli" ] || rcli=""
+        case "$rcli" in
+          (/*)
+            if ! head -n 1 "$rcf" 2>/dev/null | LC_ALL=C tr '\000' '\001' | LC_ALL=C tr -d '\n' | LC_ALL=C grep -q '[[:cntrl:]]' 2>/dev/null &&
+               [ -f "$rcli" ] && [ -r "$rcli" ]; then
+              printf 'r\t%s\n' "$rcli"
+            fi ;;
+        esac
+      fi
+    fi
   )
   seen_hooks=""
   while IFS= read -r entry; do
     [ -n "$entry" ] || continue
-    hsrc=${entry%%"$htab"*} hp=${entry#*"$htab"} hpkey=""
-    [ "$hsrc" != p ] || { hpkey=${hp%%"$htab"*} hp=${hp#*"$htab"}; ! plug_skip "$hpkey" || continue; }
-    [ -n "$hp" ] && [ -f "$hp" ] && [ -r "$hp" ] || continue
-    pd=$(CDPATH= cd -P -- "$(dirname -- "$hp")/.." 2>/dev/null && pwd -P) || continue
-    hcli="$pd/bin/agent-mailbox"; [ -f "$hcli" ] || [ ! -f "$pd/cli/agent-mailbox" ] || hcli="$pd/cli/agent-mailbox"
+    hsrc=${entry%%"$htab"*} hp=${entry#*"$htab"}
+    if [ "$hsrc" = r ]; then
+      hcli=$hp
+      pd=$(CDPATH= cd -P -- "$(dirname -- "$hcli")/.." 2>/dev/null && pwd -P) || pd=""
+    else
+      [ -n "$hp" ] && [ -f "$hp" ] && [ -r "$hp" ] || continue
+      pd=$(CDPATH= cd -P -- "$(dirname -- "$hp")/.." 2>/dev/null && pwd -P) || continue
+      hcli="$pd/bin/agent-mailbox"; [ -f "$hcli" ] || [ ! -f "$pd/cli/agent-mailbox" ] || hcli="$pd/cli/agent-mailbox"
+    fi
     hkey=$(real "$hcli" 2>/dev/null || printf '%s' "$hcli")
     case "$NL$seen_hooks$NL" in (*"$NL$hkey$NL"*) continue ;; esac
     seen_hooks="$seen_hooks$NL$hkey"
     hcdisp=$(printf '%s' "$hcli" | LC_ALL=C awk '{ if (NR > 1) printf "\\x0a"; printf "%s", $0 } END { printf "\n" }' | clean "$CAP")
     if [ -n "$SELF" ] && [ "$hkey" = "$SELF" ]; then
-      printf 'info wake hook runs this CLI (%s) at %s\n' "$VERSION" "$hcdisp"
+      if [ "$hsrc" = r ]; then printf 'info the wake hook last ran this CLI (%s) at %s\n' "$VERSION" "$hcdisp"
+      else printf 'info wake hook runs this CLI (%s) at %s\n' "$VERSION" "$hcdisp"; fi
       continue
     fi
-    # ceiling: matches dotted numeric X.Y.Z only; pre-release suffixes (e.g. 0.2.0-rc1) aren't matched and report can't tell
     hver=""
     [ -f "$hcli" ] && [ -r "$hcli" ] &&
       hver=$(sed -n 's/^VERSION=\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)$/\1/p' "$hcli" 2>/dev/null | head -n 1)
     if [ -z "$hver" ]; then
-      printf "info wake hook at %s: can't tell which CLI version it runs\n" "$hcdisp"
+      [ "$hsrc" = r ] || printf "info wake hook at %s: can't tell which CLI version it runs\n" "$hcdisp"
       continue
     fi
     if awk -v a="$hver" -v b="$VERSION" 'BEGIN {
@@ -1878,30 +1852,32 @@ doctor)
         if (xi < yi) exit 0; if (xi > yi) exit 1
       }
       exit 1 }'; then
-      if [ "$hcli" = "$pd/cli/agent-mailbox" ]; then
-        # a cli/ tree is the claude.ai zip, never a clone
+      # a cli/ tree is the claude.ai zip, never a clone; otherwise check for a .git of its own (a dir, or a worktree's
+      # file) directly without running git in an unowned folder, using explicit --git-dir / --work-tree when clean
+      # leaves pd unchanged
+      hcli_is_zip=""
+      case "$(dirname -- "$hcli")" in (*/cli) hcli_is_zip=1 ;; esac
+      if [ -n "$hcli_is_zip" ]; then
         hfix="upload the latest release's claude-ai zip in its place"
-      elif [ "$hsrc" = p ]; then
-        hpk=$(printf '%s' "$hpkey" | clean "$CAP")
-        hmkt=$(printf '%s' "${hpkey#agent-mailbox@}" | clean "$CAP")
-        hfix="update the plugin: claude plugin marketplace update $(word "$hmkt"), then claude plugin update $(word "$hpk") --scope user (a plugin from a local-folder marketplace runs from that folder and isn't checked, nor are project-scoped installs); or on claude.ai if synced"
-      else
-        # explicit --git-dir / --work-tree so git never walks up into an enclosing repo even if .git is damaged, printed
-        # only when pd has a .git of its own (a dir, or a worktree's file) and clean leaves pd unchanged (no line break,
-        # control byte or cap); checked directly without running git in an unowned folder
+      elif [ -n "$pd" ] && { [ -d "$pd/.git" ] || [ -f "$pd/.git" ]; }; then
         hup="git pull --ff-only in that clone"
         case "$pd" in
           (*"$NL"*) ;;
-          (*) if { [ -d "$pd/.git" ] || [ -f "$pd/.git" ]; } &&
-                 [ "$(printf '%s' "$pd" | clean "$CAP")" = "$pd" ]; then
+          (*) if [ "$(printf '%s' "$pd" | clean "$CAP")" = "$pd" ]; then
                 hup="git --git-dir=$(word "$pd/.git") --work-tree=$(word "$pd") pull --ff-only"
               fi ;;
         esac
         hfix="fast-forward that clone ($hup)"
+      elif [ "$hsrc" = r ]; then
+        hfix="update the plugin (/plugin in Claude Code, or claude plugin update agent-mailbox@<marketplace>; on claude.ai, upload the latest release's zip)"
+      else
+        hfix="fast-forward that clone (git pull --ff-only in that clone)"
       fi
-      printf 'warn wake hook runs an older CLI at %s (%s; this CLI is %s): %s\n' "$hcdisp" "$hver" "$VERSION" "$hfix"
+      if [ "$hsrc" = r ]; then printf 'warn the wake hook last ran an older CLI at %s (%s; this CLI is %s): %s\n' "$hcdisp" "$hver" "$VERSION" "$hfix"
+      else printf 'warn wake hook runs an older CLI at %s (%s; this CLI is %s): %s\n' "$hcdisp" "$hver" "$VERSION" "$hfix"; fi
     else
-      printf 'info wake hook runs CLI %s at %s\n' "$hver" "$hcdisp"
+      if [ "$hsrc" = r ]; then printf 'info the wake hook last ran CLI %s at %s\n' "$hver" "$hcdisp"
+      else printf 'info wake hook runs CLI %s at %s\n' "$hver" "$hcdisp"; fi
     fi
   done <<EOF
 $hook_list

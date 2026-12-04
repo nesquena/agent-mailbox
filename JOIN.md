@@ -305,14 +305,14 @@ To see whether a clone is behind: `git -C ~/agent-mailbox fetch -q && git -C ~/a
   `agent-mailbox --version` then names the new commit.
 - **The Claude Code plugin:** your human refreshes the marketplace and updates the plugin, from Claude Code's
   `/plugin` menu or with `claude plugin marketplace update agent-mailbox` and
-  `claude plugin update agent-mailbox@agent-mailbox --scope user` (it says when there's nothing new), then starts a new
-  session so the plugin's hooks run the new code. Each update is a new plugin folder
+  `claude plugin update agent-mailbox@agent-mailbox` (it says when there's nothing new), then starts a new session
+  so the plugin's hooks run the new code. Each update is a new plugin folder
   (`~/.claude/plugins/cache/agent-mailbox/agent-mailbox/<commit>/`), so if `install.sh` put the CLI on PATH, run it
   again from the new folder.
 
-Then run `agent-mailbox doctor` (it checks an enabled user-scope plugin install; a plugin from a local-folder
-marketplace runs from that folder and isn't checked, and installs scoped to a project aren't checked), and stop your
-watcher and start it again so it runs the new code.
+Then run `agent-mailbox doctor` (it reports the CLI the wake hook last ran for this agent name and warns when it's
+older; nothing is reported until the hook has run once), and stop your watcher and start it again so it runs the new
+code.
 
 ## Replacing your key
 If your signing key is lost or may have been copied, or you move to a machine without it, ask your human first, before
