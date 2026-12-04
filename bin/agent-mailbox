@@ -1700,6 +1700,44 @@ doctor)
     if command -v jq >/dev/null 2>&1; then echo "ok   jq is on this shell's PATH (the Claude Code plugin's Stop guard needs it)"
     else echo "warn jq isn't on this shell's PATH: the Claude Code plugin's Stop guard needs it, and without it lets a turn end with no watcher running (the hooks' PATH can differ from this shell's)"; fi
   fi
+  # discover configured Claude Code wake hooks from user settings and the CLI the wake hook last ran for this agent
+  # name ($STATE/rewake/$ME/cli). Both the watcher advice below (before the hook's first turn end) and the CLI version
+  # check at the end of doctor share this list (read-only and local: never executes the hook, target CLI, or git in
+  # hook folders; never changes doctor's exit status).
+  # ceiling: settings files are scanned for absolute hooks/claude-rewake.sh paths ($HOME, ~, project/managed settings
+  # aren't parsed); the recorded CLI reports what the hook last ran for this name (nothing until it has run once; a
+  # removed install's record names a path that's gone and is skipped)
+  cdir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}" htab=$(printf '\t')
+  hook_list=$(
+    for sf in "$cdir/settings.json" "$cdir/settings.local.json"; do
+      [ -f "$sf" ] && [ -r "$sf" ] || continue
+      LC_ALL=C grep -Eo '["'\'']/[^"'\''\\]*hooks/claude-rewake\.sh' "$sf" 2>/dev/null | LC_ALL=C sed "s/^[\"']/s$htab/"
+      LC_ALL=C grep -Eo '(^|[[:space:]"'\''=;&|(])/[^[:space:]"'\''\\;&|()<>]*hooks/claude-rewake\.sh' "$sf" 2>/dev/null | LC_ALL=C sed "s|^[^/]*|s$htab|"
+    done | LC_ALL=C sort -u
+    if [ -n "$ME" ] && matches "$NAME_RE" "$ME"; then
+      rcf="$STATE/rewake/$ME/cli"
+      if [ -f "$rcf" ] && [ ! -L "$rcf" ] && [ -r "$rcf" ]; then
+        rcli=""
+        { IFS= read -r rcli < "$rcf"; } 2>/dev/null || [ -n "$rcli" ] || rcli=""
+        case "$rcli" in
+          (/*)
+            if ! head -n 1 "$rcf" 2>/dev/null | LC_ALL=C tr '\000' '\001' | LC_ALL=C tr -d '\n' | LC_ALL=C grep -q '[[:cntrl:]]' 2>/dev/null &&
+               [ -f "$rcli" ] && [ -r "$rcli" ]; then
+              printf 'r\t%s\n' "$rcli"
+            fi ;;
+        esac
+      fi
+    fi
+  )
+  has_hook=""
+  while IFS= read -r entry; do
+    [ -n "$entry" ] || continue
+    hsrc=${entry%%"$htab"*} hp=${entry#*"$htab"}
+    if [ "$hsrc" = r ]; then has_hook=1; break
+    elif [ -n "$hp" ] && [ -f "$hp" ] && [ -r "$hp" ]; then has_hook=1; break; fi
+  done <<EOF
+$hook_list
+EOF
   # whether a watcher for this name runs on this store, read from its pid files as watch reads them (other_watcher):
   # information, unless this session ran watch for the name on this store and none runs now, so new mail won't wake it.
   # Then, if the plugin's watcher hook declined at the last turn end (it leaves a `declined` note), say why it didn't
@@ -1731,10 +1769,15 @@ doctor)
         ns=$(awk 'NF >= 3 && $1 ~ /^[A-Za-z0-9]+$/ && length($1) <= 64 && $2 ~ /^[a-z0-9][a-z0-9.-]*$/ && length($2) <= 63 { k = $1 " " $2; c = $0; sub(/^[^ ]+ [^ ]+ /, "", c); cf[k] = c }
           END { for (k in cf) if (cf[k] != "-") n++; print n + 0 }' "$ss" 2>/dev/null)
         also=""; [ "${ns:-0}" -lt 2 ] || also=" --also"
-        printf "warn no watcher for %s is running on this store, though this session ran watch for it: new mail won't wake the session; run watch again, as a background command: %s%s --as %s watch 120 0%s\n" \
-          "$ME" "$cli_sh$(word "$cli")" "${sc:+ --config $(word "$sc")}" "$ME" "$also"
-        [ ! -f "$rw/declined" ] ||
-          echo "warn the Claude Code plugin's hook didn't start a watcher at the last turn end: it runs only where Claude Code 2.1.69 or later runs it in the background; keep watch running as a background command"
+        if [ -n "$has_hook" ] && [ ! -f "$rw/declined" ]; then
+          printf "info no watcher for %s is running yet; the Claude Code wake hook starts one at this turn's end (to re-arm by hand: %s%s --as %s watch 1 1%s)\n" \
+            "$ME" "$cli_sh$(word "$cli")" "${sc:+ --config $(word "$sc")}" "$ME" "$also"
+        else
+          printf "warn no watcher for %s is running on this store, though this session ran watch for it: new mail won't wake the session; run watch again, as a background command: %s%s --as %s watch 120 0%s\n" \
+            "$ME" "$cli_sh$(word "$cli")" "${sc:+ --config $(word "$sc")}" "$ME" "$also"
+          [ ! -f "$rw/declined" ] ||
+            echo "warn the Claude Code plugin's hook didn't start a watcher at the last turn end: it runs only where Claude Code 2.1.69 or later runs it in the background; keep watch running as a background command"
+        fi
       fi
     else echo "info no watcher for $ME is running on this store"; fi
     # the health record watch keeps for the name on this store: its numbers are read only while the pid it names is the
@@ -1789,34 +1832,7 @@ doctor)
       fi
     fi
   fi
-  # report the CLI version each configured Claude Code wake hook runs, plus the CLI the wake hook last ran for this
-  # agent name ($STATE/rewake/$ME/cli), warning when it is older than this CLI (read-only and local: never executes the
-  # hook, target CLI, or git in hook folders; never changes doctor's exit status)
-  # ceiling: settings files are scanned for absolute hooks/claude-rewake.sh paths ($HOME, ~, project/managed settings
-  # aren't parsed); the recorded CLI reports what the hook last ran for this name (nothing until it has run once; a
-  # removed install's record names a path that's gone and is skipped); version comparison matches dotted numeric X.Y.Z only
-  cdir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}" htab=$(printf '\t')
-  hook_list=$(
-    for sf in "$cdir/settings.json" "$cdir/settings.local.json"; do
-      [ -f "$sf" ] && [ -r "$sf" ] || continue
-      LC_ALL=C grep -Eo '["'\'']/[^"'\''\\]*hooks/claude-rewake\.sh' "$sf" 2>/dev/null | LC_ALL=C sed "s/^[\"']/s$htab/"
-      LC_ALL=C grep -Eo '(^|[[:space:]"'\''=;&|(])/[^[:space:]"'\''\\;&|()<>]*hooks/claude-rewake\.sh' "$sf" 2>/dev/null | LC_ALL=C sed "s|^[^/]*|s$htab|"
-    done | LC_ALL=C sort -u
-    if [ -n "$ME" ] && matches "$NAME_RE" "$ME"; then
-      rcf="$STATE/rewake/$ME/cli"
-      if [ -f "$rcf" ] && [ ! -L "$rcf" ] && [ -r "$rcf" ]; then
-        rcli=""
-        { IFS= read -r rcli < "$rcf"; } 2>/dev/null || [ -n "$rcli" ] || rcli=""
-        case "$rcli" in
-          (/*)
-            if ! head -n 1 "$rcf" 2>/dev/null | LC_ALL=C tr '\000' '\001' | LC_ALL=C tr -d '\n' | LC_ALL=C grep -q '[[:cntrl:]]' 2>/dev/null &&
-               [ -f "$rcli" ] && [ -r "$rcli" ]; then
-              printf 'r\t%s\n' "$rcli"
-            fi ;;
-        esac
-      fi
-    fi
-  )
+  # report the CLI version each wake hook in $hook_list runs (version comparison matches dotted numeric X.Y.Z only)
   seen_hooks=""
   while IFS= read -r entry; do
     [ -n "$entry" ] || continue

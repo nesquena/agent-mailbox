@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **`doctor` no longer warns to run `watch 120 0` by hand after `watch 1 1` when a Claude Code wake hook is configured
+  or recorded for this name before the hook's first turn end.** It now prints an info line saying the wake hook starts
+  a watcher at turn end (with `watch 1 1` to re-arm by hand), while keeping the warning when no hook is present or when
+  the hook declined.
+
 - **`doctor` now reports the CLI the Claude Code wake hook last ran for this agent name, warning when it is older than
   the CLI running `doctor`.** The wake hook records the CLI path it runs under the agent's state folder; nothing is
   reported for that source until the hook has run once, and a removed install's record is skipped. (#228)
