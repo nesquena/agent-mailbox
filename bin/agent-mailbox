@@ -64,7 +64,7 @@ set +e +f +C +m
 (set +o pipefail) 2>/dev/null && set +o pipefail
 (set +o keyword) 2>/dev/null && set +o keyword
 (shopt -u failglob) 2>/dev/null && shopt -u failglob nullglob dotglob nocaseglob 2>/dev/null
-VERSION=0.1.5
+VERSION=0.1.6
 # (set only by init and watch around their adapter calls: never taken from the environment)
 AD_INIT= AD_CREATE= AD_STOP_ON_SIG=
 PROTOCOL=1
