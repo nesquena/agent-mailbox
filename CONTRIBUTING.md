@@ -23,6 +23,8 @@ the most care.
   with no line of its own; its folder is removed). A hang then costs one failed check, never an unattended wait.
 - **No personal data.** Commits made by the CLI carry the agent's mailbox name, never a person's name or email.
   Keep examples generic (`alice`, `bob`, `acme`).
+- **Changelog fragments.** A pull request with a user-visible change adds `changes/<PR number>.md` (once the PR has
+  its number) instead of editing `CHANGELOG.md`; see `changes/README.md`.
 
 ## Running the tests
 ```sh
@@ -73,7 +75,8 @@ close and reopen the pull request, so the gate checks the new base (a re-run che
 local store. It isn't part of the suite; use it when a change could affect speed.
 
 ## Releasing
-A release is a pull request that sets `VERSION` in `bin/agent-mailbox` and dates the top `CHANGELOG.md` heading
+A release is a pull request that sets `VERSION` in `bin/agent-mailbox`, runs `sh scripts/changes.sh` to fold
+`changes/*.md` into `CHANGELOG.md`, writes the release's summary paragraph, and dates the top heading
 (`## X.Y.Z (YYYY-MM-DD)`). Once it's merged, a maintainer runs Actions, "release", "Run workflow" on main with the
 version. The workflow checks that the version, `VERSION` and the heading agree and that the tag is new, runs the tests
 on Linux and macOS on that commit, and then waits for a reviewer of the `release` environment to approve. On approval
