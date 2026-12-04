@@ -200,6 +200,14 @@ fi
 # one name, against the protocol, don't share them) and store, once `watch` has recorded the store
 # ceiling: a finished session's folder stays (a few small files); upgrade path: prune folders whose lock is stale
 run="$state/rewake/$name/$sid${store:+@$store}"; mkdir -p "$run" 2>/dev/null || exit 0
+# record the CLI this hook runs for `doctor` (one file per agent name; skip paths with a line break, never fail the hook)
+case "$cli" in (*'
+'*) ;; (*)
+  ( trap '' XFSZ; set -C; rm -f "$state/rewake/$name/cli.new.$$" &&
+    printf '%s\n' "$cli" > "$state/rewake/$name/cli.new.$$" &&
+    mv -f "$state/rewake/$name/cli.new.$$" "$state/rewake/$name/cli" ) >/dev/null 2>&1 ||
+    rm -f "$state/rewake/$name/cli.new.$$" 2>/dev/null || : ;;
+esac
 # this stop's key, for a hook already watching that may wake the session during this stop
 printf '%s\n' "$key" > "$run/key"
 mine && exit 0

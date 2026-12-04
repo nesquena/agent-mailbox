@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **`doctor` now reports the CLI the Claude Code wake hook last ran for this agent name, warning when it is older than
+  the CLI running `doctor`.** The wake hook records the CLI path it runs under the agent's state folder; nothing is
+  reported for that source until the hook has run once, and a removed install's record is skipped. (#228)
+
 - **With the git adapter, a missing local branch ref whose `HEAD` reflog still points at a commit the tracking ref
   doesn't reach now stops sync without clearing the clone's index or working files, and prints the `git update-ref`
   command to restore and publish it (files ref format).** An unreadable tracking ref also stops sync without clearing

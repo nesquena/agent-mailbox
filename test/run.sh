@@ -7058,6 +7058,45 @@ expect "SessionStart does nothing for a session that never ran watch (startup)" 
 [ -z "$(find "$RS/rewake" -name 'never-watched*' 2>/dev/null)" ] && [ ! -e "$RS/run/rw.pid" ] &&
   ok "and starts no watcher or state for a session that never ran watch" ||
   no "SessionStart left watcher or state for unwatched session" "$(find "$RS/rewake" -name 'never-watched*' 2>/dev/null; ls -A "$RS/run" 2>/dev/null)"
+# hook records the CLI it ran at rewake/<name>/cli (both bin/ and cli/ trees), and an unwritable rewake/<name> folder
+# doesn't change the hook's outcome
+p_real=$(CDPATH= cd -P -- "$P" && pwd -P)
+rm -f "$RS/rewake/rw/cli" "$RS/run/rw.pid" "$RS/run/rw@"*.pid
+for f in $(as rw list 2>/dev/null | sed 's#.*/##'); do as rw consume "$f" >/dev/null 2>&1; done
+echo hi | as rx send rw rw-rec-bin - >/dev/null 2>&1
+wakes "a hook run wakes for mail before checking rewake/<name>/cli" "rw-rec-bin.md" rewake r1
+[ "$(cat "$RS/rewake/rw/cli" 2>/dev/null)" = "$p_real/bin/agent-mailbox" ] &&
+  [ -z "$(find "$RS/rewake/rw" -maxdepth 1 -name 'cli.new.*' 2>/dev/null)" ] &&
+  ok "after a hook run, rewake/<name>/cli holds the hook's CLI path" ||
+  no "after a hook run, rewake/<name>/cli didn't hold the hook's CLI path" "got=[$(cat "$RS/rewake/rw/cli" 2>&1)] want=[$p_real/bin/agent-mailbox]"
+PCLI="$T/plug-cli"; mkdir -p "$PCLI/hooks" "$PCLI/cli"
+cp "$ROOTDIR/hooks/claude-rewake.sh" "$PCLI/hooks/"
+cp "$ROOTDIR/bin/agent-mailbox" "$PCLI/cli/agent-mailbox"
+chmod a-x "$PCLI/cli/agent-mailbox"
+ln -s "$ROOTDIR/adapters" "$PCLI/adapters"
+pcli_real=$(CDPATH= cd -P -- "$PCLI" && pwd -P)
+rm -f "$RS/rewake/rw/cli" "$RS/run/rw.pid" "$RS/run/rw@"*.pid
+echo hi | as rx send rw rw-rec-cli - >/dev/null 2>&1
+wakes "a hook run from a cli/ tree wakes for mail" "rw-rec-cli.md" rewake r1 RHOOK="$PCLI/hooks/claude-rewake.sh"
+[ "$(cat "$RS/rewake/rw/cli" 2>/dev/null)" = "$pcli_real/cli/agent-mailbox" ] &&
+  ok "a hook run from a cli/ tree records the cli/ path" ||
+  no "a hook run from a cli/ tree didn't record the cli/ path" "got=[$(cat "$RS/rewake/rw/cli" 2>&1)] want=[$pcli_real/cli/agent-mailbox]"
+rm -f "$RS/rewake/rw/cli" "$RS/run/rw.pid" "$RS/run/rw@"*.pid
+chmod 555 "$RS/rewake/rw"
+if ( : > "$RS/rewake/rw/.ro-probe" ) 2>/dev/null; then
+  rm -f "$RS/rewake/rw/.ro-probe"
+  chmod 755 "$RS/rewake/rw"
+  sk "an unwritable rewake/<name> folder doesn't change the hook's outcome (chmod 555 doesn't stop this user)"
+else
+  echo hi | as rx send rw rw-rec-ro - >/dev/null 2>&1
+  out=$(RWMAX=60 time_cap 120 rewake r1 2>&1); rc=$?
+  chmod 755 "$RS/rewake/rw"
+  [ "$rc" = 2 ] && printf '%s\n' "$out" | grep -q '^agent-mailbox: new mail for rw ' &&
+    ! printf '%s\n' "$out" | grep -qi 'permission denied' &&
+    woken "rw-rec-ro.md" && [ ! -e "$RS/rewake/rw/cli" ] &&
+    ok "an unwritable rewake/<name> folder doesn't change the hook's outcome" ||
+    no "an unwritable rewake/<name> folder changed the hook's outcome (exit $rc)" "$out"
+fi
 # (at the end, every hook and watcher the section left running is stopped, with what it started, by the pid its pid file
 # holds: their command lines name the plugin, not this run's folder, so the exit cleanup wouldn't find them, and one
 # still running holds the run's output open until its 60 s limit)
