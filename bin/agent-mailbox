@@ -1775,7 +1775,7 @@ EOF
           "$ME" "$cli_sh$(word "$cli")" "${sc:+ --config $(word "$sc")}" "$ME" "$also"
         [ ! -f "$rw/declined" ] ||
           echo "warn the Claude Code plugin's hook didn't start a watcher at the last turn end: it runs only where Claude Code 2.1.69 or later runs it in the background; keep watch running as a background command"
-        if [ -n "$has_hook" ] && [ -n "${CLAUDE_CODE_SESSION_ID:-}" ]; then
+        if [ -n "$has_hook" ] && [ -n "${CLAUDE_CODE_SESSION_ID:-}" ] && [ "$SESSION" = "$CLAUDE_CODE_SESSION_ID" ]; then
           any_declined=""
           if [ -f "$STATE/rewake/$ME/$SESSION/declined" ]; then
             any_declined=1
@@ -1785,7 +1785,7 @@ EOF
             done
           fi
           [ -n "$any_declined" ] ||
-            echo "info a Claude Code wake hook is set up: in an interactive Claude Code 2.1.69 or later session it starts a watcher at this turn's end, so the watch above is needed only where it doesn't run (claude -p, older Claude Code, the Agent SDK)"
+            echo "info a Claude Code wake hook was found for this name: where Claude Code 2.1.69 or later runs it in the background for this session, it starts a watcher at this turn's end, so the watch above is needed only where it doesn't"
         fi
       fi
     else echo "info no watcher for $ME is running on this store"; fi

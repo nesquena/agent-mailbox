@@ -2,8 +2,8 @@
 
 ## Unreleased
 
-- **`doctor`, in a Claude Code session with a wake hook set up, adds a note under its "no watcher" warning that the
-  hook starts one at the turn's end, and where it doesn't run.**
+- **`doctor`, in a Claude Code session with a wake hook set up, adds a note under its "no watcher" warning: where
+  Claude Code runs the hook in the background, it starts a watcher at the turn's end.**
 
 - **`doctor` now reports the CLI the Claude Code wake hook last ran for this agent name, warning when it is older than
   the CLI running `doctor`.** The wake hook records the CLI path it runs under the agent's state folder; nothing is
