@@ -732,7 +732,7 @@ EOF
     AGENT_MAILBOX_STORE="$sb" AGENT_MAILBOX_ADAPTER=dir AGENT_MAILBOX_NAME=alice \
     "$(command -v "$SH")" "$CLI" watch 1 1 --also
   [ "$status" -eq 1 ]
-  has 'watch --also in a session needs a config path'
+  has 'watch --also in a session needs this store.s config path'
   cmp -s "$T/s-nocfg.stores" "$STATE/session-stores/s-nocfg"
   cmp -s "$T/s-nocfg.configs" "$STATE/session-configs/s-nocfg"
   cmp -s "$T/s-nocfg.sessions" "$STATE/sessions/s-nocfg"
@@ -741,7 +741,7 @@ EOF
     AGENT_MAILBOX_STORE="$sb" AGENT_MAILBOX_ADAPTER=dir AGENT_MAILBOX_NAME=alice \
     "$(command -v "$SH")" "$CLI" --config "" watch 1 1 --also
   [ "$status" -eq 1 ]
-  has 'watch --also in a session needs a config path'
+  has 'watch --also in a session needs this store.s config path'
   cmp -s "$T/s-nocfg.stores" "$STATE/session-stores/s-nocfg"
   cmp -s "$T/s-nocfg.configs" "$STATE/session-configs/s-nocfg"
 }
@@ -769,6 +769,33 @@ EOF
   run env -u HOME -u XDG_CONFIG_HOME -u AGENT_MAILBOX_CONFIG -u CLAUDE_CODE_SESSION_ID \
     AGENT_MAILBOX_STATE="$STATE" AGENT_MAILBOX_SESSION=s-legacy \
     AGENT_MAILBOX_STORE="$T/store" AGENT_MAILBOX_ADAPTER=dir \
+    "$(command -v "$SH")" "$CLI" watch 1 1 --also
+  [ "$status" -eq 2 ]
+  has '^no mail for alice after 1s$'
+  # a session already watching store C (its config recorded): a plain watch on another store, --also on store C under the
+  # same name, and --also in a session whose only store lines are retired or ones the hook skips, all with no config
+  # path, still run
+  local sc="$T/store-nocfg-c"
+  "$SH" "$CLI" --config "$T/nocfg-c.cfg" setup --store "$sc" --adapter dir --name alice >/dev/null
+  "$SH" "$CLI" --config "$T/nocfg-c.cfg" init >/dev/null
+  "$SH" "$CLI" --config "$T/nocfg-c.cfg" register --kind assistant --about "test c" --no-key >/dev/null
+  watched s-onc --config "$T/nocfg-c.cfg"
+  run env -u HOME -u XDG_CONFIG_HOME -u AGENT_MAILBOX_CONFIG -u CLAUDE_CODE_SESSION_ID \
+    AGENT_MAILBOX_STATE="$STATE" AGENT_MAILBOX_SESSION=s-onc \
+    AGENT_MAILBOX_STORE="$sc" AGENT_MAILBOX_ADAPTER=dir AGENT_MAILBOX_NAME=alice \
+    "$(command -v "$SH")" "$CLI" watch 1 1 --also
+  [ "$status" -eq 2 ]
+  has '^no mail for alice after 1s$'
+  run env -u HOME -u XDG_CONFIG_HOME -u AGENT_MAILBOX_CONFIG -u CLAUDE_CODE_SESSION_ID \
+    AGENT_MAILBOX_STATE="$STATE" AGENT_MAILBOX_SESSION=s-onc \
+    AGENT_MAILBOX_STORE="$T/store" AGENT_MAILBOX_ADAPTER=dir AGENT_MAILBOX_NAME=alice \
+    "$(command -v "$SH")" "$CLI" watch 1 1
+  [ "$status" -eq 2 ]
+  has '^no mail for alice after 1s$'
+  printf 'abc123 alice /x/config\nabc123 alice -\nbad/id alice /x/config\nabc124 Bad /x/config\nabc125 alice\n' > "$STATE/session-stores/s-retired"
+  run env -u HOME -u XDG_CONFIG_HOME -u AGENT_MAILBOX_CONFIG -u CLAUDE_CODE_SESSION_ID \
+    AGENT_MAILBOX_STATE="$STATE" AGENT_MAILBOX_SESSION=s-retired \
+    AGENT_MAILBOX_STORE="$T/store" AGENT_MAILBOX_ADAPTER=dir AGENT_MAILBOX_NAME=alice \
     "$(command -v "$SH")" "$CLI" watch 1 1 --also
   [ "$status" -eq 2 ]
   has '^no mail for alice after 1s$'
