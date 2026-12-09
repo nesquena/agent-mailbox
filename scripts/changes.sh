@@ -31,7 +31,7 @@ fi
 [ -f CHANGELOG.md ] && [ ! -L CHANGELOG.md ] && [ -r CHANGELOG.md ] || die "can't read CHANGELOG.md"
 unrel_n=$(LC_ALL=C awk '{ sub(/\r$/, "") } $0 == "## Unreleased" { n++ } END { print n + 0 }' CHANGELOG.md)
 [ "$unrel_n" -eq 1 ] || {
-  [ "$unrel_n" -eq 0 ] && die "CHANGELOG.md has no '## Unreleased' heading"
+  [ "$unrel_n" -eq 0 ] && die "CHANGELOG.md has no '## Unreleased' heading (add one, followed by a blank line, above the newest release's heading)"
   die "CHANGELOG.md has $unrel_n '## Unreleased' headings (expected 1)"
 }
 
