@@ -700,6 +700,7 @@ EOF
   has '^ok   alice is registered and active$'
   has '^info no watcher for alice is running on this store$'
   lacks '/keys/alice'
+  has '^warn no signing key path: '
   # with no HOME, XDG_STATE_HOME, or AGENT_MAILBOX_STATE, doctor fails cleanly instead of dying on set -u
   doctor -u HOME -u CLAUDE_CONFIG_DIR -u XDG_CONFIG_HOME -u XDG_STATE_HOME -u AGENT_MAILBOX_STATE \
     AGENT_MAILBOX_CONFIG="$HOME/.config/agent-mailbox/config"

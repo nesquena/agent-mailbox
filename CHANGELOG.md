@@ -2,10 +2,10 @@
 
 ## Unreleased
 
-- **`doctor` and CLI startup no longer abort under `set -u` when `HOME` is unset.** When `CLAUDE_CONFIG_DIR` and `HOME`
-  are unset, `doctor` skips the Claude Code settings scan and still reports everything else (including any recorded wake
-  hook CLI); when `XDG_CONFIG_HOME` is also unset, commands given `AGENT_MAILBOX_CONFIG`/`--config` and a state folder
-  still run, and missing state paths fail cleanly instead of exiting with a raw shell parameter error.
+- **The CLI no longer crashes when `HOME` is unset.** Without `HOME` (and `CLAUDE_CONFIG_DIR`), `doctor` skips the Claude
+  Code settings scan, reports everything else, and warns when no signing key path can be worked out. Commands given a
+  config (`AGENT_MAILBOX_CONFIG` or `--config`) and a state folder (`AGENT_MAILBOX_STATE` or `XDG_STATE_HOME`) still run;
+  with no state folder at all they stop with a clear message instead of a shell error.
 
 ## 0.1.6 (2026-12-04)
 

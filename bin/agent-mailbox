@@ -1177,7 +1177,7 @@ send)
 }" "$text")
   PUT_NEW=1
   if [ -n "$signer" ]; then put_signed "$f" "$msg" "$rk"; paths="$paths $(rel "$f") $(rel "$f").sig"
-  else warn "sending unsigned (no key at $KEY, no ssh-keygen -Y (OpenSSH 8.1+), its public half unreadable, or your registry record names no key or another one)"; put "$f" "$msg"; paths="$paths $(rel "$f")"; fi
+  else warn "sending unsigned (no key at ${KEY:-<no key path>}, no ssh-keygen -Y (OpenSSH 8.1+), its public half unreadable, or your registry record names no key or another one)"; put "$f" "$msg"; paths="$paths $(rel "$f")"; fi
   PUT_NEW=""
   done_c=""
   for c in $consume; do
@@ -1700,8 +1700,9 @@ doctor)
     (*) echo "FAIL $ME is registered and active: run register"; ok=1 ;;
   esac
   # (with its fingerprint, read from this machine: the side an agent's human compares with what others see)
-  [ -z "$KEY" ] || { [ -f "$KEY" ] && { kf=""; ! have_ssh || kf=$(fpnote "$(own_pub)")
+  if [ -n "$KEY" ]; then { [ -f "$KEY" ] && { kf=""; ! have_ssh || kf=$(fpnote "$(own_pub)")
       printf 'ok   signing key at %s%s\n' "$KEY" "${kf:+ ($kf)}"; } || printf 'warn no signing key at %s (mail will be unsigned)\n' "$KEY"; }
+  elif [ -n "$ME" ]; then echo "warn no signing key path: set AGENT_MAILBOX_KEY, the config's key, XDG_CONFIG_HOME or HOME (mail will be unsigned)"; fi
   # the Claude Code plugin's hooks fail open: without jq its Stop guard lets every turn end, watcher or not, and says
   # nothing. So inside Claude Code (CLAUDE_CODE_SESSION_ID) doctor says whether jq is on its own PATH (the hooks' can
   # differ, say an app-launched Claude Code on macOS without Homebrew's); elsewhere jq isn't needed
