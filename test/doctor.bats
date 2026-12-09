@@ -707,3 +707,12 @@ EOF
   [ "$status" -eq 1 ]
   has 'no state folder'
 }
+
+@test "an empty HOME resolves the config and state folders as before, under /" {
+  run env HOME= XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_CONFIG= AGENT_MAILBOX_STATE= AGENT_MAILBOX_KEY= \
+    AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME=alice "$(command -v "$SH")" "$CLI" whoami
+  [ "$status" -eq 0 ]
+  has '^config:  /\.config/agent-mailbox/config$'
+  has '^key:     /\.config/agent-mailbox/keys/alice'
+  has '^state:   /\.local/state/agent-mailbox$'
+}

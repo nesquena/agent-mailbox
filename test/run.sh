@@ -8393,6 +8393,22 @@ if [ -n "$DL" ] && [ "$(id -u)" != 0 ] && echo "Host deep" > "$T/deep-config" &&
 else chmod 700 "$DB" 2>/dev/null
   sk "with ~/.ssh's path unreadable (past PATH_MAX), an ordinary body still sends (can't build such a folder here, getcwd works, or this is root)"; fi
 rm -rf "$DB" 2>/dev/null
+# with neither HOME nor XDG_CONFIG_HOME set, the config folder can't be worked out, so send refuses every body rather
+# than guess where the secrets are; and register won't make a key with no path to put it at
+echo "plain" > "$T/plain.md"
+expect "with no HOME or XDG_CONFIG_HOME, send refuses rather than guess where the config folder is" 1 \
+  "config folder is unknown" env -u HOME -u XDG_CONFIG_HOME AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+  XDG_STATE_HOME="$H/.local/state" AGENT_MAILBOX_CONFIG="$C/config" "$SH" "$CLI" send sec2 sec-nohome "$T/plain.md"
+if [ -n "$SSH" ]; then
+  mkdir -p "$T/nh-cwd" "$T/nh-state"; chmod 755 "$T/nh-cwd"
+  nh() { (cd "$T/nh-cwd" && env -u HOME -u XDG_CONFIG_HOME AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+    XDG_STATE_HOME="$T/nh-state" AGENT_MAILBOX_CONFIG="$T/nh.config" "$SH" "$CLI" "$@"); }
+  nh setup --store "$T/store" --adapter dir --name sec3 >/dev/null
+  expect "and register with no key path stops rather than make a key in the current folder" 1 "no signing key path" \
+    nh register --kind t --about t
+  [ "$(ls -ld "$T/nh-cwd" | cut -c1-10)" = drwxr-xr-x ] && ok "and leaves that folder's mode alone" ||
+    no "register changed the current folder's mode" "$(ls -ld "$T/nh-cwd")"
+else sk "register with no key path (no ssh-keygen -Y)"; fi
 }
 section send-secrets sec_send_secrets
 

@@ -193,11 +193,11 @@ self_rev() { (
 ) }
 
 # --- configuration: flags > environment > config file > defaults ------------------------------------------------
-CONFIG_HOME="${XDG_CONFIG_HOME:-${HOME:+$HOME/.config}}"
+CONFIG_HOME="${XDG_CONFIG_HOME:-${HOME+$HOME/.config}}"
 CONFIG_HOME="${CONFIG_HOME:+$CONFIG_HOME/agent-mailbox}"
 STATE="${AGENT_MAILBOX_STATE:-}"
 if [ -z "$STATE" ]; then
-  STATE="${XDG_STATE_HOME:-${HOME:+$HOME/.local/state}}"
+  STATE="${XDG_STATE_HOME:-${HOME+$HOME/.local/state}}"
   STATE="${STATE:+$STATE/agent-mailbox}"
 fi
 CONFIG="${AGENT_MAILBOX_CONFIG:-${CONFIG_HOME:+$CONFIG_HOME/config}}"
@@ -588,14 +588,16 @@ rel() { if [ -n "${AD_DIR:-}" ]; then case $1 in ("$AD_DIR"/*) printf '%s\n' "${
 # config folder leads (set in SF); or the file is the same file as the CLI's config file or signing key (either half;
 # SF empty), by path or as a file (a hard link, or a name in another case on a file system that ignores case); or its
 # path can't be followed to the end (SF is -), or a folder whose links are checked holds one whose path has a line break
-# (SF is !<folder>). Then `send` won't mail it out, however it's asked to.
+# (SF is !<folder>); or the config folder can't be worked out, with neither XDG_CONFIG_HOME nor HOME set (SF is ?).
+# Then `send` won't mail it out, however it's asked to.
 # ceiling: a deny-list of the obvious places, not a guarantee; only the agent's human knows every secret on the machine.
 # Another name for a protected file by a hard link, or through a bind mount, is caught (by -ef) for the config file and
 # key, and for the file a link kept in ~/.ssh or the config folder leads to, but not for a file inside a protected
 # folder. The state folder's links aren't followed out: the CLI keeps none there
 secret_file() {
-  # a path hops can't follow to the end counts as secret: refuse rather than guess
-  SF=""; sp=$(hops "$1") || { SF=-; return 0; }; sp="$NL$sp$NL"
+  # a path hops can't follow to the end counts as secret, and so does every path when the config folder is unknown:
+  # refuse rather than guess
+  SF=""; [ -n "$CONFIG_HOME" ] || { SF="?"; return 0; }; sp=$(hops "$1") || { SF=-; return 0; }; sp="$NL$sp$NL"
   # (the body as a file, found here: inside the find pipeline below, a body named /dev/stdin would be find's pipe)
   bf=$(real "$1") || bf=$1
   # the account's own home, from its login name (a name that's safe to expand with ~), when HOME isn't it
@@ -989,7 +991,7 @@ register|update)
   else put "$rec" "$record_text"; fi
   # (newkey is set only by register, which has refused a record that's there: the one just written is removed)
   [ -z "$newkey" ] || ( set_cfg key "$newkey" ) ||
-    { rm -f "$rec" "$rec.sig"; die "$CONFIG couldn't be updated with the key, so nothing was registered: fix that, then run register again"; }
+    { rm -f "$rec" "$rec.sig"; die "${CONFIG:-<no config path>} couldn't be updated with the key, so nothing was registered: fix that, then run register again"; }
   mkdir -p "$M/inbox/$ME"; [ -f "$M/inbox/$ME/.keep" ] || { new_keep "$M/inbox/$ME/.keep"; paths="$paths $ROOT/inbox/$ME/.keep"; }
   # shellcheck disable=SC2086
   AD_UNCHANGED=; ad_commit "mailbox: $ME ${cmd}s" $paths
@@ -1105,6 +1107,7 @@ send)
       h="; to forward a message, copy its text into a new file first"
     w="this CLI's config file or signing key"; [ -z "$SF" ] || w="in $SF"
     [ "$SF" != - ] || w="a path whose links can't be followed to the end"
+    [ "$SF" != "?" ] || w="unchecked: this CLI's config folder is unknown (set XDG_CONFIG_HOME or HOME)"
     case $SF in ("!"*) w="unchecked: ${SF#!} holds a link whose path has a line break (rename it)" ;; esac
     die "refusing to send $body: it's $w$h (never put secrets in mail)"
   fi
@@ -1120,7 +1123,7 @@ send)
   # sign only with the key your registry record names, so what you send verifies; a strict store refuses otherwise
   cs=""; can_sign && cs=1; rk=$(reg_key "$(record "$ME")"); mine=""; [ -z "$cs" ] || mine=$(own_pub); signer=""
   [ -n "$cs" ] && [ -n "$rk" ] && [ "$rk" = "$mine" ] && signer=1
-  if require_sigs && [ -z "$signer" ]; then [ -n "$cs" ] || die "this store requires signatures, and no usable key is at $KEY"
+  if require_sigs && [ -z "$signer" ]; then [ -n "$cs" ] || die "this store requires signatures, and no usable key is at ${KEY:-<no key path>}"
     [ -n "$rk" ] || die "this store requires signatures, and your registry record ($ROOT/agents/$ME.md) names no usable key"
     matches "$KEY_RE" "$mine" || die "can't read the public half of $KEY: restore it with 'ssh-keygen -y -f $KEY > $KEY.pub', then send again"
     die "this store requires signatures, and your registry record's key isn't the one at $KEY"; fi
@@ -1806,7 +1809,7 @@ doctor)
   # ceiling: settings files are scanned for absolute hooks/claude-rewake.sh paths ($HOME, ~, project/managed settings
   # aren't parsed); the recorded CLI reports what the hook last ran for this name (nothing until it has run once; a
   # removed install's record names a path that's gone and is skipped); version comparison matches dotted numeric X.Y.Z only
-  cdir="${CLAUDE_CONFIG_DIR:-${HOME:+$HOME/.claude}}" htab=$(printf '\t')
+  cdir="${CLAUDE_CONFIG_DIR:-${HOME+$HOME/.claude}}" htab=$(printf '\t')
   hook_list=$(
     if [ -n "$cdir" ]; then
       for sf in "$cdir/settings.json" "$cdir/settings.local.json"; do
