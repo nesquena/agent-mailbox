@@ -210,6 +210,9 @@ while [ $# -gt 0 ]; do
     *) break ;;
   esac
 done
+case "${1:-help}" in
+  help|-h|--help) sed -n '2,/^set -u$/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; exit 0 ;;
+esac
 [ -n "$STATE" ] || die "no state folder (set AGENT_MAILBOX_STATE, XDG_STATE_HOME or HOME)"
 cfg() { [ -f "$CONFIG" ] && sed -n "s/^$1[[:space:]]*=[[:space:]]*//p" "$CONFIG" | tail -n 1; }
 STORE="${AGENT_MAILBOX_STORE:-$(cfg store)}"
@@ -1908,6 +1911,5 @@ doctor)
 $hook_list
 EOF
   exit $ok ;;
-help|-h|--help) sed -n '2,/^set -u$/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//' ;;
 *) die "unknown command '$cmd' (try: agent-mailbox help)" ;;
 esac
