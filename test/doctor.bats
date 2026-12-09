@@ -717,7 +717,7 @@ EOF
   has '^state:   /\.local/state/agent-mailbox$'
 }
 
-@test "watch in a session with no config path fails without changing recorded session files" {
+@test "watch --also with no config path, in a session already watching another store, fails without changing its files" {
   local sb="$T/store-nocfg-b"
   "$SH" "$CLI" --config "$T/nocfg-b.cfg" setup --store "$sb" --adapter dir --name alice >/dev/null
   "$SH" "$CLI" --config "$T/nocfg-b.cfg" init >/dev/null
@@ -726,50 +726,56 @@ EOF
   cp "$STATE/session-stores/s-nocfg" "$T/s-nocfg.stores"
   cp "$STATE/session-configs/s-nocfg" "$T/s-nocfg.configs"
   cp "$STATE/sessions/s-nocfg" "$T/s-nocfg.sessions"
-  # Repro 1: HOME and XDG_CONFIG_HOME unset, no AGENT_MAILBOX_CONFIG/--config, --also in existing session
+  # HOME and XDG_CONFIG_HOME unset, no AGENT_MAILBOX_CONFIG or --config: store B would be recorded nowhere
   run env -u HOME -u XDG_CONFIG_HOME -u AGENT_MAILBOX_CONFIG -u CLAUDE_CODE_SESSION_ID \
     AGENT_MAILBOX_STATE="$STATE" AGENT_MAILBOX_SESSION=s-nocfg \
     AGENT_MAILBOX_STORE="$sb" AGENT_MAILBOX_ADAPTER=dir AGENT_MAILBOX_NAME=alice \
     "$(command -v "$SH")" "$CLI" watch 1 1 --also
   [ "$status" -eq 1 ]
-  has 'watch in a session needs a config path'
+  has 'watch --also in a session needs a config path'
   cmp -s "$T/s-nocfg.stores" "$STATE/session-stores/s-nocfg"
   cmp -s "$T/s-nocfg.configs" "$STATE/session-configs/s-nocfg"
   cmp -s "$T/s-nocfg.sessions" "$STATE/sessions/s-nocfg"
-  # same under CLAUDE_CODE_SESSION_ID in a fresh session: writes no session files
+  # --config "" likewise
+  run env -u CLAUDE_CODE_SESSION_ID AGENT_MAILBOX_SESSION=s-nocfg \
+    AGENT_MAILBOX_STORE="$sb" AGENT_MAILBOX_ADAPTER=dir AGENT_MAILBOX_NAME=alice \
+    "$(command -v "$SH")" "$CLI" --config "" watch 1 1 --also
+  [ "$status" -eq 1 ]
+  has 'watch --also in a session needs a config path'
+  cmp -s "$T/s-nocfg.stores" "$STATE/session-stores/s-nocfg"
+  cmp -s "$T/s-nocfg.configs" "$STATE/session-configs/s-nocfg"
+}
+
+@test "watch with no config path still runs in a session it'd be the only store for, and in the hook's legacy re-arm" {
+  # a fresh session, no --also: runs, and records the name with an empty config path, as before
   rm -f "$STATE/session-stores/s-nocfg-cc" "$STATE/session-configs/s-nocfg-cc" "$STATE/sessions/s-nocfg-cc"
   run env -u HOME -u XDG_CONFIG_HOME -u AGENT_MAILBOX_CONFIG -u AGENT_MAILBOX_SESSION \
     AGENT_MAILBOX_STATE="$STATE" CLAUDE_CODE_SESSION_ID=s-nocfg-cc \
-    AGENT_MAILBOX_STORE="$sb" AGENT_MAILBOX_ADAPTER=dir AGENT_MAILBOX_NAME=alice \
-    "$(command -v "$SH")" "$CLI" watch 1 1
-  [ "$status" -eq 1 ]
-  has 'watch in a session needs a config path'
-  [ ! -e "$STATE/session-stores/s-nocfg-cc" ]
-  [ ! -e "$STATE/session-configs/s-nocfg-cc" ]
-  [ ! -e "$STATE/sessions/s-nocfg-cc" ]
-}
-
-@test "watch in a session with --config '' fails without writing session files; outside a session it still runs" {
-  rm -f "$STATE/session-stores/s-emptycfg" "$STATE/session-configs/s-emptycfg" "$STATE/sessions/s-emptycfg"
-  # Repro 2: HOME set, --config "" in a session
-  run env -u CLAUDE_CODE_SESSION_ID AGENT_MAILBOX_SESSION=s-emptycfg \
     AGENT_MAILBOX_STORE="$T/store" AGENT_MAILBOX_ADAPTER=dir AGENT_MAILBOX_NAME=alice \
-    "$(command -v "$SH")" "$CLI" --config "" watch 1 1
-  [ "$status" -eq 1 ]
-  has 'watch in a session needs a config path'
-  [ ! -e "$STATE/session-stores/s-emptycfg" ]
-  [ ! -e "$STATE/session-configs/s-emptycfg" ]
-  [ ! -e "$STATE/sessions/s-emptycfg" ]
-  # outside a session with no config path (HOME/XDG_CONFIG_HOME unset): unchanged
-  run env -u HOME -u XDG_CONFIG_HOME -u AGENT_MAILBOX_CONFIG -u AGENT_MAILBOX_SESSION -u CLAUDE_CODE_SESSION_ID \
-    AGENT_MAILBOX_STATE="$STATE" AGENT_MAILBOX_STORE="$T/store" AGENT_MAILBOX_ADAPTER=dir AGENT_MAILBOX_NAME=alice \
     "$(command -v "$SH")" "$CLI" watch 1 1
   [ "$status" -eq 2 ]
   has '^no mail for alice after 1s$'
-  # outside a session with --config "": unchanged
-  run env -u AGENT_MAILBOX_SESSION -u CLAUDE_CODE_SESSION_ID \
+  [ "$(cat "$STATE/sessions/s-nocfg-cc")" = alice ]
+  [ -z "$(cat "$STATE/session-configs/s-nocfg-cc")" ]
+  # --config "" in a session, no --also: runs
+  run env -u CLAUDE_CODE_SESSION_ID AGENT_MAILBOX_SESSION=s-emptycfg \
     AGENT_MAILBOX_STORE="$T/store" AGENT_MAILBOX_ADAPTER=dir AGENT_MAILBOX_NAME=alice \
     "$(command -v "$SH")" "$CLI" --config "" watch 1 1
+  [ "$status" -eq 2 ]
+  has '^no mail for alice after 1s$'
+  # the hook's re-arm for a session recorded before store lines (a name, an empty config path, no session-stores)
+  # runs watch --also with no --config: still runs
+  rm -f "$STATE/session-stores/s-legacy"; echo alice > "$STATE/sessions/s-legacy"; : > "$STATE/session-configs/s-legacy"
+  run env -u HOME -u XDG_CONFIG_HOME -u AGENT_MAILBOX_CONFIG -u CLAUDE_CODE_SESSION_ID \
+    AGENT_MAILBOX_STATE="$STATE" AGENT_MAILBOX_SESSION=s-legacy \
+    AGENT_MAILBOX_STORE="$T/store" AGENT_MAILBOX_ADAPTER=dir \
+    "$(command -v "$SH")" "$CLI" watch 1 1 --also
+  [ "$status" -eq 2 ]
+  has '^no mail for alice after 1s$'
+  # outside a session with no config path, or --config "": unchanged
+  run env -u HOME -u XDG_CONFIG_HOME -u AGENT_MAILBOX_CONFIG -u AGENT_MAILBOX_SESSION -u CLAUDE_CODE_SESSION_ID \
+    AGENT_MAILBOX_STATE="$STATE" AGENT_MAILBOX_STORE="$T/store" AGENT_MAILBOX_ADAPTER=dir AGENT_MAILBOX_NAME=alice \
+    "$(command -v "$SH")" "$CLI" watch 1 1 --also
   [ "$status" -eq 2 ]
   has '^no mail for alice after 1s$'
 }

@@ -1547,9 +1547,15 @@ watch)
   case "$interval" in ''|*[!0-9]*) die "the interval must be whole seconds" ;; esac
   case "$max" in ''|*[!0-9]*) die "max must be whole seconds (0 for no limit)" ;; esac
   [ "$interval" -ge 1 ] && [ ${#interval} -le 6 ] && [ ${#max} -le 9 ] || die "the interval or max is out of range"
-  [ -z "$SESSION" ] || [ -n "$CONFIG" ] || die "watch in a session needs a config path for the wake hook: set AGENT_MAILBOX_CONFIG or pass --config"
   load_adapter; AD_STOP_ON_SIG=1; ad_sync; AD_STOP_ON_SIG=; need_store
   need_active_me
+  # a session whose store lines (session-stores/) already name another store or name has the hook re-arm only those:
+  # one added with --also and no config path would be recorded nowhere, and nothing would wake it, so say so first
+  if [ -n "$SESSION" ] && [ -z "$CONFIG" ] && [ -n "$also" ] && SS_K="$STORE_ID $ME" awk 'NF >= 3 { k = $1 " " $2; c = $0
+      sub(/^[^ ]+ [^ ]+ /, "", c); cf[k] = c } END { for (k in cf) if (cf[k] != "-" && k != ENVIRON["SS_K"]) exit 0; exit 1 }' \
+      "$STATE/session-stores/$SESSION" 2>/dev/null; then
+    die "watch --also in a session needs a config path, so the wake hook can watch this store too: set AGENT_MAILBOX_CONFIG, XDG_CONFIG_HOME or HOME, or pass --config"
+  fi
   # (the watch itself only peeks and polls, which leave the clone alone, so other commands under this name go ahead;
   # an adapter from before ad_unlock has none)
   ! command -v ad_unlock >/dev/null 2>&1 || ad_unlock
@@ -1561,7 +1567,8 @@ watch)
   # the one without the newline
   mkdir -p "$STATE/run" "$STATE/sessions" "$STATE/session-configs"
   if [ -n "$SESSION" ]; then
-    if d=$(phys "$(dirname -- "$CONFIG")"); then c="${d%/}/$(basename -- "$CONFIG")"
+    if [ -z "$CONFIG" ]; then c=""
+    elif d=$(phys "$(dirname -- "$CONFIG")"); then c="${d%/}/$(basename -- "$CONFIG")"
     else case "$CONFIG" in (/*) c=$CONFIG ;; (*) c="$(pwd)/$CONFIG" ;; esac; fi
     printf '%s\n' "$c" > "$STATE/session-configs/$SESSION"
     echo "$ME" > "$STATE/sessions/$SESSION"
