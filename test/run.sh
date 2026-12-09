@@ -2056,8 +2056,11 @@ EOF
     [ "$(git --git-dir="$S_QU" rev-parse refs/heads/main)" = "$qu_unpub" ] &&
     ok "the printed update-ref recovery command runs literally for a clone path with spaces and single quotes" ||
     no "the printed update-ref recovery command failed for a path with spaces/quotes (exit $rc)" "out=[$out] cmd=[$qu_cmd]"
-  # 3e-10 (O3): branch-gone ad_open reflog state (clone: from ..., then empty-message old==new no-op from symbolic-ref,
-  # then delete line, with both branch and tracking refs absent) reads as unborn and syncs cleanly
+  # 3e-10 (O3): an unborn clone whose tracking ref (refs/remotes/origin/mail, kept by git clone without --single-branch)
+  # is present and whose logs/HEAD holds only a clone: from line, an empty-message old==new no-op (as written by git
+  # update-ref without -m to the current oid, or git symbolic-ref HEAD <branch> without -m when that branch exists and
+  # points where HEAD did; with no such branch, symbolic-ref writes no line), and a delete line reads as unborn and
+  # syncs cleanly
   mkdir -p "$T/p15d"
   p15d() { HOME="$T/p15d" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$SH" "$CLI" "$@"; }
   p15d setup --store "$S_OB" --branch mail --name fi34 >/dev/null
@@ -2077,6 +2080,64 @@ EOF
   [ "$rc" = 0 ] && printf '%s\n' "$out" | grep -q "^fi27 " &&
     ok "an unborn clone left with a branch-gone empty-message no-op in logs/HEAD still syncs cleanly" ||
     no "an unborn clone with a branch-gone empty-message no-op in logs/HEAD stopped sync (exit $rc)" "out=[$out]"
+  # 3e-13 (M3): lost branch ref with a present tracking ref, an unpublished send, and a bogus oid as the last logs/HEAD
+  # line reads as unborn and clears the clone (the documented ceiling for a pruned/unreadable last reflog commit)
+  S_M3="$T/store-lost-m3.git"; git init -q --bare "$S_M3"; git --git-dir="$S_M3" symbolic-ref HEAD refs/heads/main
+  mkdir -p "$T/p20"
+  p20() { HOME="$T/p20" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$SH" "$CLI" "$@"; }
+  p20 setup --store "$S_M3" --name fi39 >/dev/null
+  p20 init --title lostm3 >/dev/null
+  p20 register --kind t --about t --no-key >/dev/null 2>&1
+  p20 --as fi40 register --kind t --about t --no-key >/dev/null 2>&1
+  printf '#!/bin/sh\necho rejected >&2\nexit 1\n' > "$S_M3/hooks/pre-receive"; chmod +x "$S_M3/hooks/pre-receive"
+  printf 'unpublished m3\n' | p20 send fi40 m3-unpub-msg - >/dev/null 2>&1 || true
+  rm -f "$S_M3/hooks/pre-receive"
+  cl20=$(find "$T/p20/.local/state/agent-mailbox/checkouts" -maxdepth 1 -mindepth 1 -type d -name '*-fi39' | head -n 1)
+  # (a lookup that finds nothing points git at a missing folder, never at the current directory)
+  [ -n "$cl20" ] || cl20="$T/p20/no-clone"
+  git -C "$cl20" update-ref -d refs/heads/main
+  printf '0000000000000000000000000000000000000000 deadbeefdeadbeefdeadbeefdeadbeefdeadbeef t <t@example.invalid> 1700000000 +0000\tcommit: pruned\n' >> "$cl20/.git/logs/HEAD"
+  if ! git -C "$cl20" rev-parse -q --verify refs/remotes/origin/main >/dev/null 2>&1; then
+    no "M3 precondition failed: tracking ref refs/remotes/origin/main missing" "$(git -C "$cl20" show-ref 2>&1)"
+  else
+    out=$(p20 agents 2>&1); rc=$?
+    [ "$rc" = 0 ] && printf '%s\n' "$out" | grep -q "^fi39 " &&
+      [ -z "$(find "$cl20/mailbox/inbox/fi40" -name '*m3-unpub-msg.md' 2>/dev/null)" ] &&
+      ok "a lost branch ref with a present tracking ref and a bogus last reflog oid reads as unborn and clears the clone" ||
+      no "a lost branch ref with a present tracking ref and a bogus last reflog oid didn't read as unborn (exit $rc)" "out=[$out]"
+  fi
+  # 3e-14 (M4): a rev-list failure in ad_lost_head_oid stops sync (unpublished send Y, hand-made commit X on top,
+  # branch ref deleted, Y's loose object removed so git rev-list -n 1 X --not <tracking> exits 128)
+  S_M4="$T/store-lost-m4.git"; git init -q --bare "$S_M4"; git --git-dir="$S_M4" symbolic-ref HEAD refs/heads/main
+  mkdir -p "$T/p21"
+  p21() { HOME="$T/p21" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$SH" "$CLI" "$@"; }
+  p21 setup --store "$S_M4" --name fi41 >/dev/null
+  p21 init --title lostm4 >/dev/null
+  p21 register --kind t --about t --no-key >/dev/null 2>&1
+  p21 --as fi42 register --kind t --about t --no-key >/dev/null 2>&1
+  m4_tip=$(git --git-dir="$S_M4" rev-parse refs/heads/main)
+  printf '#!/bin/sh\necho rejected >&2\nexit 1\n' > "$S_M4/hooks/pre-receive"; chmod +x "$S_M4/hooks/pre-receive"
+  printf 'unpublished m4\n' | p21 send fi42 m4-unpub-msg - >/dev/null 2>&1 || true
+  rm -f "$S_M4/hooks/pre-receive"
+  cl21=$(find "$T/p21/.local/state/agent-mailbox/checkouts" -maxdepth 1 -mindepth 1 -type d -name '*-fi41' | head -n 1)
+  # (a lookup that finds nothing points git at a missing folder, never at the current directory)
+  [ -n "$cl21" ] || cl21="$T/p21/no-clone"
+  m4_y=$(git -C "$cl21" rev-parse HEAD)
+  git -C "$cl21" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m "m4 top"
+  m4_x=$(git -C "$cl21" rev-parse HEAD)
+  git -C "$cl21" update-ref -d refs/heads/main
+  rm -f "$cl21/.git/objects/$(printf '%s' "$m4_y" | cut -c1-2)/$(printf '%s' "$m4_y" | cut -c3-)"
+  git -C "$cl21" rev-list -n 1 "$m4_x" --not refs/remotes/origin/main -- >/dev/null 2>&1; m4_rl=$?
+  if [ "$m4_rl" != 128 ]; then
+    no "M4 precondition failed: expected git rev-list to exit 128 after removing Y's object (got $m4_rl)" "y=[$m4_y] x=[$m4_x]"
+  else
+    out=$(p21 agents 2>&1); rc=$?
+    [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -qF "update-ref refs/heads/main $m4_x" &&
+      [ -n "$(find "$cl21/mailbox/inbox/fi42" -name '*m4-unpub-msg.md' 2>/dev/null)" ] &&
+      [ "$(git --git-dir="$S_M4" rev-parse refs/heads/main)" = "$m4_tip" ] &&
+      ok "a rev-list failure on a lost branch ref stops sync, prints the recovery command, and keeps the mail file" ||
+      no "a rev-list failure on a lost branch ref didn't stop sync cleanly (exit $rc)" "out=[$out] files=[$(ls "$cl21/mailbox/inbox/fi42" 2>&1)]"
+  fi
   # case 4: git keeps its usual repository-ownership check on clones owned by another account
   if [ "$(id -u)" = 0 ]; then
     mkdir -p "$T/p4"
@@ -6997,6 +7058,45 @@ expect "SessionStart does nothing for a session that never ran watch (startup)" 
 [ -z "$(find "$RS/rewake" -name 'never-watched*' 2>/dev/null)" ] && [ ! -e "$RS/run/rw.pid" ] &&
   ok "and starts no watcher or state for a session that never ran watch" ||
   no "SessionStart left watcher or state for unwatched session" "$(find "$RS/rewake" -name 'never-watched*' 2>/dev/null; ls -A "$RS/run" 2>/dev/null)"
+# hook records the CLI it ran at rewake/<name>/cli (both bin/ and cli/ trees), and an unwritable rewake/<name> folder
+# doesn't change the hook's outcome
+p_real=$(CDPATH= cd -P -- "$P" && pwd -P)
+rm -f "$RS/rewake/rw/cli" "$RS/run/rw.pid" "$RS/run/rw@"*.pid
+for f in $(as rw list 2>/dev/null | sed 's#.*/##'); do as rw consume "$f" >/dev/null 2>&1; done
+echo hi | as rx send rw rw-rec-bin - >/dev/null 2>&1
+wakes "a hook run wakes for mail before checking rewake/<name>/cli" "rw-rec-bin.md" rewake r1
+[ "$(cat "$RS/rewake/rw/cli" 2>/dev/null)" = "$p_real/bin/agent-mailbox" ] &&
+  [ -z "$(find "$RS/rewake/rw" -maxdepth 1 -name 'cli.new.*' 2>/dev/null)" ] &&
+  ok "after a hook run, rewake/<name>/cli holds the hook's CLI path" ||
+  no "after a hook run, rewake/<name>/cli didn't hold the hook's CLI path" "got=[$(cat "$RS/rewake/rw/cli" 2>&1)] want=[$p_real/bin/agent-mailbox]"
+PCLI="$T/plug-cli"; mkdir -p "$PCLI/hooks" "$PCLI/cli"
+cp "$ROOTDIR/hooks/claude-rewake.sh" "$PCLI/hooks/"
+cp "$ROOTDIR/bin/agent-mailbox" "$PCLI/cli/agent-mailbox"
+chmod a-x "$PCLI/cli/agent-mailbox"
+ln -s "$ROOTDIR/adapters" "$PCLI/adapters"
+pcli_real=$(CDPATH= cd -P -- "$PCLI" && pwd -P)
+rm -f "$RS/rewake/rw/cli" "$RS/run/rw.pid" "$RS/run/rw@"*.pid
+echo hi | as rx send rw rw-rec-cli - >/dev/null 2>&1
+wakes "a hook run from a cli/ tree wakes for mail" "rw-rec-cli.md" rewake r1 RHOOK="$PCLI/hooks/claude-rewake.sh"
+[ "$(cat "$RS/rewake/rw/cli" 2>/dev/null)" = "$pcli_real/cli/agent-mailbox" ] &&
+  ok "a hook run from a cli/ tree records the cli/ path" ||
+  no "a hook run from a cli/ tree didn't record the cli/ path" "got=[$(cat "$RS/rewake/rw/cli" 2>&1)] want=[$pcli_real/cli/agent-mailbox]"
+rm -f "$RS/rewake/rw/cli" "$RS/run/rw.pid" "$RS/run/rw@"*.pid
+chmod 555 "$RS/rewake/rw"
+if ( : > "$RS/rewake/rw/.ro-probe" ) 2>/dev/null; then
+  rm -f "$RS/rewake/rw/.ro-probe"
+  chmod 755 "$RS/rewake/rw"
+  sk "an unwritable rewake/<name> folder doesn't change the hook's outcome (chmod 555 doesn't stop this user)"
+else
+  echo hi | as rx send rw rw-rec-ro - >/dev/null 2>&1
+  out=$(RWMAX=60 time_cap 120 rewake r1 2>&1); rc=$?
+  chmod 755 "$RS/rewake/rw"
+  [ "$rc" = 2 ] && printf '%s\n' "$out" | grep -q '^agent-mailbox: new mail for rw ' &&
+    ! printf '%s\n' "$out" | grep -qi 'permission denied' &&
+    woken "rw-rec-ro.md" && [ ! -e "$RS/rewake/rw/cli" ] &&
+    ok "an unwritable rewake/<name> folder doesn't change the hook's outcome" ||
+    no "an unwritable rewake/<name> folder changed the hook's outcome (exit $rc)" "$out"
+fi
 # (at the end, every hook and watcher the section left running is stopped, with what it started, by the pid its pid file
 # holds: their command lines name the plugin, not this run's folder, so the exit cleanup wouldn't find them, and one
 # still running holds the run's output open until its 60 s limit)
@@ -8293,6 +8393,22 @@ if [ -n "$DL" ] && [ "$(id -u)" != 0 ] && echo "Host deep" > "$T/deep-config" &&
 else chmod 700 "$DB" 2>/dev/null
   sk "with ~/.ssh's path unreadable (past PATH_MAX), an ordinary body still sends (can't build such a folder here, getcwd works, or this is root)"; fi
 rm -rf "$DB" 2>/dev/null
+# with neither HOME nor XDG_CONFIG_HOME set, the config folder can't be worked out, so send refuses every body rather
+# than guess where the secrets are; and register won't make a key with no path to put it at
+echo "plain" > "$T/plain.md"
+expect "with no HOME or XDG_CONFIG_HOME, send refuses rather than guess where the config folder is" 1 \
+  "config folder is unknown" env -u HOME -u XDG_CONFIG_HOME AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+  XDG_STATE_HOME="$H/.local/state" AGENT_MAILBOX_CONFIG="$C/config" "$SH" "$CLI" send sec2 sec-nohome "$T/plain.md"
+if [ -n "$SSH" ]; then
+  mkdir -p "$T/nh-cwd" "$T/nh-state"; chmod 755 "$T/nh-cwd"
+  nh() { (cd "$T/nh-cwd" && env -u HOME -u XDG_CONFIG_HOME AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+    XDG_STATE_HOME="$T/nh-state" AGENT_MAILBOX_CONFIG="$T/nh.config" "$SH" "$CLI" "$@"); }
+  nh setup --store "$T/store" --adapter dir --name sec3 >/dev/null
+  expect "and register with no key path stops rather than make a key in the current folder" 1 "no signing key path" \
+    nh register --kind t --about t
+  [ "$(ls -ld "$T/nh-cwd" | cut -c1-10)" = drwxr-xr-x ] && ok "and leaves that folder's mode alone" ||
+    no "register changed the current folder's mode" "$(ls -ld "$T/nh-cwd")"
+else sk "register with no key path (no ssh-keygen -Y)"; fi
 }
 section send-secrets sec_send_secrets
 

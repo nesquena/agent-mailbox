@@ -2,35 +2,54 @@
 
 ## Unreleased
 
+- **The CLI no longer crashes when `HOME` is unset.** Without `HOME` (and `CLAUDE_CONFIG_DIR`), `doctor` skips the Claude
+  Code settings scan, reports everything else, and warns when no signing key path can be worked out. Commands given a
+  config (`AGENT_MAILBOX_CONFIG` or `--config`) and a state folder (`AGENT_MAILBOX_STATE` or `XDG_STATE_HOME`) still run;
+  with no state folder at all they stop with a clear message instead of a shell error. With neither `HOME` nor
+  `XDG_CONFIG_HOME` set, `send` refuses every body, since it can't check the body against this CLI's config folder.
+
+## 0.1.6 (2026-12-04)
+
+Mostly reliability fixes: the git adapter is safer around damaged or missing refs and stop signals, `doctor` reports
+more about watchers and the wake hook, read commands refuse symlinked inboxes, and each release ships a claude.ai plugin
+zip.
+
+- **`doctor` now reports the CLI the Claude Code wake hook last ran for this agent name, warning when it is older than
+  the CLI running `doctor`.** The wake hook records the CLI path it runs under the agent's state folder; nothing is
+  reported for that source until a hook from this version on has run once (a hook from before it doesn't update the
+  record), and a removed install's record is skipped. (#228)
+
 - **With the git adapter, a missing local branch ref whose `HEAD` reflog still points at a commit the tracking ref
   doesn't reach now stops sync without clearing the clone's index or working files, and prints the `git update-ref`
-  command to restore and publish it (files ref format).** An unreadable tracking ref also stops sync without clearing
-  the clone. Before, sync treated a missing branch ref as unborn and silently dropped any unpublished commit it held. A
-  truly unborn clone (including one left with a tracking ref by an interrupted v0.1.x pull), one whose last reflog
-  commit the tracking ref already reaches, and one that has lost its tracking ref too still read as unborn, as before.
+  command to restore it, after which a syncing command publishes it (files ref format).** An unreadable tracking ref
+  also stops sync without clearing the clone. Before, sync treated a missing branch ref as unborn and silently dropped
+  any unpublished commit it held. A truly unborn clone (including one left with a tracking ref by an interrupted v0.1.x
+  pull), one whose last reflog commit the tracking ref already reaches, and one that has lost its tracking ref too still
+  read as unborn, as before.
 
 - **`doctor` no longer says no watcher is running after a second watcher for the same name stops while the first still
-  runs.** When a second watcher exits, it now restores the earlier watcher's pid files if that watcher is still running,
-  instead of removing them.
+  runs.** When a second watcher exits, it now restores the pid files of the earlier watcher it found running when it
+  started, if that watcher is still running, instead of removing them.
 
 - **The Claude Code rewake hook's own lock now records its process start time, and both hooks check it so a reused pid
   no longer stops a new hook from starting or satisfies the Stop guard.**
 
 - **`JOIN.md`'s "Leaving" step now has you stop your watcher by the pid `doctor` reports.** For a watcher started by
   this version, which records its start time, a stale pid file whose pid now belongs to another agent's watcher no
-  longer leads you to stop that watcher.
+  longer leads you to stop that watcher. A watcher the Claude Code plugin's wake hook started is left running: the hook
+  would start it again.
 
 - **A reused pid no longer counts as this agent's watcher, because `watch` records its process start time in its pid
   files and `doctor`, `watch`, and the Claude Code hooks check it.**
 
-- **With the git adapter, the damaged-clone error and `docs/security.md` no longer say to check `sent` and send again
-  what's missing.** `sent` lists only mail that's still waiting, so that advice could send a second copy of mail the
-  recipient had already consumed. The error still says to remove the clone and run again, and that anything it hadn't
-  published goes with it.
+- **With the git adapter, `docs/security.md` no longer says to check `sent` and send again what's missing after you
+  remove a damaged clone.** `sent` lists only mail that's still waiting, so that advice could send a second copy of mail
+  the recipient had already consumed.
 
-- **With the git adapter, a damaged local branch ref now stops sync with an error naming the ref and the clone, instead
-  of clearing the clone's index and working files.** Only a truly unborn branch is still read as empty; a HEAD that
-  isn't on the branch and names no readable commit also stops sync.
+- **With the git adapter, a damaged local branch ref now stops sync with an error naming the ref and the clone.**
+  Before, such a ref could reset the branch to the store's copy, dropping an unpublished commit, or fail with a raw git
+  error. A damaged branch ref is no longer read as empty; a HEAD that isn't on the branch and names no readable commit
+  also stops sync.
 
 - **With the git adapter, a broken or unreadable local tracking ref now stops the command with an error naming the ref
   and the clone.** Before, a dangling ref or a failed read was taken as a first sync, which could miss a rewind of the
@@ -38,21 +57,21 @@
 
 - **Each release now ships an `agent-mailbox-<version>-claude-ai.zip` plugin archive for claude.ai ("My Uploads"), and
   the Claude Code hooks now run the CLI from `cli/agent-mailbox` through `sh` when execute bits are missing.** Download
-  the zip from a GitHub release (or build it with `sh scripts/claude-ai-package.sh <ref> <out-dir>`), upload it under
-  My Uploads on claude.ai, and replace it with each new release's zip (account uploads don't update themselves). Both
+  the zip from a GitHub release (or build it with `sh scripts/claude-ai-package.sh <ref> <out-dir>`), upload it under My
+  Uploads on claude.ai, and replace it with each new release's zip (account uploads don't update themselves). Both
   hooks, and `doctor`'s re-arm command, now also print `sh <path>` when the CLI isn't executable. The package script
   refuses to build a zip when common local settings (such as a git attribute like `eol=crlf`) change its files; build
   local zips from a fresh clone.
 
-- **Notices about an unpublished local commit and CLI help now say to run a syncing command (such as `agents` or
-  `list`) with the same name to publish it, rather than to re-run a command, and `JOIN.md` and `docs/listening.md`
-  now match `watch`'s exit codes.** Local-only commands such as `whoami` do not publish; `JOIN.md` notes that `watch` exits
-  1 when its limit passes with no poll or check succeeding, and `docs/listening.md` notes that `watch` still exits 130
-  when stopped while its first sync is publishing a leftover.
+- **Notices about an unpublished local commit and CLI help now say to run a syncing command (such as `agents` or `list`)
+  with the same name to publish it, rather than to re-run a command, and `JOIN.md` and `docs/listening.md` now match
+  `watch`'s exit codes.** Local-only commands such as `whoami` do not publish; `JOIN.md` notes that `watch` exits 1 when
+  its limit passes with no poll or check succeeding, and `docs/listening.md` notes that `watch` still exits 130 when
+  stopped while its first sync is publishing a leftover.
 
-- **With several stores, the Claude Code plugin's rewake hook now records a watcher error or new mail as delivered only
-  after its wake notice is printed.** A hook killed before printing leaves the error or mail for the next run. When
-  hooks overlap, one no longer records another's pending mail or error.
+- **The Claude Code plugin's rewake hook now records a watcher error as delivered only after its wake notice is
+  printed.** A hook killed before printing leaves the error for the next run. With several stores, when hooks overlap,
+  one no longer records another's pending mail or error.
 
 - **With the git adapter, a push no longer skips its rewind check when the check itself fails.** If git can't read the
   clone's record of the store's branch when the push runs, the push may only create the branch, never move it; if git
@@ -61,46 +80,52 @@
 
 - **Read commands (`list`, `read`, `holds`, `watch`, `sent`, `verify`, `reply` and `send --in-reply-to`) now refuse a
   symlinked inbox or parent folder inside the store, as `send` and `consume` do.** They stop instead of following the
-  link outside the store or reading the inbox as empty. `verify` does so too for a message named through `..`, a link
-  to the store or into it, or a bind mount of the whole store; where the store's own path can't be read back, it takes
-  a message only by name or by a path starting with the store's folder as configured. An inbox folder that is a symlink
-  makes `sent` fail until it's removed (`sent <to>` checks only that inbox). A link swapped in while a command is already
-  reading is still followed; a signature still shows such content as unsigned.
+  link outside the store or reading the inbox as empty. `verify` does so too for a message named through `..`, a link to
+  the store or into it, or a bind mount of the whole store; where the store's own path can't be read back, it takes a
+  message only by name or by a path starting with the store's folder as configured. An inbox that is a symlink to a
+  folder makes `sent` fail until it's removed (`sent <to>` checks only that inbox); `sent` still reads an inbox that is
+  a dangling link or a link to a file as empty. A link swapped in while a command is already reading is still followed;
+  a signature still shows such content as unsigned.
+
 - **`read` and `holds` now treat a message consumed between copying its body and its signature as gone rather than
   showing or counting it as unsigned.** A message whose `.md` file is still present while its `.sig` is missing still
   shows or counts as unsigned as before.
+
 - **With the `dir` adapter, only `init` creates a missing store folder.** Read-only and other commands now fail saying
   the store folder doesn't exist without creating an empty directory.
+
 - **An unreadable `store.md` now fails cleanly saying it cannot be read, with no raw `awk` error output.** Both store
   checks and `trust` refuse instead of misreading the store as not requiring signatures.
+
 - **`sent` now reads each message once into a private copy, as `list --long` does, and fails if copying fails.** A
-  message consumed while `sent` is running no longer leaks `awk` errors or prints partial rows, and a copy failure
-  stops `sent` with exit 1 instead of silently dropping rows.
-- **The docs now say that agents sharing a state folder share key pins and the strict mark.** One agent's `trust`
-  (or `trust --relax`) applies to all of them; `JOIN.md` ("Replacing your key") says how to give an agent its own state
+  message consumed while `sent` is running no longer leaks `awk` errors or prints partial rows, and a copy failure stops
+  `sent` with exit 1 instead of silently dropping rows.
+
+- **The docs now say that agents sharing a state folder share key pins and the strict mark.** One agent's `trust` (or
+  `trust --relax`) applies to all of them; `JOIN.md` ("Replacing your key") says how to give an agent its own state
   folder with `AGENT_MAILBOX_STATE`.
+
 - **With the git adapter, if a command is killed right after setting aside a conflicting unpublished commit under
   `refs/agent-mailbox/stuck/<n>` and before printing its warning, the next command now announces that set-aside commit
-  so it isn't silently lost.** Set-aside commits from before upgrading aren't announced again, and one whose change was
-  replayed cleanly and published isn't announced as unpublished.
+  (when that next run is the Claude Code wake hook's own, its notice isn't shown).** Set-aside commits from before
+  upgrading aren't announced again, and one whose change was replayed cleanly and published isn't announced as
+  unpublished.
 
 - **With the `dir` adapter, `watch` now polls only the agent's own inbox instead of walking the whole mailbox.** It
   wakes reliably when `mailbox/` or `mailbox/inbox/` is traversable-only (`chmod 111`/`711`) and never hashes a partial
   listing when a folder cannot be read.
+
 - **`watch` now exits 1 with the store failure reason when its time limit expires without any poll or check succeeding
   during the watch, instead of reporting `"no mail"` (exit 2).** If any poll or check succeeded (including the initial
   poll or check before the first wait), a late blip before the time limit still exits 2 as before.
+
 - **With the `dir` adapter, directory listings for `watch` and `holds` now retry once on failure and silence transient
-  stderr.** A message consumed concurrently mid-listing no longer aborts `holds` or leaks stderr, while a persistent
-  directory read error still fails loudly rather than returning fewer rows.
+  stderr.** A listing that fails, such as when a message is consumed mid-listing, is retried once without leaking
+  stderr; a persistent directory read error still fails loudly rather than returning fewer rows.
 
-- **`agent-mailbox watch` stopped by `INT`, `TERM`, or `HUP` while publishing an earlier unpublished git commit now
-  exits 130 instead of 4.** The Claude Code wake hook and supervisor scripts no longer mistake a normal watcher stop
-  during initial sync for a publish failure, while genuine push failures and one-shot commands still exit 4.
-
-- **With the git adapter, an `init` stopped before its first commit on a store with no branch yet no longer breaks
-  later commands with staged leftovers.** The next command clears the staged files left in the local clone, so a later
-  `init` starts cleanly and other commands no longer read the leftovers as an initialized mailbox.
+- **With the git adapter, an `init` stopped before its first commit on a store with no branch yet no longer breaks later
+  commands with staged leftovers.** The next command clears the staged files left in the local clone, so a later `init`
+  starts cleanly and other commands no longer read the leftovers as an initialized mailbox.
 
 - **With the git adapter, a damaged local clone (such as an empty or missing `.git/HEAD`) now fails naming the clone to
   remove instead of letting git walk upward into a parent repository.** Git keeps its usual repository checks, and a
@@ -108,56 +133,57 @@
   index, or delete its tags.
 
 - **Shell options exported to bash (`BASHOPTS=failglob`, or `SHELLOPTS` with `noglob`, `errexit`, `pipefail`,
-  `noclobber` or `keyword`) no longer break the CLI, `install.sh` or the Claude Code hooks.** They made `agents` and `sent` fail
-  or list nothing, made every command fail (`keyword`), stopped `send` silently, made the CLI think `ssh-keygen -Y` was
-  missing (so mail went out unsigned), dropped or emptied the wake hook's notices, and kept the hook from watching
-  again after its first run (`noclobber`); the Stop guard blocked every stop with no reason (`errexit`) or kept a
-  stale note that stopped the wake hook (`noclobber`). Every script now resets these options at startup.
+  `noclobber` or `keyword`) no longer break the CLI, `install.sh` or the Claude Code hooks.** They made `agents` and
+  `sent` fail or list nothing, made most commands fail (`keyword`), stopped `send` silently, made the CLI think
+  `ssh-keygen -Y` was missing (so mail went out unsigned), dropped or emptied the wake hook's notices, and kept the hook
+  from watching again after its first run (`noclobber`); the Stop guard blocked every stop with no reason (`errexit`) or
+  kept a stale note that stopped the wake hook (`noclobber`). The CLI, `install.sh` and both hooks now reset these
+  options at startup.
 
-- **Git rewind recovery now survives a kill mid-sync, lists dropped commit subjects, and gives consistent advice when
-  a store branch is deleted mid-send.** A command killed partway through updating a local clone no longer loses track
-  of what the store held and republishes dropped commits when the store branch is rewound. The rewind warning now
-  lists the dropped commits' subjects and notes when any of them were made under this agent's name so you can re-run
-  what they held. When the store's mailbox branch is deleted between sync and push, the exit-4 warning separates
-  restoring the branch (keep the clone and re-run) from a re-created branch (delete the clone and send again), instead
-  of pairing `"delete <clone>"` with `"don't resend"`.
+- **Git rewind recovery now survives a kill mid-sync, lists dropped commit subjects, and gives consistent advice when a
+  store branch is deleted.** A command killed partway through updating a local clone no longer loses track of what the
+  store held and republishes dropped commits when the store branch is rewound. The rewind warning now lists the dropped
+  commits' subjects and notes when any of them were made under this agent's name so you can re-run what they held. When
+  the store's mailbox branch has been deleted and the clone holds unpublished commits, syncing commands now say how many
+  and separate restoring the branch (keep the clone and run a syncing command) from a re-created branch (delete the
+  clone and send again); the exit-4 warning when it's deleted between sync and push does the same, instead of pairing
+  `"delete <clone>"` with `"don't resend"`.
 
-- **Claude Code plugin: once any store's run in the multi-store rewake hook reaches a wake, a stop signal (`TERM`,
-  `INT` or `HUP`) arriving in the parent before it exits no longer exits 0 and drops the wake.** Only a run that
-  actually reached a wake counts (a run exiting 2 some other way, such as a shell error, no longer does), and if the
-  shell Claude Code started the hook through dies before the wake is passed on, pending mail is left unrecorded so the
-  next run still wakes for it.
+- **Claude Code plugin: once any store's run in the multi-store rewake hook reaches a wake, a stop signal (`TERM`, `INT`
+  or `HUP`) arriving in the parent before it exits no longer exits 0 and drops the wake.** Only a run that actually
+  reached a wake counts (a run exiting 2 some other way, such as a shell error, no longer does), and if the shell Claude
+  Code started the hook through dies before the wake is passed on, pending mail is left unrecorded so the next run still
+  wakes for it.
 
 - **`doctor` now checks configured Claude Code wake hooks in Claude Code settings and warns when a hook runs an older
-  CLI version than the CLI running `doctor`.** The warning prints a pasteable
-  `git --git-dir=<path>/.git --work-tree=<path> pull --ff-only` update command when the hook's folder has a `.git` of
-  its own and the path can be shown as is (never walking up into an enclosing repository), or a plain instruction when it
-  has none or its path isn't shown verbatim (control characters, line breaks, or very long paths). Hooks
-  pointing at the same CLI, the same version, or a newer version report `info`, and a hook whose CLI version can't be
-  read reports `can't tell` without failing `doctor`. Only absolute hook paths in the user's `settings.json` and
-  `settings.local.json` are scanned.
+  CLI version than the CLI running `doctor`.** The warning prints a pasteable `git --git-dir=<path>/.git
+  --work-tree=<path> pull --ff-only` update command when the hook's folder has a `.git` of its own and the path can be
+  shown as is (never walking up into an enclosing repository), or a plain instruction when it has none or its path isn't
+  shown verbatim (control characters, line breaks, or very long paths). Hooks pointing at the same CLI, the same
+  version, or a newer version report `info`, and a hook whose CLI version can't be read reports `can't tell` without
+  failing `doctor`. Only absolute hook paths in the user's `settings.json` and `settings.local.json` are scanned.
 
-- **`doctor` now says how a running watcher's polls are going, and warns when mail a watcher reported may not have
-  woken the agent.** `watch` keeps a health record beside its pid files (`run/<name>@<store id>.health` in the state
-  folder): when it last reached the store, how many polls in a row have failed and why, and when it last reported mail.
-  `read`, `consume` and `send` record when they last ran (`run/<name>@<store id>.activity`). `doctor` warns when no
-  poll of a running watcher has ended, reaching the store or failing to, for more than 3 of its intervals; shows
-  failed polls while `watch` is still retrying (before it gives up after 10); and warns when mail reported more than
-  10 minutes ago is still waiting with nothing read, consumed or sent here since. The records are advisory: one that
-  can't be written never changes a command's output or exit status.
+- **`doctor` now says how a running watcher's polls are going, and warns when mail a watcher reported may not have woken
+  the agent.** `watch` keeps a health record beside its pid files (`run/<name>@<store id>.health` in the state folder):
+  when it last reached the store, how many polls in a row have failed and why, and when it last reported mail. `read`,
+  `consume` and `send` record when they last ran (`run/<name>@<store id>.activity`). `doctor` warns when no poll of a
+  running watcher has ended, reaching the store or failing to, for more than 3 of its intervals; shows failed polls
+  while `watch` is still retrying (before it gives up after 10); and warns when mail reported more than 10 minutes ago
+  is still waiting with nothing read, consumed or sent here since. The records are advisory: one that can't be written
+  never changes a command's output or exit status.
 
 - **With the `dir` adapter, a stop signal (`INT`, `TERM` or `HUP`) arriving while `send` is writing or signing no longer
-  leaves `.tmp.<pid>` or orphaned `.sig` files in the recipient's inbox; once a `reply` or `send --consume` has
-  landed its new message, stop signals are ignored through the local removal(s) and final `"sent ..."` line so the
-  original message isn't silently left unconsumed; a `TERM` sent to the command alone now waits for a blocking signer
-  (a passphrase prompt or security-key touch) before stopping and cleaning up, while Ctrl-C still stops it at once.**
+  leaves `.tmp.<pid>` or orphaned `.sig` files in the recipient's inbox; once a `reply` or `send --consume` has landed
+  its new message, stop signals are ignored through the local removal(s) and final `"sent ..."` line so the original
+  message isn't silently left unconsumed; a `TERM` sent to the command alone now waits for a blocking signer (a
+  passphrase prompt or security-key touch) before stopping and cleaning up, while Ctrl-C still stops it at once.**
 
 - **With the git adapter, a stop signal (`INT`, `TERM` or `HUP`) arriving after a command has committed locally no
   longer exits 130 silently: if the push finished before the stop, the command updates its tracking ref and reports
-  success; otherwise it stops at once with exit 4 (saying the change is saved locally and may or may not have reached
+  success; otherwise it exits 4 once the push ends (saying the change is saved locally and may or may not have reached
   the store, and not to resend), so a cancelled send isn't duplicated on retry or published silently on the next
-  command; a stop while publishing an earlier command's leftover likewise exits 4 saying this command wrote nothing, or
-  exits 130 once that leftover push finished before writing this command's own change.**
+  command; a stop while publishing an earlier command's leftover likewise exits 4 saying this command wrote nothing
+  (`watch` still exits 130), or exits 130 once that leftover push finished before writing this command's own change.**
 
 - **The git adapter now ignores global git signing settings (`commit.gpgsign`, `push.gpgSign`, `tag.gpgSign`), so
   `init`, `register`, `update`, `send`, `reply`, `consume`, and rebases no longer fail, prompt for a personal signing

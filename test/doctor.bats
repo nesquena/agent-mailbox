@@ -553,3 +553,166 @@ EOF
   has "^info wake hook at .*copy-missing/bin/agent-mailbox: can't tell which CLI version it runs$"
   lacks '^warn wake hook'
 }
+
+@test "recorded older CLI warns with plugin update advice (non-clone) and git advice (clone), never executing it" {
+  local cc="$T/cc-rec-old" pplug="$T/rec-old-plug" pclone="$T/rec-old-clone" mark="$T/rec-exec-mark"
+  mkdir -p "$cc" "$pplug/bin" "$pclone/bin" "$STATE/rewake/alice"
+  git init -q "$pclone"
+  curver=$(sed -n 's/^VERSION=//p' "$CLI" | head -n 1)
+  printf '#!/bin/sh\nVERSION=0.1.4\ntouch "%s"\nexit 99\n' "$mark" > "$pplug/bin/agent-mailbox"
+  chmod +x "$pplug/bin/agent-mailbox"
+  printf '#!/bin/sh\nVERSION=0.1.4\n' > "$pclone/bin/agent-mailbox"
+  rm -f "$mark"
+  printf '%s\n' "$pplug/bin/agent-mailbox" > "$STATE/rewake/alice/cli"
+  doctor CLAUDE_CONFIG_DIR="$cc"
+  rm -f "$STATE/rewake/alice/cli"
+  passes
+  [ ! -e "$mark" ]
+  has "^warn the wake hook last ran an older CLI at .*rec-old-plug/bin/agent-mailbox \(0\.1\.4; this CLI is $curver\): update the plugin \(/plugin in Claude Code, or claude plugin update agent-mailbox@<marketplace>; on claude\.ai, upload the latest release's zip\)$"
+  lacks 'pull --ff-only'
+  printf '%s\n' "$pclone/bin/agent-mailbox" > "$STATE/rewake/alice/cli"
+  doctor CLAUDE_CONFIG_DIR="$cc"
+  rm -f "$STATE/rewake/alice/cli"
+  passes
+  has "^warn the wake hook last ran an older CLI at .*rec-old-clone/bin/agent-mailbox \(0\.1\.4; this CLI is $curver\): fast-forward that clone \(git --git-dir=.*rec-old-clone/\.git'? --work-tree=.*rec-old-clone'? pull --ff-only\)$"
+}
+
+@test "recorded same CLI reports info 'this CLI', and another copy with same version reports info CLI <ver>, no warning" {
+  local cc="$T/cc-rec-same" psame="$T/rec-samever"
+  mkdir -p "$cc" "$psame/bin" "$STATE/rewake/alice"
+  curver=$(sed -n 's/^VERSION=//p' "$CLI" | head -n 1)
+  printf '%s\n' "$CLI" > "$STATE/rewake/alice/cli"
+  doctor CLAUDE_CONFIG_DIR="$cc"
+  rm -f "$STATE/rewake/alice/cli"
+  passes
+  has "^info the wake hook last ran this CLI \($curver\) at "
+  lacks '^warn .*wake hook'
+  printf '#!/bin/sh\nVERSION=%s\n' "$curver" > "$psame/bin/agent-mailbox"
+  printf '%s\n' "$psame/bin/agent-mailbox" > "$STATE/rewake/alice/cli"
+  doctor CLAUDE_CONFIG_DIR="$cc"
+  rm -f "$STATE/rewake/alice/cli"
+  passes
+  has "^info the wake hook last ran CLI $curver at .*rec-samever/bin/agent-mailbox$"
+  lacks '^warn .*wake hook'
+}
+
+@test "recorded older cli/ path warns with claude.ai zip advice" {
+  local cc="$T/cc-rec-cli" pcli="$T/rec-old-cli"
+  mkdir -p "$cc" "$pcli/cli" "$STATE/rewake/alice"
+  curver=$(sed -n 's/^VERSION=//p' "$CLI" | head -n 1)
+  printf '#!/bin/sh\nVERSION=0.1.0\n' > "$pcli/cli/agent-mailbox"
+  printf '%s\n' "$pcli/cli/agent-mailbox" > "$STATE/rewake/alice/cli"
+  doctor CLAUDE_CONFIG_DIR="$cc"
+  rm -f "$STATE/rewake/alice/cli"
+  passes
+  has "^warn the wake hook last ran an older CLI at .*rec-old-cli/cli/agent-mailbox \(0\.1\.0; this CLI is $curver\): upload the latest release's claude-ai zip in its place$"
+  lacks 'pull --ff-only'
+  lacks 'update the plugin'
+}
+
+@test "recorded path that is relative, contains a control char, doesn't exist, or has no version produces no line" {
+  local cc="$T/cc-rec-bad" wd="$T/rec-rel-cwd" edir="$T/rec-esc$(printf '\033')x" nover="$T/rec-nover"
+  mkdir -p "$cc" "$wd/rel/bin" "$edir/bin" "$nover/bin" "$STATE/rewake/alice"
+  printf '#!/bin/sh\nVERSION=0.1.0\n' > "$wd/rel/bin/agent-mailbox"
+  printf '#!/bin/sh\nVERSION=0.1.0\n' > "$edir/bin/agent-mailbox"
+  printf '#!/bin/sh\necho hi\n' > "$nover/bin/agent-mailbox"
+  # relative path (even when it resolves from cwd)
+  printf '%s\n' "rel/bin/agent-mailbox" > "$STATE/rewake/alice/cli"
+  cd "$wd"
+  doctor CLAUDE_CONFIG_DIR="$cc"
+  rm -f "$STATE/rewake/alice/cli"
+  passes
+  lacks 'wake hook'
+  # path with a control character (ESC)
+  printf '%s\n' "$edir/bin/agent-mailbox" > "$STATE/rewake/alice/cli"
+  doctor CLAUDE_CONFIG_DIR="$cc"
+  rm -f "$STATE/rewake/alice/cli"
+  passes
+  lacks 'wake hook'
+  # path that doesn't exist
+  printf '%s\n' "$T/rec-missing/bin/agent-mailbox" > "$STATE/rewake/alice/cli"
+  doctor CLAUDE_CONFIG_DIR="$cc"
+  rm -f "$STATE/rewake/alice/cli"
+  passes
+  lacks 'wake hook'
+  # file with no VERSION= line
+  printf '%s\n' "$nover/bin/agent-mailbox" > "$STATE/rewake/alice/cli"
+  doctor CLAUDE_CONFIG_DIR="$cc"
+  rm -f "$STATE/rewake/alice/cli"
+  passes
+  lacks 'wake hook'
+}
+
+@test "recorded CLI pointing at the same file as a settings-found hook prints once" {
+  local cc="$T/cc-rec-dedup" pdir="$T/rec-dedup" plink="$T/rec-dedup-link"
+  mkdir -p "$cc" "$pdir/hooks" "$pdir/bin" "$STATE/rewake/alice"
+  : > "$pdir/hooks/claude-rewake.sh"
+  curver=$(sed -n 's/^VERSION=//p' "$CLI" | head -n 1)
+  printf '#!/bin/sh\nVERSION=0.1.4\n' > "$pdir/bin/agent-mailbox"
+  ln -s "$pdir" "$plink"
+  cat > "$cc/settings.json" <<EOF
+{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"sh '$plink/hooks/claude-rewake.sh'"}]}]}}
+EOF
+  printf '%s\n' "$pdir/bin/agent-mailbox" > "$STATE/rewake/alice/cli"
+  doctor CLAUDE_CONFIG_DIR="$cc"
+  rm -f "$STATE/rewake/alice/cli"
+  passes
+  [ "$(printf '%s\n' "$output" | grep -c 'wake hook')" -eq 1 ]
+  has "^warn wake hook runs an older CLI at .*rec-dedup/bin/agent-mailbox \(0\.1\.4; this CLI is $curver\): "
+}
+
+@test "no recorded CLI file produces no wake hook line and leaves exit status unchanged" {
+  local cc="$T/cc-rec-none"
+  mkdir -p "$cc"
+  rm -f "$STATE/rewake/alice/cli"
+  doctor CLAUDE_CONFIG_DIR="$cc"
+  passes
+  lacks 'wake hook'
+}
+
+@test "with HOME unset and XDG_* set, doctor passes, skips the settings scan, and still reads rewake/<name>/cli" {
+  local cc="$T/cc-home-unset"
+  mkdir -p "$cc" "$STATE/rewake/alice"
+  printf '%s\n' "$CLI" > "$STATE/rewake/alice/cli"
+  doctor -u HOME -u CLAUDE_CONFIG_DIR \
+    XDG_CONFIG_HOME="$HOME/.config" XDG_STATE_HOME="$HOME/.local/state" \
+    AGENT_MAILBOX_CONFIG="$HOME/.config/agent-mailbox/config"
+  rm -f "$STATE/rewake/alice/cli"
+  passes
+  has '^info no watcher for alice is running on this store$'
+  has '^info the wake hook last ran this CLI '
+  # with HOME unset and CLAUDE_CONFIG_DIR set, the settings scan still runs
+  cat > "$cc/settings.json" <<EOF
+{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"sh '$ROOTDIR/hooks/claude-rewake.sh'"}]}]}}
+EOF
+  doctor -u HOME CLAUDE_CONFIG_DIR="$cc" \
+    XDG_CONFIG_HOME="$HOME/.config" XDG_STATE_HOME="$HOME/.local/state" \
+    AGENT_MAILBOX_CONFIG="$HOME/.config/agent-mailbox/config"
+  passes
+  has '^info wake hook runs this CLI '
+}
+
+@test "with HOME and XDG_* unset, doctor still runs with AGENT_MAILBOX_CONFIG and AGENT_MAILBOX_STATE" {
+  rm -f "$STATE/rewake/alice/cli"
+  doctor -u HOME -u CLAUDE_CONFIG_DIR -u XDG_CONFIG_HOME -u XDG_STATE_HOME \
+    AGENT_MAILBOX_CONFIG="$HOME/.config/agent-mailbox/config" AGENT_MAILBOX_STATE="$STATE"
+  passes
+  has '^ok   alice is registered and active$'
+  has '^info no watcher for alice is running on this store$'
+  lacks '/keys/alice'
+  has '^warn no signing key path: '
+  # with no HOME, XDG_STATE_HOME, or AGENT_MAILBOX_STATE, doctor fails cleanly instead of dying on set -u
+  doctor -u HOME -u CLAUDE_CONFIG_DIR -u XDG_CONFIG_HOME -u XDG_STATE_HOME -u AGENT_MAILBOX_STATE \
+    AGENT_MAILBOX_CONFIG="$HOME/.config/agent-mailbox/config"
+  [ "$status" -eq 1 ]
+  has 'no state folder'
+}
+
+@test "an empty HOME resolves the config and state folders as before, under /" {
+  run env HOME= XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_CONFIG= AGENT_MAILBOX_STATE= AGENT_MAILBOX_KEY= \
+    AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME=alice "$(command -v "$SH")" "$CLI" whoami
+  [ "$status" -eq 0 ]
+  has '^config:  /\.config/agent-mailbox/config$'
+  has '^key:     /\.config/agent-mailbox/keys/alice'
+  has '^state:   /\.local/state/agent-mailbox$'
+}

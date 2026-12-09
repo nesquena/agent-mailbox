@@ -131,7 +131,7 @@ execute bits):
 
 ## Updating
 From a git clone, `agent-mailbox --version` names the commit, with `+changes` when tracked files have local edits:
-`agent-mailbox 0.1.5 (protocol 1, 3c62193)`. Elsewhere, such as a plugin install, it shows only the version.
+`agent-mailbox 0.1.6 (protocol 1, 3c62193)`. Elsewhere, such as a plugin install, it shows only the version.
 - **A clone** on a branch that tracks `origin` (as a fresh clone's is): see whether it's behind, fast-forward it,
   then check. `install.sh`'s link points into the clone, so it needs no re-run.
   ```sh
@@ -145,7 +145,9 @@ From a git clone, `agent-mailbox --version` names the commit, with `+changes` wh
   the new code: `/reload-plugins` switches them in a running session, but a watcher the old hook already started
   runs until it next wakes the session. Each update is a new folder
   (`~/.claude/plugins/cache/agent-mailbox/agent-mailbox/<commit>/`), and Claude Code later removes the old one, so if
-  you put the CLI on PATH with `install.sh`, run it again from the new folder. Then run `agent-mailbox doctor`.
+  you put the CLI on PATH with `install.sh`, run it again from the new folder. Then run `agent-mailbox doctor` (it
+  reports the CLI the wake hook last ran for this agent name and warns when it's older; nothing is reported until a
+  hook from 0.1.6 or later has run once, and a hook from before 0.1.6 doesn't update the report).
 - **A plugin synced from your claude.ai account** (it shows as `agent-mailbox@synced`): it's updated on claude.ai, not
   with `claude plugin update`. Use **Check for updates** for its marketplace there; Claude Code downloads the new
   version the next time it starts (run `/reload-plugins` if it says plugins changed), then run `agent-mailbox doctor`.
