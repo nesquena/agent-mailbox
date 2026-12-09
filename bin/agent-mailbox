@@ -990,45 +990,29 @@ register|update)
       END { if (!closed) exit 2 }' "$rec"); then record_text=$kept; fi
   paths="$ROOT/agents/$ME.md"
   [ -z "$newkey" ] || one_line key "$newkey"
-  signed="" keyless_unchanged="" keyless_unsigned=""
-  if [ -n "$pub" ] && can_sign; then
-    put_signed "$rec" "$record_text" "$pub"
-    paths="$paths $ROOT/agents/$ME.md.sig"
-    signed=1
+  signed="" keyless_unsigned=""
+  if [ -n "$pub" ] && can_sign; then put_signed "$rec" "$record_text" "$pub"; paths="$paths $ROOT/agents/$ME.md.sig"; signed=1
   elif [ "$cmd" = update ] && [ -n "$pub" ]; then
-    # the record names a key, and this machine can't sign it:
-    # 1. on a strict store, refuse before writing anything
-    if require_sigs; then
-      die "this store requires signatures, and this machine can't sign your record (no signing key at ${KEY:-<no key path>}, or ssh-keygen 8.1+ isn't available): restore the key here, or see JOIN.md's \"Replacing your key\""
-    fi
-    # 2. if the record bytes are unchanged, write nothing so its .sig still verifies
-    if printf '%s\n' "$record_text" | cmp -s - "$rec"; then
-      keyless_unchanged=1
-      paths=""
-    else
-      # 3. record changed without a local signing key: write it and drop the old .sig so it reads unsigned, not bad
-      [ ! -d "$rec.sig" ] || die "$(rel "$rec.sig") isn't a file"
-      put "$rec" "$record_text"
-      rm -f "$rec.sig" 2>/dev/null || :
-      ! there "$rec.sig" || die "can't remove $(rel "$rec.sig")"
-      paths="$paths $ROOT/agents/$ME.md.sig"
-      keyless_unsigned=1
-    fi
-  else
+    # the record names a key this machine can't sign with: a strict store refuses before anything is written; elsewhere
+    # the record is written, and when it changed its old .sig (which no longer matches it) is removed with it
+    require_sigs && die "this store requires signatures, and this machine can't sign your record (no signing key at ${KEY:-<no key path>}, or no ssh-keygen -Y (OpenSSH 8.1+)): restore the key here, or see JOIN.md's \"Replacing your key\""
+    printf '%s\n' "$record_text" | cmp -s - "$rec" || keyless_unsigned=1
     put "$rec" "$record_text"
-  fi
+    if [ -n "$keyless_unsigned" ]; then
+      [ ! -d "$rec.sig" ] || die "$(rel "$rec.sig") isn't a file"
+      rm -f "$rec.sig"; ! there "$rec.sig" || die "can't remove $(rel "$rec.sig")"
+      paths="$paths $ROOT/agents/$ME.md.sig"
+    fi
+  else put "$rec" "$record_text"; fi
   # (newkey is set only by register, which has refused a record that's there: the one just written is removed)
   [ -z "$newkey" ] || ( set_cfg key "$newkey" ) ||
     { rm -f "$rec" "$rec.sig"; die "${CONFIG:-<no config path>} couldn't be updated with the key, so nothing was registered: fix that, then run register again"; }
-  if [ -z "$keyless_unchanged" ]; then
-    mkdir -p "$M/inbox/$ME"; [ -f "$M/inbox/$ME/.keep" ] || { new_keep "$M/inbox/$ME/.keep"; paths="$paths $ROOT/inbox/$ME/.keep"; }
-    # shellcheck disable=SC2086
-    AD_UNCHANGED=; ad_commit "mailbox: $ME ${cmd}s" $paths
-  fi
+  mkdir -p "$M/inbox/$ME"; [ -f "$M/inbox/$ME/.keep" ] || { new_keep "$M/inbox/$ME/.keep"; paths="$paths $ROOT/inbox/$ME/.keep"; }
+  # shellcheck disable=SC2086
+  AD_UNCHANGED=; ad_commit "mailbox: $ME ${cmd}s" $paths
   # (the record and its signature are always written again, so a stale or missing one is replaced; when they come out
   # as they were, the adapter publishes nothing and says so, and so does update, below)
   unchanged=""; [ "$cmd" != update ] || unchanged=${AD_UNCHANGED:-}
-  [ -z "$keyless_unchanged" ] || unchanged=1
   # a retired agent has no watcher to keep armed: drop this session's marker, so a harness hook stops asking for one
   if [ "$status" = retired ] && [ -n "$SESSION" ]; then
     [ "$(session_name)" != "$ME" ] || rm -f "$STATE/sessions/$SESSION" "$STATE/session-configs/$SESSION"
@@ -1040,7 +1024,7 @@ register|update)
   if [ -n "$unchanged" ] && [ -n "$AD_PUBLISHED" ]; then echo "update: nothing new to update for $ME ($status): the earlier change is now published"
   elif [ -n "$unchanged" ]; then echo "update: nothing to update for $ME ($status)"
   else
-    [ -z "$keyless_unsigned" ] || warn "your record is now published unsigned and reads unsigned to others until you register again with a key"
+    [ -z "$keyless_unsigned" ] || warn "no signing key here, so your changed record is published without a signature: run update again on a machine with your key to sign it (or see JOIN.md's \"Replacing your key\")"
     echo "$cmd: $ME ($status)${signed:+, signing key $(printf '%s' "$pub" | cut -c1-24)...}"
   fi ;;
 agents)

@@ -946,9 +946,10 @@ notes.md"'
       rec_has() { if [ "$AD" = git ]; then git --git-dir="$STORE" cat-file -e "main:mailbox/agents/$1" 2>/dev/null; else [ -e "$STORE/mailbox/agents/$1" ]; fi; }
       mv "$W/home-ka/.config/agent-mailbox/keys" "$T/ka-keys-ku"
       ku_noop=$(as ka update --status active 2>&1); ku_rc=$?
-      [ "$ku_rc" = 0 ] && printf '%s\n' "$ku_noop" | grep -q 'update: nothing to update for ka (active)' &&
-        ! printf '%s\n' "$ku_noop" | grep -q 'signing key' &&
-        ok "keyless update with no field change says nothing to update and doesn't claim a signing key" ||
+      # (the dir adapter publishes as it writes, so its update says what it wrote, as it does with a key)
+      [ "$ku_rc" = 0 ] && printf '%s\n' "$ku_noop" | grep -Eq '^update: (nothing to update for )?ka \(active\)$' &&
+        ! printf '%s\n' "$ku_noop" | grep -q ', signing key' && ! printf '%s\n' "$ku_noop" | grep -q 'without a signature' &&
+        ok "keyless update with no field change doesn't claim a signing key or warn" ||
         no "keyless no-op update" "rc=$ku_rc $ku_noop"
       rec_has ka.md.sig && rec_of ka.md > "$T/ka.noop.md" && rec_of ka.md.sig > "$T/ka.noop.sig" &&
         ssh-keygen -Y verify -f "$T/ka.allowed" -I ka -n agent-mailbox -s "$T/ka.noop.sig" < "$T/ka.noop.md" >/dev/null 2>&1 &&
@@ -956,13 +957,13 @@ notes.md"'
         no "keyless no-op update broke .sig" "$(ls -la "$T/ka.noop."* 2>&1)"
       ku_chg=$(as ka update --about keyless-changed 2>&1); ku_rc=$?
       [ "$ku_rc" = 0 ] && printf '%s\n' "$ku_chg" | grep -q 'update: ka (active)' &&
-        printf '%s\n' "$ku_chg" | grep -Eq 'unsigned.*register again with a key' &&
-        ! printf '%s\n' "$ku_chg" | grep -q 'signing key' &&
-        ok "keyless field change warns unsigned and doesn't claim a signing key" ||
+        printf '%s\n' "$ku_chg" | grep -q 'published without a signature: run update again on a machine with your key' &&
+        ! printf '%s\n' "$ku_chg" | grep -q ', signing key' &&
+        ok "keyless field change warns the record is unsigned and doesn't claim a signing key" ||
         no "keyless field change output" "rc=$ku_rc $ku_chg"
       rec_of ka.md > "$T/ka.chg.md"
       grep -qx 'about: keyless-changed' "$T/ka.chg.md" && ! rec_has ka.md.sig &&
-        ok "and removes the old .sig from the store so the record reads unsigned, not bad" ||
+        ok "and removes the old .sig, which no longer matches the record, from the store" ||
         no "keyless field change left stale .sig in store" "$(rec_has ka.md.sig && echo sig-still-present)"
       mv "$T/ka-keys-ku" "$W/home-ka/.config/agent-mailbox/keys"
       as ka update --about kept >/dev/null 2>&1
