@@ -10646,8 +10646,8 @@ if command -v zip >/dev/null 2>&1 && command -v unzip >/dev/null 2>&1 &&
 
   U="$T/unzip plug 'in'"; mkdir -p "$U"
   expect "packaged zip unzips cleanly" 0 "" unzip -q "$Z" -d "$U"
-  [ ! -e "$U/bin" ] && [ ! -e "$U/test" ] && [ ! -e "$U/.github" ] && [ ! -e "$U/scripts" ] && [ ! -e "$U/install.sh" ] &&
-    ok "unzipped tree has no top-level bin/, test/, .github/, scripts/ or install.sh" ||
+  [ ! -e "$U/bin" ] && [ ! -e "$U/test" ] && [ ! -e "$U/.github" ] && [ ! -e "$U/scripts" ] && [ ! -e "$U/changes" ] && [ ! -e "$U/install.sh" ] &&
+    ok "unzipped tree has no top-level bin/, test/, .github/, scripts/, changes/ or install.sh" ||
     no "unzipped tree kept excluded top-level entries" "$(ls -la "$U")"
   miss=""
   for f in cli/agent-mailbox .claude-plugin/plugin.json .claude-plugin/marketplace.json \

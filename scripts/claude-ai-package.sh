@@ -1,7 +1,7 @@
 #!/bin/sh
 # scripts/claude-ai-package.sh <git ref> <out dir>: build the claude.ai ("My Uploads") plugin zip
-# (agent-mailbox-<VERSION>-claude-ai.zip) from a git commit, with bin/ renamed to cli/ and test/, .github/, scripts/
-# and install.sh excluded. Prints "<sha256>  <path>".
+# (agent-mailbox-<VERSION>-claude-ai.zip) from a git commit, with bin/ renamed to cli/ and test/, .github/, scripts/,
+# changes/ and install.sh excluded. Prints "<sha256>  <path>".
 set -u
 # shell options a caller can export (SHELLOPTS, BASHOPTS) are reset: this script relies on the defaults. Those every
 # POSIX shell has are cleared at once; the others only where this shell has them, tried in a subshell first (an option
@@ -65,8 +65,9 @@ tar -xf "$tmp/tree.tar" -C "$tmp/stage" || die "tar extract failed"
 [ ! -e "$tmp/stage/cli" ] || die "archived commit $commit already has a top-level cli/ folder"
 mv "$tmp/stage/bin" "$tmp/stage/cli" || die "can't rename bin/ to cli/"
 
-# keep .claude-plugin/, cli/, hooks/, skills/, adapters/, docs/, top-level docs and LICENSE; drop tests, CI and build helpers
-rm -rf "$tmp/stage/test" "$tmp/stage/.github" "$tmp/stage/scripts" "$tmp/stage/install.sh"
+# keep .claude-plugin/, cli/, hooks/, skills/, adapters/, docs/, top-level docs and LICENSE; drop tests, CI, build
+# helpers and changelog fragments
+rm -rf "$tmp/stage/test" "$tmp/stage/.github" "$tmp/stage/scripts" "$tmp/stage/changes" "$tmp/stage/install.sh"
 
 zip_name="agent-mailbox-$ver-claude-ai.zip"
 zip_tmp="$tmp/$zip_name"
@@ -82,7 +83,7 @@ out_zip="${out_abs%/}/$zip_name"
 gd=$(git -C "$repo" rev-parse --absolute-git-dir) && [ -n "$gd" ] || die "can't find the git folder of $repo"
 git -c core.quotePath=false -C "$repo" ls-tree -r "$commit" > "$tmp/tree.txt" || die "git ls-tree failed for $commit"
 awk -F '\t' '{ split($1, m, " ") }
-  $2 ~ /^(test|\.github|scripts)\// || $2 == "install.sh" { next }
+  $2 ~ /^(test|\.github|scripts|changes)\// || $2 == "install.sh" { next }
   m[1] != "100644" && m[1] != "100755" { bad = 1 }
   { p = $2; sub(/^bin\//, "cli/", p); print p " " m[3] }
   END { exit bad }' "$tmp/tree.txt" > "$tmp/want.raw" || die "$commit has a link or submodule, which the zip can't hold"
