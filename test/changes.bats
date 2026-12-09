@@ -50,7 +50,7 @@ run_changes() {
   run sh -c 'cd "$1" && shift && exec "$@"' sh "$d" "$SH" "$SCRIPT" "$@"
 }
 
-@test "folds committed fragments newest-added first above existing Unreleased entries and deletes them" {
+@test "folds fragments highest PR number first, whatever order they were committed in, and deletes them" {
   local d; d=$(mkrepo order)
   commit_frag "$d" "200.md" 1700000100 "$(printf -- '- **Older commit, higher PR.**\n')"
   commit_frag "$d" "100.md" 1700000200 "$(printf -- '- **Newer commit, lower PR.**\n')"
@@ -67,9 +67,9 @@ run_changes() {
 
 ## Unreleased
 
-- **Newer commit, lower PR.**
-
 - **Older commit, higher PR.**
+
+- **Newer commit, lower PR.**
 
 - **Existing entry.**
 
@@ -80,23 +80,21 @@ EOF
   cmp -s "$d/CHANGELOG.md" "$d/want.md" || { diff -u "$d/want.md" "$d/CHANGELOG.md" >&2; return 1; }
 }
 
-@test "breaks commit-time ties and orders uncommitted fragments by PR number, higher first" {
-  local d; d=$(mkrepo ties)
-  # three fragments at the exact same timestamp: 100 > 99 > 98 (rules out both lexical ascending and lexical descending)
+@test "orders by PR number as a number, committed or not, and needs no git" {
+  local d; d=$(mkrepo numeric)
   printf -- '- **PR 98.**\n' > "$d/changes/98.md"
-  printf -- '- **PR 99.**\n' > "$d/changes/99.md"
   printf -- '- **PR 100.**\n' > "$d/changes/100.md"
-  git -C "$d" add changes/98.md changes/99.md changes/100.md
+  git -C "$d" add changes/98.md changes/100.md
   GIT_AUTHOR_DATE="1700000500 +0000" GIT_COMMITTER_DATE="1700000500 +0000" \
-    git -C "$d" commit -q -m "add 98, 99 and 100 together"
-  # three uncommitted fragments (ct=0): numeric descending puts 20, 12, 5
-  printf -- '- **PR 5 uncommitted.**\n' > "$d/changes/5.md"
-  printf -- '- **PR 12 uncommitted.**\n' > "$d/changes/12.md"
-  printf -- '- **PR 20 uncommitted.**\n' > "$d/changes/20.md"
+    git -C "$d" commit -q -m "add 98 and 100 together"
+  printf -- '- **PR 5.**\n' > "$d/changes/5.md"
+  printf -- '- **PR 20.**\n' > "$d/changes/20.md"
+  printf -- '- **PR 99.**\n' > "$d/changes/99.md"
+  rm -rf "$d/.git"
 
   run_changes "$d"
   [ "$status" -eq 0 ]
-  for f in 98.md 99.md 100.md 5.md 12.md 20.md; do [ ! -e "$d/changes/$f" ]; done
+  for f in 5.md 20.md 98.md 99.md 100.md; do [ ! -e "$d/changes/$f" ]; done
 
   cat > "$d/want.md" <<'EOF'
 # Changelog
@@ -109,11 +107,9 @@ EOF
 
 - **PR 98.**
 
-- **PR 20 uncommitted.**
+- **PR 20.**
 
-- **PR 12 uncommitted.**
-
-- **PR 5 uncommitted.**
+- **PR 5.**
 
 - **Existing entry.**
 
@@ -220,7 +216,7 @@ EOF
 
   run_changes "$d" --check
   [ "$status" -eq 0 ]
-  [ "$(printf '%s\n' "$output" | grep -E 'changes/[0-9]+\.md' | tr -d ' ' | tr '\n' ',')" = "changes/100.md,changes/200.md," ]
+  [ "$(printf '%s\n' "$output" | grep -E 'changes/[0-9]+\.md' | tr -d ' ' | tr '\n' ',')" = "changes/200.md,changes/100.md," ]
   cmp -s "$d/CHANGELOG.md" "$d/before.md"
   [ -f "$d/changes/100.md" ]
   [ -f "$d/changes/200.md" ]
@@ -429,47 +425,6 @@ EOF
   printf '%s\n' "$output" | grep -qF "18.md must start with '- '"
 }
 
-@test "refuses to fold in a shallow clone, where --check still works" {
-  local d; d=$(mkrepo shallow-src)
-  commit_frag "$d" "19.md" 1700000100 "$(printf -- '- **One.**\n')"
-  commit_frag "$d" "20.md" 1700000200 "$(printf -- '- **Two.**\n')"
-  local c="$T/shallow-clone"
-  rm -rf "$c"
-  git clone -q --depth 1 "file://$d" "$c"
-  [ "$(git -C "$c" rev-parse --is-shallow-repository)" = true ]
-  cp "$c/CHANGELOG.md" "$c/../shallow-before.md"
-
-  run_changes "$c"
-  [ "$status" -ne 0 ]
-  printf '%s\n' "$output" | grep -qF "shallow clone"
-  cmp -s "$c/CHANGELOG.md" "$c/../shallow-before.md"
-  [ -f "$c/changes/19.md" ]
-  [ -f "$c/changes/20.md" ]
-
-  run_changes "$c" --check
-  [ "$status" -eq 0 ]
-}
-
-@test "keeps the newest-first order when git shows commit signatures" {
-  command -v ssh-keygen >/dev/null 2>&1 || skip "needs ssh-keygen"
-  local d; d=$(mkrepo signed)
-  ssh-keygen -q -t ed25519 -N '' -C t@example.invalid -f "$d/../signed-key" >/dev/null
-  printf 't@example.invalid %s\n' "$(cat "$d/../signed-key.pub")" > "$d/../signed-allowed"
-  git -C "$d" config gpg.format ssh
-  git -C "$d" config gpg.ssh.program ssh-keygen
-  git -C "$d" config user.signingkey "$d/../signed-key"
-  git -C "$d" config gpg.ssh.allowedSignersFile "$d/../signed-allowed"
-  git -C "$d" config commit.gpgsign true
-  commit_frag "$d" "300.md" 1700000100 "$(printf -- '- **Older commit, higher PR.**\n')"
-  commit_frag "$d" "200.md" 1700000200 "$(printf -- '- **Newer commit, lower PR.**\n')"
-  git -C "$d" config log.showSignature true
-  git -C "$d" log -1 --format=%ct -- changes/200.md | grep -q 'signature'
-
-  run_changes "$d" --check
-  [ "$status" -eq 0 ]
-  [ "$(printf '%s\n' "$output" | grep -E 'changes/[0-9]+\.md' | tr -d ' ' | tr '\n' ',')" = "changes/200.md,changes/300.md," ]
-}
-
 @test "names every fragment it couldn't remove after folding, and says not to run it again" {
   local d; d=$(mkrepo rm-fails)
   commit_frag "$d" "21.md" 1700000100 "$(printf -- '- **One.**\n')"
@@ -493,43 +448,16 @@ SHIM
   [ -f "$d/changes/22.md" ]
 }
 
-@test "refuses to fold without readable git history, where --check says the order is by PR number" {
-  local d; d=$(mkrepo no-git)
-  commit_frag "$d" "300.md" 1700000100 "$(printf -- '- **Older.**\n')"
-  commit_frag "$d" "200.md" 1700000200 "$(printf -- '- **Newer.**\n')"
+@test "refuses a file name with a newline in it, and changes nothing" {
+  local d; d=$(mkrepo newline-name)
+  printf -- '- **Five.**\n' > "$d/changes/5.md"
+  printf -- '- **Odd.**\n' > "$d/changes/5.md
+README.md"
   cp "$d/CHANGELOG.md" "$d/before.md"
-  mv "$d/.git" "$d/../no-git.git"
 
   run_changes "$d"
   [ "$status" -ne 0 ]
-  printf '%s\n' "$output" | grep -qF "comes from git history"
+  printf '%s\n' "$output" | grep -qF "unexpected file in changes/"
   cmp -s "$d/CHANGELOG.md" "$d/before.md"
-  [ -f "$d/changes/200.md" ]
-  [ -f "$d/changes/300.md" ]
-
-  run_changes "$d" --check
-  [ "$status" -eq 0 ]
-  printf '%s\n' "$output" | grep -qF "by PR number only"
-}
-
-@test "refuses when git can't read the time of a fragment's commit, and changes nothing" {
-  local d; d=$(mkrepo log-fails)
-  commit_frag "$d" "23.md" 1700000100 "$(printf -- '- **One.**\n')"
-  cp "$d/CHANGELOG.md" "$d/before.md"
-  local real_git; real_git=$(command -v git)
-  mkdir -p "$d/../log-fails-bin"
-  cat > "$d/../log-fails-bin/git" <<SHIM
-#!/bin/sh
-case "\$1" in (log) exit 128 ;; esac
-exec "$real_git" "\$@"
-SHIM
-  chmod +x "$d/../log-fails-bin/git"
-
-  for mode in "" --check; do
-    run env PATH="$d/../log-fails-bin:$PATH" sh -c 'cd "$1" && shift && exec "$@"' sh "$d" "$SH" "$SCRIPT" $mode
-    [ "$status" -ne 0 ]
-    printf '%s\n' "$output" | grep -qF "can't read the time of the commit that added changes/23.md"
-  done
-  cmp -s "$d/CHANGELOG.md" "$d/before.md"
-  [ -f "$d/changes/23.md" ]
+  [ -f "$d/changes/5.md" ]
 }
