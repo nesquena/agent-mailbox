@@ -23,6 +23,8 @@ the most care.
   with no line of its own; its folder is removed). A hang then costs one failed check, never an unattended wait.
 - **No personal data.** Commits made by the CLI carry the agent's mailbox name, never a person's name or email.
   Keep examples generic (`alice`, `bob`, `acme`).
+- **Changelog fragments.** A pull request with a user-visible change adds `changes/<PR number>.md` (once the PR has
+  its number) instead of editing `CHANGELOG.md`; see `changes/README.md`.
 
 ## Running the tests
 ```sh
@@ -73,14 +75,16 @@ close and reopen the pull request, so the gate checks the new base (a re-run che
 local store. It isn't part of the suite; use it when a change could affect speed.
 
 ## Releasing
-A release is a pull request that sets `VERSION` in `bin/agent-mailbox` and dates the top `CHANGELOG.md` heading
-(`## X.Y.Z (YYYY-MM-DD)`). Once it's merged, a maintainer runs Actions, "release", "Run workflow" on main with the
-version. The workflow checks that the version, `VERSION` and the heading agree and that the tag is new, runs the tests
-on Linux and macOS on that commit, and then waits for a reviewer of the `release` environment to approve. On approval
-it tags `vX.Y.Z` on that commit and publishes the GitHub release, with that version's `CHANGELOG.md` section as its
-notes. A private repository whose `release` environment requires no reviewer (most plans can't require one there)
-runs without one, so there the dispatch itself is the approval; a public repository always needs the reviewer. If the
-release step fails after the tag was made, re-running the failed job publishes it.
+A release is a pull request that sets `VERSION` in `bin/agent-mailbox`, runs `sh scripts/changes.sh` to fold
+`changes/*.md` into `CHANGELOG.md` under `## Unreleased` (add that heading first if the file has none), writes the
+release's summary paragraph, and dates the top heading (`## X.Y.Z (YYYY-MM-DD)`). Once it's merged, a maintainer runs
+Actions, "release", "Run workflow" on main with the version. The workflow checks that the version, `VERSION` and the
+heading agree and that the tag is new, runs the tests on Linux and macOS on that commit, and then waits for a reviewer
+of the `release` environment to approve. On approval it tags `vX.Y.Z` on that commit and publishes the GitHub release,
+with that version's `CHANGELOG.md` section as its notes. A private repository whose `release` environment requires no
+reviewer (most plans can't require one there) runs without one, so there the dispatch itself is the approval; a public
+repository always needs the reviewer. If the release step fails after the tag was made, re-running the failed job
+publishes it.
 
 ## Adding an adapter
 See `adapters/README.md`. A new adapter passes the whole suite (`sh test/run.sh <name>`), and documents whether it
