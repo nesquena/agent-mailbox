@@ -374,21 +374,14 @@ EOF
   cmp -s "$d/changes/10.md" "$d/before-10.md"
 }
 
-@test "refuses an indented heading inside a fragment and changes nothing" {
-  local d; d=$(mkrepo indented-heading)
-  printf -- '- **Ok line.**\n   ## Indented heading\n' > "$d/changes/14.md"
-  cp "$d/CHANGELOG.md" "$d/before.md"
+@test "accepts an indented line starting with '#' inside a bullet" {
+  local d; d=$(mkrepo indented-hash)
+  commit_frag "$d" "14.md" 1700000100 "$(printf -- '- **Ok line.**\n\n  ```sh\n  # a shell comment\n  ```\n')"
 
   run_changes "$d"
-  [ "$status" -ne 0 ]
-  printf '%s\n' "$output" | grep -qF "14.md has a line starting with '#' or a heading"
-  cmp -s "$d/CHANGELOG.md" "$d/before.md"
-  [ -f "$d/changes/14.md" ]
-
-  # a continuation line that only mentions a number is not a heading
-  printf -- '- **Ok line.**\n  #265 follow-up\n' > "$d/changes/14.md"
-  run_changes "$d" --check
   [ "$status" -eq 0 ]
+  grep -qxF '  # a shell comment' "$d/CHANGELOG.md"
+  [ ! -e "$d/changes/14.md" ]
 }
 
 @test "refuses a symlink in changes/ and changes nothing" {
@@ -498,4 +491,45 @@ SHIM
   grep -qF -- '- **Two.**' "$d/CHANGELOG.md"
   [ ! -e "$d/changes/21.md" ]
   [ -f "$d/changes/22.md" ]
+}
+
+@test "refuses to fold without readable git history, where --check says the order is by PR number" {
+  local d; d=$(mkrepo no-git)
+  commit_frag "$d" "300.md" 1700000100 "$(printf -- '- **Older.**\n')"
+  commit_frag "$d" "200.md" 1700000200 "$(printf -- '- **Newer.**\n')"
+  cp "$d/CHANGELOG.md" "$d/before.md"
+  mv "$d/.git" "$d/../no-git.git"
+
+  run_changes "$d"
+  [ "$status" -ne 0 ]
+  printf '%s\n' "$output" | grep -qF "comes from git history"
+  cmp -s "$d/CHANGELOG.md" "$d/before.md"
+  [ -f "$d/changes/200.md" ]
+  [ -f "$d/changes/300.md" ]
+
+  run_changes "$d" --check
+  [ "$status" -eq 0 ]
+  printf '%s\n' "$output" | grep -qF "by PR number only"
+}
+
+@test "refuses when git can't read the time of a fragment's commit, and changes nothing" {
+  local d; d=$(mkrepo log-fails)
+  commit_frag "$d" "23.md" 1700000100 "$(printf -- '- **One.**\n')"
+  cp "$d/CHANGELOG.md" "$d/before.md"
+  local real_git; real_git=$(command -v git)
+  mkdir -p "$d/../log-fails-bin"
+  cat > "$d/../log-fails-bin/git" <<SHIM
+#!/bin/sh
+case "\$1" in (log) exit 128 ;; esac
+exec "$real_git" "\$@"
+SHIM
+  chmod +x "$d/../log-fails-bin/git"
+
+  for mode in "" --check; do
+    run env PATH="$d/../log-fails-bin:$PATH" sh -c 'cd "$1" && shift && exec "$@"' sh "$d" "$SH" "$SCRIPT" $mode
+    [ "$status" -ne 0 ]
+    printf '%s\n' "$output" | grep -qF "can't read the time of the commit that added changes/23.md"
+  done
+  cmp -s "$d/CHANGELOG.md" "$d/before.md"
+  [ -f "$d/changes/23.md" ]
 }

@@ -45,6 +45,12 @@ if [ ! -e changes ]; then
 fi
 [ -d changes ] && [ ! -L changes ] || die "changes is not a directory"
 
+# the order comes from the history of this clone, so it needs git and this folder at the top of a readable repository
+git_ok=0
+if command -v git >/dev/null 2>&1 && top=$(git rev-parse --show-toplevel 2>/dev/null) && [ "$top" = "$(pwd -P)" ]; then
+  git_ok=1
+fi
+
 # scan every entry in changes/ (dotfiles and subdirectories included)
 list=""
 raw=$(find changes -mindepth 1 -maxdepth 1 2>/dev/null) || die "can't read changes/"
@@ -67,21 +73,22 @@ while IFS= read -r entry; do
       while (n > 0 && lines[n] ~ /^[ \t]*$/) n--
       if (n == 0) { print "empty"; exit 1 }
       for (i = 1; i <= n; i++) {
-        if (substr(lines[i], 1, 1) == "#" || lines[i] ~ /^ ? ? ?#+([ \t]|$)/) { print "heading"; exit 1 }
+        if (substr(lines[i], 1, 1) == "#") { print "heading"; exit 1 }
       }
       if (substr(lines[1], 1, 2) != "- ") { print "bullet"; exit 1 }
     }
   ' "$entry" 2>/dev/null) || {
     case "$why" in
       (empty) die "changes/$b is empty" ;;
-      (heading) die "changes/$b has a line starting with '#' or a heading (no headings allowed)" ;;
+      (heading) die "changes/$b has a line starting with '#' (no headings allowed)" ;;
       (bullet) die "changes/$b must start with '- '" ;;
       (*) die "can't validate changes/$b" ;;
     esac
   }
   ct=0
-  if command -v git >/dev/null 2>&1; then
-    gct=$(git log --no-show-signature --diff-filter=A --format=%ct -1 -- "changes/$b" 2>/dev/null)
+  if [ "$git_ok" -eq 1 ]; then
+    gct=$(git log --no-show-signature --diff-filter=A --format=%ct -1 -- "changes/$b" 2>/dev/null) ||
+      die "can't read the time of the commit that added changes/$b"
     case "$gct" in
       ('') ;;
       (*[!0-9]*) die "can't read the time of the commit that added changes/$b" ;;
@@ -99,10 +106,13 @@ if [ -z "$list" ]; then
   exit 0
 fi
 
-# the fold orders fragments by the commit that added each one, which a shallow clone may not have
-if [ "$check" -eq 0 ] && command -v git >/dev/null 2>&1 &&
-  [ "$(git rev-parse --is-shallow-repository 2>/dev/null)" = true ]; then
-  die "this is a shallow clone, so the order of the fragments can't be read from history: run 'git fetch --unshallow' first"
+# the fold orders fragments by the commit that added each one, which needs the whole history
+if [ "$check" -eq 0 ]; then
+  [ "$git_ok" -eq 1 ] ||
+    die "the order of the fragments comes from git history: run this with git, from the top of a clone git can read"
+  shallow=$(git rev-parse --is-shallow-repository 2>/dev/null) || die "git can't tell whether this clone is shallow"
+  [ "$shallow" != true ] ||
+    die "this is a shallow clone, so the order of the fragments can't be read from history: run 'git fetch --unshallow' first"
 fi
 
 ordered=$(printf '%s\n' "$list" | LC_ALL=C sort -t ' ' -k1,1nr -k2,2nr -k3,3 | awk '{ print $3 }')
@@ -113,6 +123,7 @@ if [ "$check" -eq 1 ]; then
     [ -n "$b" ] || continue
     printf '  changes/%s\n' "$b"
   done
+  [ "$git_ok" -eq 1 ] || printf 'changes.sh: no readable git history here, so this order is by PR number only\n'
   [ -z "$heading_problem" ] || printf 'changes.sh: before folding: %s\n' "$heading_problem"
   exit 0
 fi
