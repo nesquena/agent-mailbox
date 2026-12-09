@@ -542,12 +542,33 @@ README.md"
   cmp -s "$d/CHANGELOG.md" "$d/before.md"
 }
 
-@test "folds cleanly under bash with SHELLOPTS=noglob and BASHOPTS=failglob:dotglob:nullglob exported" {
+@test "refuses a symlinked changes/ pointing to a real directory holding a fragment, on fold and --check" {
+  local d; d=$(mktree symlink-changes-dir)
+  rm -rf "$d/changes"
+  mkdir -p "$d/real"
+  printf -- '- **X.**\n' > "$d/real/5.md"
+  ln -s real "$d/changes"
+  cp "$d/CHANGELOG.md" "$d/before.md"
+
+  run_changes "$d"
+  [ "$status" -ne 0 ]
+  printf '%s\n' "$output" | grep -qF "changes is not a directory"
+  cmp -s "$d/CHANGELOG.md" "$d/before.md"
+  [ -f "$d/real/5.md" ]
+
+  run_changes "$d" --check
+  [ "$status" -ne 0 ]
+  printf '%s\n' "$output" | grep -qF "changes is not a directory"
+  cmp -s "$d/CHANGELOG.md" "$d/before.md"
+  [ -f "$d/real/5.md" ]
+}
+
+@test "folds cleanly under bash with SHELLOPTS=noglob:keyword and BASHOPTS=failglob:dotglob:nullglob exported" {
   local d; d=$(mktree bash-opts)
   printf -- '- **PR 10.**\n' > "$d/changes/10.md"
   printf -- '- **PR 20.**\n' > "$d/changes/20.md"
 
-  run env SHELLOPTS=noglob BASHOPTS=failglob:dotglob:nullglob sh -c 'cd "$1" && shift && exec "$@"' sh "$d" bash "$SCRIPT"
+  run env SHELLOPTS=noglob:keyword BASHOPTS=failglob:dotglob:nullglob sh -c 'cd "$1" && shift && exec "$@"' sh "$d" bash "$SCRIPT"
   [ "$status" -eq 0 ]
   [ ! -e "$d/changes/10.md" ]
   [ ! -e "$d/changes/20.md" ]
