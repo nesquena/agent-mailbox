@@ -899,3 +899,40 @@ EOF
   [ "$status" -eq 2 ]
   has '^no mail for alice after 1s$'
 }
+
+@test "watch --also in a session checks the adapter too, accepts a config that leaves root and branch to their defaults, and leaves the hook's legacy re-arm alone" {
+  local sa="$T/store-sc3-a" sb="$T/store-sc3-b" ca="$T/sc3-a.cfg" cm="$T/sc3-min.cfg"
+  "$SH" "$CLI" --config "$ca" setup --store "$sa" --adapter dir --name alice >/dev/null
+  "$SH" "$CLI" --config "$ca" init >/dev/null
+  "$SH" "$CLI" --config "$ca" register --kind assistant --about "store a3" --no-key >/dev/null
+  printf 'store = %s\nadapter = dir\nname = alice\n' "$sb" > "$cm"
+  "$SH" "$CLI" --config "$cm" init >/dev/null
+  "$SH" "$CLI" --config "$cm" register --kind assistant --about "store b3" --no-key >/dev/null
+  watched s-sc3 --config "$ca"
+  cp "$STATE/session-stores/s-sc3" "$T/s-sc3.stores"
+  # an adapter override that the config doesn't name refuses (the hook would use the config's adapter, git here)
+  printf 'store = %s\nadapter = git\nname = alice\n' "$sb" > "$T/sc3-git.cfg"
+  run env -u CLAUDE_CODE_SESSION_ID AGENT_MAILBOX_SESSION=s-sc3 AGENT_MAILBOX_ADAPTER=dir \
+    "$(command -v "$SH")" "$CLI" --config "$T/sc3-git.cfg" watch 1 1 --also
+  [ "$status" -eq 1 ]
+  has 'pass --config'
+  cmp -s "$T/s-sc3.stores" "$STATE/session-stores/s-sc3"
+  # a hand-written config with no root or branch lines names this store (their defaults are mailbox and main)
+  run env -u CLAUDE_CODE_SESSION_ID AGENT_MAILBOX_SESSION=s-sc3 \
+    "$(command -v "$SH")" "$CLI" --config "$cm" watch 1 1 --also
+  [ "$status" -eq 2 ]
+  has '^no mail for alice after 1s$'
+  # the hook's re-arm for a session recorded before store lines (a name and a config path, no session-stores), with
+  # HOME set and a store override inherited from Claude Code, still runs, as before
+  rm -f "$STATE/session-stores/s-legacy3"; echo alice > "$STATE/sessions/s-legacy3"; printf '%s' "$ca" > "$STATE/session-configs/s-legacy3"
+  run env -u CLAUDE_CODE_SESSION_ID AGENT_MAILBOX_SESSION=s-legacy3 AGENT_MAILBOX_STORE="$sb" \
+    "$(command -v "$SH")" "$CLI" --config "$ca" --as alice watch 1 1 --also
+  [ "$status" -eq 2 ]
+  has '^no mail for alice after 1s$'
+  rm -f "$STATE/session-stores/s-legacy4"; echo alice > "$STATE/sessions/s-legacy4"; : > "$STATE/session-configs/s-legacy4"
+  run env -u CLAUDE_CODE_SESSION_ID -u AGENT_MAILBOX_CONFIG AGENT_MAILBOX_SESSION=s-legacy4 HOME="$T/home-none" \
+    AGENT_MAILBOX_STATE="$STATE" AGENT_MAILBOX_STORE="$T/store" AGENT_MAILBOX_ADAPTER=dir \
+    "$(command -v "$SH")" "$CLI" --as alice watch 1 1 --also
+  [ "$status" -eq 2 ]
+  has '^no mail for alice after 1s$'
+}
