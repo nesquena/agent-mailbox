@@ -77,6 +77,29 @@ setup_file() {
   [ "$output" = "$want" ] || { printf 'got:\n%s\nwanted:\n%s\n' "$output" "$want" >&2; return 1; }
 }
 
+@test "help, -h, --help, and no arguments print usage with no state folder; other commands still fail" {
+  local arg
+  for arg in help -h --help; do
+    run env -u HOME -u XDG_STATE_HOME -u AGENT_MAILBOX_STATE "$(command -v "$SH")" "$CLI" "$arg"
+    [ "$status" -eq 0 ] || { printf '%s: exit %s\n%s\n' "$arg" "$status" "$output" >&2; return 1; }
+    printf '%s\n' "$output" | grep -q 'agent-mailbox'
+  done
+  # no arguments defaults to help
+  run env -u HOME -u XDG_STATE_HOME -u AGENT_MAILBOX_STATE "$(command -v "$SH")" "$CLI"
+  [ "$status" -eq 0 ] || { printf 'no-args: exit %s\n%s\n' "$status" "$output" >&2; return 1; }
+  printf '%s\n' "$output" | grep -q 'agent-mailbox'
+  # help after flags and with extra arguments also prints usage
+  run env -u HOME -u XDG_STATE_HOME -u AGENT_MAILBOX_STATE "$(command -v "$SH")" "$CLI" --as alice help extra
+  [ "$status" -eq 0 ] || { printf 'flags+help: exit %s\n%s\n' "$status" "$output" >&2; return 1; }
+  printf '%s\n' "$output" | grep -q 'agent-mailbox'
+  # non-help commands still stop with the state-folder error
+  for arg in doctor whoami list unknown-cmd; do
+    run env -u HOME -u XDG_STATE_HOME -u AGENT_MAILBOX_STATE "$(command -v "$SH")" "$CLI" "$arg"
+    [ "$status" -eq 1 ] || { printf '%s: exit %s, wanted 1\n%s\n' "$arg" "$status" "$output" >&2; return 1; }
+    printf '%s\n' "$output" | grep -q 'no state folder'
+  done
+}
+
 # the update steps in README.md: fast-forward the clone, then --version names the new commit. These two change the
 # clone, so they come last.
 @test "the documented update fast-forwards the clone" {

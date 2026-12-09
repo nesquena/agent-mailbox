@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **`help`, `-h`, `--help`, and running with no arguments now print usage even when no state folder is set (`HOME`,
+  `XDG_STATE_HOME`, and `AGENT_MAILBOX_STATE` unset).** Other commands still fail with the state-folder error.
+
 - **The CLI no longer crashes when `HOME` is unset.** Without `HOME` (and `CLAUDE_CONFIG_DIR`), `doctor` skips the Claude
   Code settings scan, reports everything else, and warns when no signing key path can be worked out. Commands given a
   config (`AGENT_MAILBOX_CONFIG` or `--config`) and a state folder (`AGENT_MAILBOX_STATE` or `XDG_STATE_HOME`) still run;
