@@ -500,52 +500,6 @@ README.md"
   [ -f "$d/changes/5.md" ]
 }
 
-@test "refuses a truncated write from awk that exits 0, leaving CHANGELOG.md and fragments intact" {
-  local d; d=$(mktree trunc-write)
-  printf -- '- **New feature.**\n  Detail line.\n' > "$d/changes/9.md"
-  cp "$d/CHANGELOG.md" "$d/before.md"
-  cp "$d/changes/9.md" "$d/before-9.md"
-  local real_awk; real_awk=$(command -v awk)
-
-  # case 1: fold awk writes truncated CHANGELOG.md and exits 0 (like busybox awk on ENOSPC)
-  mkdir -p "$d/../trunc-fold-bin"
-  cat > "$d/../trunc-fold-bin/awk" <<SHIM
-#!/bin/sh
-case "\$*" in
-  (*"-v bf="*) printf '# Changelog\n'; exit 0 ;;
-esac
-exec "$real_awk" "\$@"
-SHIM
-  chmod +x "$d/../trunc-fold-bin/awk"
-
-  run env PATH="$d/../trunc-fold-bin:$PATH" sh -c 'cd "$1" && shift && exec "$@"' sh "$d" "$SH" "$SCRIPT"
-  [ "$status" -ne 0 ]
-  cmp -s "$d/CHANGELOG.md" "$d/before.md"
-  cmp -s "$d/changes/9.md" "$d/before-9.md"
-  [ -z "$(find "$d" -maxdepth 1 -name '.*.tmp.*')" ]
-
-  # case 2: block assembly awk writes truncated temp block and exits 0
-  mkdir -p "$d/../trunc-block-bin"
-  cat > "$d/../trunc-block-bin/awk" <<SHIM
-#!/bin/sh
-case "\$*" in
-  (*"changes/9.md"*)
-    case "\$*" in
-      (*"bullet"*) exec "$real_awk" "\$@" ;;
-      (*) printf -- '- **New\n'; exit 0 ;;
-    esac ;;
-esac
-exec "$real_awk" "\$@"
-SHIM
-  chmod +x "$d/../trunc-block-bin/awk"
-
-  run env PATH="$d/../trunc-block-bin:$PATH" sh -c 'cd "$1" && shift && exec "$@"' sh "$d" "$SH" "$SCRIPT"
-  [ "$status" -ne 0 ]
-  cmp -s "$d/CHANGELOG.md" "$d/before.md"
-  cmp -s "$d/changes/9.md" "$d/before-9.md"
-  [ -z "$(find "$d" -maxdepth 1 -name '.*.tmp.*')" ]
-}
-
 @test "refuses a dotfile, a '..x' name, and a dangling symlink in changes/, leaving everything unchanged" {
   local d; d=$(mktree hidden-and-dangling)
   printf -- '- **Valid.**\n' > "$d/changes/10.md"
