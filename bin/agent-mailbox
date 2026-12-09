@@ -1552,6 +1552,15 @@ watch)
   [ "$interval" -ge 1 ] && [ ${#interval} -le 6 ] && [ ${#max} -le 9 ] || die "the interval or max is out of range"
   load_adapter; AD_STOP_ON_SIG=1; ad_sync; AD_STOP_ON_SIG=; need_store
   need_active_me
+  # a session whose store lines (session-stores/) already name another store or name has the hook re-arm only those:
+  # one added with --also and no config path would be recorded nowhere, and nothing would wake it, so say so first
+  # (the lines the hook reads, as its stores() reads them)
+  if [ -n "$SESSION" ] && [ -z "$CONFIG" ] && [ -n "$also" ] && SS_K="$STORE_ID $ME" awk 'NF >= 3 && $1 ~ /^[A-Za-z0-9]+$/ &&
+      length($1) <= 64 && $2 ~ /^[a-z0-9][a-z0-9.-]*$/ && length($2) <= 63 { k = $1 " " $2; c = $0
+      sub(/^[^ ]+ [^ ]+ /, "", c); cf[k] = c } END { for (k in cf) if (cf[k] != "-" && k != ENVIRON["SS_K"]) exit 0; exit 1 }' \
+      "$STATE/session-stores/$SESSION" 2>/dev/null; then
+    die "watch --also in a session needs this store's config path, so the wake hook can watch it too: pass --config <this store's config> (or set AGENT_MAILBOX_CONFIG)"
+  fi
   # (the watch itself only peeks and polls, which leave the clone alone, so other commands under this name go ahead;
   # an adapter from before ad_unlock has none)
   ! command -v ad_unlock >/dev/null 2>&1 || ad_unlock
