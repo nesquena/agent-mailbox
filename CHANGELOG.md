@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **The CLI no longer crashes when `HOME` is unset.** Without `HOME` (and `CLAUDE_CONFIG_DIR`), `doctor` skips the Claude
+  Code settings scan, reports everything else, and warns when no signing key path can be worked out. Commands given a
+  config (`AGENT_MAILBOX_CONFIG` or `--config`) and a state folder (`AGENT_MAILBOX_STATE` or `XDG_STATE_HOME`) still run;
+  with no state folder at all they stop with a clear message instead of a shell error. With neither `HOME` nor
+  `XDG_CONFIG_HOME` set, `send` refuses every body, since it can't check the body against this CLI's config folder.
+
 ## 0.1.6 (2026-12-04)
 
 Mostly reliability fixes: the git adapter is safer around damaged or missing refs and stop signals, `doctor` reports

@@ -193,9 +193,14 @@ self_rev() { (
 ) }
 
 # --- configuration: flags > environment > config file > defaults ------------------------------------------------
-CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}/agent-mailbox"
-STATE="${AGENT_MAILBOX_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/agent-mailbox}"
-CONFIG="${AGENT_MAILBOX_CONFIG:-$CONFIG_HOME/config}"
+CONFIG_HOME="${XDG_CONFIG_HOME:-${HOME+$HOME/.config}}"
+CONFIG_HOME="${CONFIG_HOME:+$CONFIG_HOME/agent-mailbox}"
+STATE="${AGENT_MAILBOX_STATE:-}"
+if [ -z "$STATE" ]; then
+  STATE="${XDG_STATE_HOME:-${HOME+$HOME/.local/state}}"
+  STATE="${STATE:+$STATE/agent-mailbox}"
+fi
+CONFIG="${AGENT_MAILBOX_CONFIG:-${CONFIG_HOME:+$CONFIG_HOME/config}}"
 AS="" seen=""
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -205,6 +210,7 @@ while [ $# -gt 0 ]; do
     *) break ;;
   esac
 done
+[ -n "$STATE" ] || die "no state folder (set AGENT_MAILBOX_STATE, XDG_STATE_HOME or HOME)"
 cfg() { [ -f "$CONFIG" ] && sed -n "s/^$1[[:space:]]*=[[:space:]]*//p" "$CONFIG" | tail -n 1; }
 STORE="${AGENT_MAILBOX_STORE:-$(cfg store)}"
 ADAPTER="${AGENT_MAILBOX_ADAPTER:-$(cfg adapter)}"; ADAPTER="${ADAPTER:-git}"
@@ -241,7 +247,7 @@ session_watches() { [ -n "$SESSION" ] || return 1; t="$STATE/session-stores/$SES
     END { print c }' "$t" 2>/dev/null)
   if [ -s "$t" ]; then [ -n "$c" ] && [ "$c" != - ]; else [ "$(session_name)" = "$ME" ]; fi; }
 ME="${AS:-${AGENT_MAILBOX_NAME:-$(session_name || true)}}"; ME="${ME:-$(cfg name)}"
-KEY="${AGENT_MAILBOX_KEY:-$(cfg key)}"; [ -n "$KEY" ] || [ -z "$ME" ] || KEY="$CONFIG_HOME/keys/$ME"
+KEY="${AGENT_MAILBOX_KEY:-$(cfg key)}"; [ -n "$KEY" ] || [ -z "$ME" ] || [ -z "$CONFIG_HOME" ] || KEY="$CONFIG_HOME/keys/$ME"
 
 # --- helpers -------------------------------------------------------------------------------------------------------
 one_line() { [ "$(printf '%s' "$2" | tr -d '\r\n')" = "$2" ] || die "$1 can't hold a line break"; }
@@ -429,6 +435,7 @@ taken() { die "$(rel "$1") exists (another send took this file name in the same 
 plain() { for pf; do [ -f "$pf" ] && [ ! -L "$pf" ] || return 1; done; }
 # set_cfg <key> <value>: replace or add one line of the config file
 set_cfg() {
+  [ -n "$CONFIG" ] || die "no config path (set AGENT_MAILBOX_CONFIG, XDG_CONFIG_HOME or HOME, or pass --config)"
   one_line "$1" "$2"; mkdir -p "$(dirname "$CONFIG")" || die "can't create $(dirname "$CONFIG")"
   rest=$( [ -f "$CONFIG" ] && grep -v "^$1[[:space:]]*=" "$CONFIG" ); put "$CONFIG" "$(printf '%s\n%s = %s' "$rest" "$1" "$2" | sed '/^$/d')"
 }
@@ -581,14 +588,16 @@ rel() { if [ -n "${AD_DIR:-}" ]; then case $1 in ("$AD_DIR"/*) printf '%s\n' "${
 # config folder leads (set in SF); or the file is the same file as the CLI's config file or signing key (either half;
 # SF empty), by path or as a file (a hard link, or a name in another case on a file system that ignores case); or its
 # path can't be followed to the end (SF is -), or a folder whose links are checked holds one whose path has a line break
-# (SF is !<folder>). Then `send` won't mail it out, however it's asked to.
+# (SF is !<folder>); or the config folder can't be worked out, with neither XDG_CONFIG_HOME nor HOME set (SF is ?).
+# Then `send` won't mail it out, however it's asked to.
 # ceiling: a deny-list of the obvious places, not a guarantee; only the agent's human knows every secret on the machine.
 # Another name for a protected file by a hard link, or through a bind mount, is caught (by -ef) for the config file and
 # key, and for the file a link kept in ~/.ssh or the config folder leads to, but not for a file inside a protected
 # folder. The state folder's links aren't followed out: the CLI keeps none there
 secret_file() {
-  # a path hops can't follow to the end counts as secret: refuse rather than guess
-  SF=""; sp=$(hops "$1") || { SF=-; return 0; }; sp="$NL$sp$NL"
+  # a path hops can't follow to the end counts as secret, and so does every path when the config folder is unknown:
+  # refuse rather than guess
+  SF=""; [ -n "$CONFIG_HOME" ] || { SF="?"; return 0; }; sp=$(hops "$1") || { SF=-; return 0; }; sp="$NL$sp$NL"
   # (the body as a file, found here: inside the find pipeline below, a body named /dev/stdin would be find's pipe)
   bf=$(real "$1") || bf=$1
   # the account's own home, from its login name (a name that's safe to expand with ~), when HOME isn't it
@@ -832,6 +841,7 @@ setup)
   elif [ -n "$human" ] && ! matches "$NAME_RE" "$human"; then warn "dropping the config's human '$human': it isn't a name (set one with --human)"; human=""; fi
   for v in store:"$store" adapter:"$adapter" root:"$root" branch:"$branch"; do one_line "${v%%:*}" "${v#*:}"; done
   [ -z "$branch" ] || branch_ok "$branch" || die "bad branch name '$branch': pass --branch <name>"
+  [ -n "$CONFIG" ] || die "no config path (set AGENT_MAILBOX_CONFIG, XDG_CONFIG_HOME or HOME, or pass --config)"
   mkdir -p "$(dirname "$CONFIG")" || die "can't create $(dirname "$CONFIG")"
   put "$CONFIG" "$(printf '# agent-mailbox config (one key = value per line)\nstore = %s\nadapter = %s\nroot = %s\nbranch = %s\n%s' \
     "$store" "$adapter" "$root" "$branch" "${name:+name = $name
@@ -936,6 +946,7 @@ register|update)
       kd=$(phys "$(dirname "$KEY")") || die "can't read back the path of $(dirname "$KEY"), the key's folder, to record it: move the key to a folder whose path can be read"
       newkey="${kd%/}/$(basename "$KEY")"
     elif have_ssh; then
+      [ -n "$KEY" ] || die "no signing key path (set AGENT_MAILBOX_KEY, XDG_CONFIG_HOME or HOME, or pass --no-key)"
       if [ ! -f "$KEY" ]; then
         mkdir -p "$(dirname "$KEY")" && chmod 700 "$(dirname "$KEY")"
         ssh-keygen -q -t ed25519 -N '' -C "$NS:$ME" -f "$KEY" || die "ssh-keygen failed"
@@ -980,7 +991,7 @@ register|update)
   else put "$rec" "$record_text"; fi
   # (newkey is set only by register, which has refused a record that's there: the one just written is removed)
   [ -z "$newkey" ] || ( set_cfg key "$newkey" ) ||
-    { rm -f "$rec" "$rec.sig"; die "$CONFIG couldn't be updated with the key, so nothing was registered: fix that, then run register again"; }
+    { rm -f "$rec" "$rec.sig"; die "${CONFIG:-<no config path>} couldn't be updated with the key, so nothing was registered: fix that, then run register again"; }
   mkdir -p "$M/inbox/$ME"; [ -f "$M/inbox/$ME/.keep" ] || { new_keep "$M/inbox/$ME/.keep"; paths="$paths $ROOT/inbox/$ME/.keep"; }
   # shellcheck disable=SC2086
   AD_UNCHANGED=; ad_commit "mailbox: $ME ${cmd}s" $paths
@@ -1096,6 +1107,7 @@ send)
       h="; to forward a message, copy its text into a new file first"
     w="this CLI's config file or signing key"; [ -z "$SF" ] || w="in $SF"
     [ "$SF" != - ] || w="a path whose links can't be followed to the end"
+    [ "$SF" != "?" ] || w="unchecked: this CLI's config folder is unknown (set XDG_CONFIG_HOME or HOME)"
     case $SF in ("!"*) w="unchecked: ${SF#!} holds a link whose path has a line break (rename it)" ;; esac
     die "refusing to send $body: it's $w$h (never put secrets in mail)"
   fi
@@ -1111,7 +1123,7 @@ send)
   # sign only with the key your registry record names, so what you send verifies; a strict store refuses otherwise
   cs=""; can_sign && cs=1; rk=$(reg_key "$(record "$ME")"); mine=""; [ -z "$cs" ] || mine=$(own_pub); signer=""
   [ -n "$cs" ] && [ -n "$rk" ] && [ "$rk" = "$mine" ] && signer=1
-  if require_sigs && [ -z "$signer" ]; then [ -n "$cs" ] || die "this store requires signatures, and no usable key is at $KEY"
+  if require_sigs && [ -z "$signer" ]; then [ -n "$cs" ] || die "this store requires signatures, and no usable key is at ${KEY:-<no key path>}"
     [ -n "$rk" ] || die "this store requires signatures, and your registry record ($ROOT/agents/$ME.md) names no usable key"
     matches "$KEY_RE" "$mine" || die "can't read the public half of $KEY: restore it with 'ssh-keygen -y -f $KEY > $KEY.pub', then send again"
     die "this store requires signatures, and your registry record's key isn't the one at $KEY"; fi
@@ -1168,7 +1180,7 @@ send)
 }" "$text")
   PUT_NEW=1
   if [ -n "$signer" ]; then put_signed "$f" "$msg" "$rk"; paths="$paths $(rel "$f") $(rel "$f").sig"
-  else warn "sending unsigned (no key at $KEY, no ssh-keygen -Y (OpenSSH 8.1+), its public half unreadable, or your registry record names no key or another one)"; put "$f" "$msg"; paths="$paths $(rel "$f")"; fi
+  else warn "sending unsigned (no key at ${KEY:-<no key path>}, no ssh-keygen -Y (OpenSSH 8.1+), its public half unreadable, or your registry record names no key or another one)"; put "$f" "$msg"; paths="$paths $(rel "$f")"; fi
   PUT_NEW=""
   done_c=""
   for c in $consume; do
@@ -1548,7 +1560,8 @@ watch)
   # the one without the newline
   mkdir -p "$STATE/run" "$STATE/sessions" "$STATE/session-configs"
   if [ -n "$SESSION" ]; then
-    if d=$(phys "$(dirname -- "$CONFIG")"); then c="${d%/}/$(basename -- "$CONFIG")"
+    if [ -z "$CONFIG" ]; then c=""
+    elif d=$(phys "$(dirname -- "$CONFIG")"); then c="${d%/}/$(basename -- "$CONFIG")"
     else case "$CONFIG" in (/*) c=$CONFIG ;; (*) c="$(pwd)/$CONFIG" ;; esac; fi
     printf '%s\n' "$c" > "$STATE/session-configs/$SESSION"
     echo "$ME" > "$STATE/sessions/$SESSION"
@@ -1636,7 +1649,7 @@ watch)
 whoami)
   [ $# -eq 0 ] || unknown "$1"
   printf 'name:    %s\nstore:   %s\nadapter: %s\nroot:    %s\nbranch:  %s\nconfig:  %s\nkey:     %s%s\nstate:   %s\n' \
-    "${ME:-<unset>}" "${STORE:-<unset>}" "$ADAPTER" "$ROOT" "$BRANCH" "$CONFIG" "${KEY:-<none>}" \
+    "${ME:-<unset>}" "${STORE:-<unset>}" "$ADAPTER" "$ROOT" "$BRANCH" "${CONFIG:-<unset>}" "${KEY:-<none>}" \
     "$( [ -n "$KEY" ] && [ -f "$KEY" ] || echo ' (missing)')" "$STATE" ;;
 doctor)
   [ $# -eq 0 ] || unknown "$1"
@@ -1690,8 +1703,9 @@ doctor)
     (*) echo "FAIL $ME is registered and active: run register"; ok=1 ;;
   esac
   # (with its fingerprint, read from this machine: the side an agent's human compares with what others see)
-  [ -z "$KEY" ] || { [ -f "$KEY" ] && { kf=""; ! have_ssh || kf=$(fpnote "$(own_pub)")
+  if [ -n "$KEY" ]; then { [ -f "$KEY" ] && { kf=""; ! have_ssh || kf=$(fpnote "$(own_pub)")
       printf 'ok   signing key at %s%s\n' "$KEY" "${kf:+ ($kf)}"; } || printf 'warn no signing key at %s (mail will be unsigned)\n' "$KEY"; }
+  elif [ -n "$ME" ]; then echo "warn no signing key path: set AGENT_MAILBOX_KEY, the config's key, XDG_CONFIG_HOME or HOME (mail will be unsigned)"; fi
   # the Claude Code plugin's hooks fail open: without jq its Stop guard lets every turn end, watcher or not, and says
   # nothing. So inside Claude Code (CLAUDE_CODE_SESSION_ID) doctor says whether jq is on its own PATH (the hooks' can
   # differ, say an app-launched Claude Code on macOS without Homebrew's); elsewhere jq isn't needed
@@ -1795,13 +1809,15 @@ doctor)
   # ceiling: settings files are scanned for absolute hooks/claude-rewake.sh paths ($HOME, ~, project/managed settings
   # aren't parsed); the recorded CLI reports what the hook last ran for this name (nothing until it has run once; a
   # removed install's record names a path that's gone and is skipped); version comparison matches dotted numeric X.Y.Z only
-  cdir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}" htab=$(printf '\t')
+  cdir="${CLAUDE_CONFIG_DIR:-${HOME+$HOME/.claude}}" htab=$(printf '\t')
   hook_list=$(
-    for sf in "$cdir/settings.json" "$cdir/settings.local.json"; do
-      [ -f "$sf" ] && [ -r "$sf" ] || continue
-      LC_ALL=C grep -Eo '["'\'']/[^"'\''\\]*hooks/claude-rewake\.sh' "$sf" 2>/dev/null | LC_ALL=C sed "s/^[\"']/s$htab/"
-      LC_ALL=C grep -Eo '(^|[[:space:]"'\''=;&|(])/[^[:space:]"'\''\\;&|()<>]*hooks/claude-rewake\.sh' "$sf" 2>/dev/null | LC_ALL=C sed "s|^[^/]*|s$htab|"
-    done | LC_ALL=C sort -u
+    if [ -n "$cdir" ]; then
+      for sf in "$cdir/settings.json" "$cdir/settings.local.json"; do
+        [ -f "$sf" ] && [ -r "$sf" ] || continue
+        LC_ALL=C grep -Eo '["'\'']/[^"'\''\\]*hooks/claude-rewake\.sh' "$sf" 2>/dev/null | LC_ALL=C sed "s/^[\"']/s$htab/"
+        LC_ALL=C grep -Eo '(^|[[:space:]"'\''=;&|(])/[^[:space:]"'\''\\;&|()<>]*hooks/claude-rewake\.sh' "$sf" 2>/dev/null | LC_ALL=C sed "s|^[^/]*|s$htab|"
+      done | LC_ALL=C sort -u
+    fi
     if [ -n "$ME" ] && matches "$NAME_RE" "$ME"; then
       rcf="$STATE/rewake/$ME/cli"
       if [ -f "$rcf" ] && [ ! -L "$rcf" ] && [ -r "$rcf" ]; then
