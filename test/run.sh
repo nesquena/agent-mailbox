@@ -955,9 +955,18 @@ notes.md"'
         ssh-keygen -Y verify -f "$T/ka.allowed" -I ka -n agent-mailbox -s "$T/ka.noop.sig" < "$T/ka.noop.md" >/dev/null 2>&1 &&
         ok "and leaves the record's .sig intact and verifiable" ||
         no "keyless no-op update broke .sig" "$(ls -la "$T/ka.noop."* 2>&1)"
+      # a .sig that isn't a file stops a keyless change before the record is written
+      if [ "$AD" = dir ]; then
+        mv "$STORE/mailbox/agents/ka.md.sig" "$T/ka.sig.keep"; mkdir "$STORE/mailbox/agents/ka.md.sig"
+        cp "$STORE/mailbox/agents/ka.md" "$T/ka.before.md"
+        expect "keyless field change with a .sig that isn't a file refuses" 1 "ka.md.sig isn't a file" as ka update --about keyless-dir
+        cmp -s "$T/ka.before.md" "$STORE/mailbox/agents/ka.md" && ok "and leaves the record as it was" ||
+          no "keyless change wrote the record before refusing" "$(cat "$STORE/mailbox/agents/ka.md")"
+        rmdir "$STORE/mailbox/agents/ka.md.sig"; mv "$T/ka.sig.keep" "$STORE/mailbox/agents/ka.md.sig"
+      fi
       ku_chg=$(as ka update --about keyless-changed 2>&1); ku_rc=$?
       [ "$ku_rc" = 0 ] && printf '%s\n' "$ku_chg" | grep -q 'update: ka (active)' &&
-        printf '%s\n' "$ku_chg" | grep -q 'published without a signature: run update again on a machine with your key' &&
+        printf '%s\n' "$ku_chg" | grep -q 'published without a signature (no signing key at .*run update again where both are' &&
         ! printf '%s\n' "$ku_chg" | grep -q ', signing key' &&
         ok "keyless field change warns the record is unsigned and doesn't claim a signing key" ||
         no "keyless field change output" "rc=$ku_rc $ku_chg"

@@ -996,13 +996,14 @@ register|update)
     # the record names a key this machine can't sign with: a strict store refuses before anything is written; elsewhere
     # the record is written, and when it changed its old .sig (which no longer matches it) is removed with it
     require_sigs && die "this store requires signatures, and this machine can't sign your record (no signing key at ${KEY:-<no key path>}, or no ssh-keygen -Y (OpenSSH 8.1+)): restore the key here, or see JOIN.md's \"Replacing your key\""
-    printf '%s\n' "$record_text" | cmp -s - "$rec" || keyless_unsigned=1
-    put "$rec" "$record_text"
-    if [ -n "$keyless_unsigned" ]; then
+    # (the .sig goes first: a run stopped between the two leaves the old record unsigned, never the new one beside a
+    # .sig that doesn't match it, and a rerun still sees the change)
+    if ! printf '%s\n' "$record_text" | cmp -s - "$rec"; then keyless_unsigned=1
       [ ! -d "$rec.sig" ] || die "$(rel "$rec.sig") isn't a file"
       rm -f "$rec.sig"; ! there "$rec.sig" || die "can't remove $(rel "$rec.sig")"
       paths="$paths $ROOT/agents/$ME.md.sig"
     fi
+    put "$rec" "$record_text"
   else put "$rec" "$record_text"; fi
   # (newkey is set only by register, which has refused a record that's there: the one just written is removed)
   [ -z "$newkey" ] || ( set_cfg key "$newkey" ) ||
@@ -1024,7 +1025,7 @@ register|update)
   if [ -n "$unchanged" ] && [ -n "$AD_PUBLISHED" ]; then echo "update: nothing new to update for $ME ($status): the earlier change is now published"
   elif [ -n "$unchanged" ]; then echo "update: nothing to update for $ME ($status)"
   else
-    [ -z "$keyless_unsigned" ] || warn "no signing key here, so your changed record is published without a signature: run update again on a machine with your key to sign it (or see JOIN.md's \"Replacing your key\")"
+    [ -z "$keyless_unsigned" ] || warn "your changed record is published without a signature (no signing key at ${KEY:-<no key path>}, or no ssh-keygen -Y (OpenSSH 8.1+)): run update again where both are, to sign it (or see JOIN.md's \"Replacing your key\")"
     echo "$cmd: $ME ($status)${signed:+, signing key $(printf '%s' "$pub" | cut -c1-24)...}"
   fi ;;
 agents)
