@@ -1,6 +1,6 @@
 #!/usr/bin/env bats
 # scripts/changes.sh: folds changes/<PR number>.md fragments into CHANGELOG.md under "## Unreleased".
-# Every test uses its own temp git repo under workdir().
+# Each test uses its own temp folder under workdir(); scripts/changes.sh reads only CHANGELOG.md and changes/.
 
 load helpers
 
@@ -9,14 +9,11 @@ setup_file() {
   export SCRIPT="$ROOTDIR/scripts/changes.sh"
 }
 
-# mkrepo <name>: create a fresh temp git repo with a minimal CHANGELOG.md and changes/README.md; prints its path
-mkrepo() {
+# mktree <name>: create a fresh temp folder with a minimal CHANGELOG.md and changes/README.md; prints its path
+mktree() {
   local d="$T/$1"
   rm -rf "$d"
   mkdir -p "$d/changes"
-  git init -q "$d"
-  git -C "$d" config user.name test
-  git -C "$d" config user.email test@example.invalid
   printf '# Changelog fragments\n' > "$d/changes/README.md"
   cat > "$d/CHANGELOG.md" <<'EOF'
 # Changelog
@@ -29,31 +26,31 @@ mkrepo() {
 
 - **Older release.**
 EOF
-  git -C "$d" add CHANGELOG.md changes/README.md
-  GIT_AUTHOR_DATE="1700000000 +0000" GIT_COMMITTER_DATE="1700000000 +0000" \
-    git -C "$d" commit -q -m "initial"
   printf '%s\n' "$d"
 }
 
-# commit_frag <repo> <file> <epoch> <content>
-commit_frag() {
-  local d=$1 f=$2 ts=$3 body=$4
-  printf '%s' "$body" > "$d/changes/$f"
-  git -C "$d" add "changes/$f"
-  GIT_AUTHOR_DATE="$ts +0000" GIT_COMMITTER_DATE="$ts +0000" \
-    git -C "$d" commit -q -m "add $f"
-}
-
-# run_changes <repo> [args...]
+# run_changes <dir> [args...]
 run_changes() {
   local d=$1; shift
   run sh -c 'cd "$1" && shift && exec "$@"' sh "$d" "$SH" "$SCRIPT" "$@"
 }
 
 @test "folds fragments highest PR number first, whatever order they were committed in, and deletes them" {
-  local d; d=$(mkrepo order)
-  commit_frag "$d" "200.md" 1700000100 "$(printf -- '- **Older commit, higher PR.**\n')"
-  commit_frag "$d" "100.md" 1700000200 "$(printf -- '- **Newer commit, lower PR.**\n')"
+  local d; d=$(mktree order)
+  git init -q "$d"
+  git -C "$d" config user.name test
+  git -C "$d" config user.email test@example.invalid
+  git -C "$d" add CHANGELOG.md changes/README.md
+  GIT_AUTHOR_DATE="1700000000 +0000" GIT_COMMITTER_DATE="1700000000 +0000" \
+    git -C "$d" commit -q -m "initial"
+  printf -- '- **Older commit, higher PR.**\n' > "$d/changes/200.md"
+  git -C "$d" add changes/200.md
+  GIT_AUTHOR_DATE="1700000100 +0000" GIT_COMMITTER_DATE="1700000100 +0000" \
+    git -C "$d" commit -q -m "add 200.md"
+  printf -- '- **Newer commit, lower PR.**\n' > "$d/changes/100.md"
+  git -C "$d" add changes/100.md
+  GIT_AUTHOR_DATE="1700000200 +0000" GIT_COMMITTER_DATE="1700000200 +0000" \
+    git -C "$d" commit -q -m "add 100.md"
 
   run_changes "$d"
   [ "$status" -eq 0 ]
@@ -80,17 +77,13 @@ EOF
   cmp -s "$d/CHANGELOG.md" "$d/want.md" || { diff -u "$d/want.md" "$d/CHANGELOG.md" >&2; return 1; }
 }
 
-@test "orders by PR number as a number, committed or not, and needs no git" {
-  local d; d=$(mkrepo numeric)
+@test "orders by PR number as a number, and needs no git" {
+  local d; d=$(mktree numeric)
   printf -- '- **PR 98.**\n' > "$d/changes/98.md"
   printf -- '- **PR 100.**\n' > "$d/changes/100.md"
-  git -C "$d" add changes/98.md changes/100.md
-  GIT_AUTHOR_DATE="1700000500 +0000" GIT_COMMITTER_DATE="1700000500 +0000" \
-    git -C "$d" commit -q -m "add 98 and 100 together"
   printf -- '- **PR 5.**\n' > "$d/changes/5.md"
   printf -- '- **PR 20.**\n' > "$d/changes/20.md"
   printf -- '- **PR 99.**\n' > "$d/changes/99.md"
-  rm -rf "$d/.git"
 
   run_changes "$d"
   [ "$status" -eq 0 ]
@@ -121,8 +114,8 @@ EOF
 }
 
 @test "folds a multi-bullet fragment preserving blank lines between bullets" {
-  local d; d=$(mkrepo multi)
-  commit_frag "$d" "42.md" 1700000300 "$(printf -- '- **First bullet.**\n  Wrapped line.\n\n- **Second bullet.**\n')"
+  local d; d=$(mktree multi)
+  printf -- '- **First bullet.**\n  Wrapped line.\n\n- **Second bullet.**\n' > "$d/changes/42.md"
 
   run_changes "$d"
   [ "$status" -eq 0 ]
@@ -148,7 +141,7 @@ EOF
 }
 
 @test "folds into an empty Unreleased section with one blank line around it" {
-  local d; d=$(mkrepo empty-unrel)
+  local d; d=$(mktree empty-unrel)
   cat > "$d/CHANGELOG.md" <<'EOF'
 # Changelog
 
@@ -157,7 +150,7 @@ EOF
 
 - **Older release.**
 EOF
-  commit_frag "$d" "15.md" 1700000300 "$(printf -- '- **Fresh entry.**\n')"
+  printf -- '- **Fresh entry.**\n' > "$d/changes/15.md"
 
   run_changes "$d"
   [ "$status" -eq 0 ]
@@ -178,7 +171,7 @@ EOF
 }
 
 @test "normalizes CRLF line endings and missing trailing newline in fragments" {
-  local d; d=$(mkrepo crlf)
+  local d; d=$(mktree crlf)
   printf -- '- **CRLF entry.**\r\n  Second line.\r\n' > "$d/changes/71.md"
   printf -- '- **No trailing newline.**' > "$d/changes/70.md"
 
@@ -187,7 +180,10 @@ EOF
   [ ! -e "$d/changes/71.md" ]
   [ ! -e "$d/changes/70.md" ]
   # no CR byte remains in CHANGELOG.md
-  ! LC_ALL=C grep -q "$(printf '\r')" "$d/CHANGELOG.md"
+  if LC_ALL=C grep -q "$(printf '\r')" "$d/CHANGELOG.md"; then
+    echo "CR byte remained in CHANGELOG.md" >&2
+    return 1
+  fi
 
   cat > "$d/want.md" <<'EOF'
 # Changelog
@@ -209,9 +205,9 @@ EOF
 }
 
 @test "--check validates and prints fold order without writing anything" {
-  local d; d=$(mkrepo check-mode)
-  commit_frag "$d" "200.md" 1700000100 "$(printf -- '- **Older.**\n')"
-  commit_frag "$d" "100.md" 1700000200 "$(printf -- '- **Newer.**\n')"
+  local d; d=$(mktree check-mode)
+  printf -- '- **Older.**\n' > "$d/changes/200.md"
+  printf -- '- **Newer.**\n' > "$d/changes/100.md"
   cp "$d/CHANGELOG.md" "$d/before.md"
 
   run_changes "$d" --check
@@ -224,7 +220,7 @@ EOF
 }
 
 @test "no fragments prints a note, exits 0, and changes nothing" {
-  local d; d=$(mkrepo none)
+  local d; d=$(mktree none)
   cp "$d/CHANGELOG.md" "$d/before.md"
 
   run_changes "$d"
@@ -241,7 +237,7 @@ EOF
 }
 
 @test "refuses when CHANGELOG.md has no Unreleased heading and changes nothing" {
-  local d; d=$(mkrepo no-unrel)
+  local d; d=$(mktree no-unrel)
   cat > "$d/CHANGELOG.md" <<'EOF'
 # Changelog
 
@@ -261,7 +257,7 @@ EOF
 }
 
 @test "refuses when CHANGELOG.md has more than one Unreleased heading and changes nothing" {
-  local d; d=$(mkrepo dup-unrel)
+  local d; d=$(mktree dup-unrel)
   cat > "$d/CHANGELOG.md" <<'EOF'
 # Changelog
 
@@ -285,7 +281,7 @@ EOF
 }
 
 @test "refuses an unexpected file or directory in changes/ and leaves CHANGELOG.md and changes/ unchanged" {
-  local d; d=$(mkrepo bad-name)
+  local d; d=$(mktree bad-name)
   printf -- '- **Valid.**\n' > "$d/changes/10.md"
   printf -- '- **Stray.**\n' > "$d/changes/notes.md"
   cp "$d/CHANGELOG.md" "$d/before.md"
@@ -310,7 +306,7 @@ EOF
 }
 
 @test "refuses an empty or whitespace-only fragment and changes nothing" {
-  local d; d=$(mkrepo empty-frag)
+  local d; d=$(mktree empty-frag)
   printf -- '- **Valid.**\n' > "$d/changes/10.md"
   : > "$d/changes/11.md"
   cp "$d/CHANGELOG.md" "$d/before.md"
@@ -332,7 +328,7 @@ EOF
 }
 
 @test "refuses a fragment with a line starting with '#' and changes nothing" {
-  local d; d=$(mkrepo heading-frag)
+  local d; d=$(mktree heading-frag)
   printf -- '- **Valid.**\n' > "$d/changes/10.md"
   printf -- '- **Ok line.**\n# Not allowed\n' > "$d/changes/12.md"
   cp "$d/CHANGELOG.md" "$d/before.md"
@@ -348,7 +344,7 @@ EOF
 }
 
 @test "refuses a fragment that does not start with '- ' and changes nothing" {
-  local d; d=$(mkrepo no-bullet)
+  local d; d=$(mktree no-bullet)
   printf -- '- **Valid.**\n' > "$d/changes/10.md"
   printf 'Plain text without bullet.\n' > "$d/changes/13.md"
   cp "$d/CHANGELOG.md" "$d/before.md"
@@ -371,8 +367,8 @@ EOF
 }
 
 @test "accepts an indented line starting with '#' inside a bullet" {
-  local d; d=$(mkrepo indented-hash)
-  commit_frag "$d" "14.md" 1700000100 "$(printf -- '- **Ok line.**\n\n  ```sh\n  # a shell comment\n  ```\n')"
+  local d; d=$(mktree indented-hash)
+  printf -- '- **Ok line.**\n\n  ```sh\n  # a shell comment\n  ```\n' > "$d/changes/14.md"
 
   run_changes "$d"
   [ "$status" -eq 0 ]
@@ -381,7 +377,7 @@ EOF
 }
 
 @test "refuses a symlink in changes/ and changes nothing" {
-  local d; d=$(mkrepo symlink-frag)
+  local d; d=$(mktree symlink-frag)
   printf -- '- **Elsewhere.**\n' > "$d/elsewhere.md"
   ln -s ../elsewhere.md "$d/changes/15.md"
   cp "$d/CHANGELOG.md" "$d/before.md"
@@ -394,9 +390,9 @@ EOF
 }
 
 @test "folds into a CHANGELOG.md with CRLF line endings" {
-  local d; d=$(mkrepo crlf-changelog)
+  local d; d=$(mktree crlf-changelog)
   printf '# Changelog\r\n\r\n## Unreleased\r\n\r\n- **Existing entry.**\r\n' > "$d/CHANGELOG.md"
-  commit_frag "$d" "16.md" 1700000100 "$(printf -- '- **New.**\n')"
+  printf -- '- **New.**\n' > "$d/changes/16.md"
 
   run_changes "$d"
   [ "$status" -eq 0 ]
@@ -406,7 +402,7 @@ EOF
 }
 
 @test "--check validates fragments and reports, without refusing, a missing Unreleased heading" {
-  local d; d=$(mkrepo check-no-unrel)
+  local d; d=$(mktree check-no-unrel)
   printf '# Changelog\n\n## 0.1.5 (2026-01-01)\n\n- **Older release.**\n' > "$d/CHANGELOG.md"
   printf -- '- **Pending.**\n' > "$d/changes/17.md"
   cp "$d/CHANGELOG.md" "$d/before.md"
@@ -425,10 +421,52 @@ EOF
   printf '%s\n' "$output" | grep -qF "18.md must start with '- '"
 }
 
+@test "--check with no fragments still reports a missing or repeated Unreleased heading; fold exits 0" {
+  local d; d=$(mktree empty-no-unrel)
+  printf '# Changelog\n\n## 0.1.6 (2026-12-04)\n\n- **Released.**\n' > "$d/CHANGELOG.md"
+  cp "$d/CHANGELOG.md" "$d/before.md"
+
+  # empty changes/: --check prints both no-fragments and the heading note
+  run_changes "$d" --check
+  [ "$status" -eq 0 ]
+  printf '%s\n' "$output" | grep -qF "no changelog fragments to fold"
+  printf '%s\n' "$output" | grep -qF "before folding: CHANGELOG.md has no '## Unreleased' heading"
+  cmp -s "$d/CHANGELOG.md" "$d/before.md"
+
+  # empty changes/: fold with nothing to fold exits 0 without requiring ## Unreleased
+  run_changes "$d"
+  [ "$status" -eq 0 ]
+  printf '%s\n' "$output" | grep -qF "no changelog fragments to fold"
+  cmp -s "$d/CHANGELOG.md" "$d/before.md"
+
+  # absent changes/: same for both --check and fold
+  rm -rf "$d/changes"
+  run_changes "$d" --check
+  [ "$status" -eq 0 ]
+  printf '%s\n' "$output" | grep -qF "no changelog fragments to fold"
+  printf '%s\n' "$output" | grep -qF "before folding: CHANGELOG.md has no '## Unreleased' heading"
+
+  run_changes "$d"
+  [ "$status" -eq 0 ]
+  printf '%s\n' "$output" | grep -qF "no changelog fragments to fold"
+
+  # repeated Unreleased heading with no fragments: --check reports it, fold exits 0
+  mkdir -p "$d/changes"
+  printf '# Changelog\n\n## Unreleased\n\n## Unreleased\n' > "$d/CHANGELOG.md"
+  run_changes "$d" --check
+  [ "$status" -eq 0 ]
+  printf '%s\n' "$output" | grep -qF "no changelog fragments to fold"
+  printf '%s\n' "$output" | grep -qF "before folding: CHANGELOG.md has 2 '## Unreleased' headings"
+
+  run_changes "$d"
+  [ "$status" -eq 0 ]
+  printf '%s\n' "$output" | grep -qF "no changelog fragments to fold"
+}
+
 @test "names every fragment it couldn't remove after folding, and says not to run it again" {
-  local d; d=$(mkrepo rm-fails)
-  commit_frag "$d" "21.md" 1700000100 "$(printf -- '- **One.**\n')"
-  commit_frag "$d" "22.md" 1700000200 "$(printf -- '- **Two.**\n')"
+  local d; d=$(mktree rm-fails)
+  printf -- '- **One.**\n' > "$d/changes/21.md"
+  printf -- '- **Two.**\n' > "$d/changes/22.md"
   local real_rm; real_rm=$(command -v rm)
   mkdir -p "$d/../rm-fails-bin"
   cat > "$d/../rm-fails-bin/rm" <<SHIM
@@ -449,7 +487,7 @@ SHIM
 }
 
 @test "refuses a file name with a newline in it, and changes nothing" {
-  local d; d=$(mkrepo newline-name)
+  local d; d=$(mktree newline-name)
   printf -- '- **Five.**\n' > "$d/changes/5.md"
   printf -- '- **Odd.**\n' > "$d/changes/5.md
 README.md"
@@ -460,4 +498,60 @@ README.md"
   printf '%s\n' "$output" | grep -qF "unexpected file in changes/"
   cmp -s "$d/CHANGELOG.md" "$d/before.md"
   [ -f "$d/changes/5.md" ]
+}
+
+@test "refuses a dotfile, a '..x' name, and a dangling symlink in changes/, leaving everything unchanged" {
+  local d; d=$(mktree hidden-and-dangling)
+  printf -- '- **Valid.**\n' > "$d/changes/10.md"
+  cp "$d/CHANGELOG.md" "$d/before.md"
+  cp "$d/changes/10.md" "$d/before-10.md"
+
+  # dotfile
+  printf -- '- **Hidden.**\n' > "$d/changes/.hidden"
+  run_changes "$d"
+  [ "$status" -ne 0 ]
+  printf '%s\n' "$output" | grep -qF ".hidden"
+  cmp -s "$d/CHANGELOG.md" "$d/before.md"
+  cmp -s "$d/changes/10.md" "$d/before-10.md"
+  rm -f "$d/changes/.hidden"
+
+  # ..x name
+  printf -- '- **Dotdot.**\n' > "$d/changes/..extra"
+  run_changes "$d"
+  [ "$status" -ne 0 ]
+  printf '%s\n' "$output" | grep -qF "..extra"
+  cmp -s "$d/CHANGELOG.md" "$d/before.md"
+  cmp -s "$d/changes/10.md" "$d/before-10.md"
+  rm -f "$d/changes/..extra"
+
+  # dangling symlink in changes/
+  ln -s no-such-target "$d/changes/19.md"
+  run_changes "$d"
+  [ "$status" -ne 0 ]
+  printf '%s\n' "$output" | grep -qF "19.md"
+  cmp -s "$d/CHANGELOG.md" "$d/before.md"
+  cmp -s "$d/changes/10.md" "$d/before-10.md"
+  rm -f "$d/changes/19.md"
+
+  # dangling symlink at changes itself
+  rm -rf "$d/changes"
+  ln -s no-such-dir "$d/changes"
+  run_changes "$d"
+  [ "$status" -ne 0 ]
+  printf '%s\n' "$output" | grep -qF "changes is not a directory"
+  cmp -s "$d/CHANGELOG.md" "$d/before.md"
+}
+
+@test "folds cleanly under bash with SHELLOPTS=noglob and BASHOPTS=failglob:dotglob:nullglob exported" {
+  local d; d=$(mktree bash-opts)
+  printf -- '- **PR 10.**\n' > "$d/changes/10.md"
+  printf -- '- **PR 20.**\n' > "$d/changes/20.md"
+
+  run env SHELLOPTS=noglob BASHOPTS=failglob:dotglob:nullglob sh -c 'cd "$1" && shift && exec "$@"' sh "$d" bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [ ! -e "$d/changes/10.md" ]
+  [ ! -e "$d/changes/20.md" ]
+  [ -f "$d/changes/README.md" ]
+  grep -qF -- '- **PR 20.**' "$d/CHANGELOG.md"
+  grep -qF -- '- **PR 10.**' "$d/CHANGELOG.md"
 }

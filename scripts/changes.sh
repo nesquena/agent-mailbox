@@ -30,11 +30,15 @@ if [ "$unrel_n" -eq 0 ]; then
 elif [ "$unrel_n" -ne 1 ]; then
   heading_problem="CHANGELOG.md has $unrel_n '## Unreleased' headings (expected 1)"
 fi
-[ "$check" -eq 1 ] || [ -z "$heading_problem" ] || die "$heading_problem"
 
-if [ ! -e changes ]; then
+no_fragments() {
   printf 'changes.sh: no changelog fragments to fold\n'
+  [ "$check" -eq 0 ] || [ -z "$heading_problem" ] || printf 'changes.sh: before folding: %s\n' "$heading_problem"
   exit 0
+}
+
+if [ ! -e changes ] && [ ! -L changes ]; then
+  no_fragments
 fi
 [ -d changes ] && [ ! -L changes ] || die "changes is not a directory"
 
@@ -78,8 +82,7 @@ for entry in changes/* changes/.[!.]* changes/..?*; do
 done
 
 if [ -z "$list" ]; then
-  printf 'changes.sh: no changelog fragments to fold\n'
-  exit 0
+  no_fragments
 fi
 
 ordered=$(printf '%s\n' "$list" | LC_ALL=C sort -t ' ' -k1,1nr -k2,2 | awk '{ print $2 }')
@@ -93,6 +96,8 @@ if [ "$check" -eq 1 ]; then
   [ -z "$heading_problem" ] || printf 'changes.sh: before folding: %s\n' "$heading_problem"
   exit 0
 fi
+
+[ -z "$heading_problem" ] || die "$heading_problem"
 
 tmp_block="./.changes-block.tmp.$$"
 tmp_out="./.CHANGELOG.md.tmp.$$"
