@@ -373,3 +373,129 @@ EOF
   cmp -s "$d/CHANGELOG.md" "$d/before.md"
   cmp -s "$d/changes/10.md" "$d/before-10.md"
 }
+
+@test "refuses an indented heading inside a fragment and changes nothing" {
+  local d; d=$(mkrepo indented-heading)
+  printf -- '- **Ok line.**\n   ## Indented heading\n' > "$d/changes/14.md"
+  cp "$d/CHANGELOG.md" "$d/before.md"
+
+  run_changes "$d"
+  [ "$status" -ne 0 ]
+  printf '%s\n' "$output" | grep -qF "14.md has a line starting with '#' or a heading"
+  cmp -s "$d/CHANGELOG.md" "$d/before.md"
+  [ -f "$d/changes/14.md" ]
+
+  # a continuation line that only mentions a number is not a heading
+  printf -- '- **Ok line.**\n  #265 follow-up\n' > "$d/changes/14.md"
+  run_changes "$d" --check
+  [ "$status" -eq 0 ]
+}
+
+@test "refuses a symlink in changes/ and changes nothing" {
+  local d; d=$(mkrepo symlink-frag)
+  printf -- '- **Elsewhere.**\n' > "$d/elsewhere.md"
+  ln -s ../elsewhere.md "$d/changes/15.md"
+  cp "$d/CHANGELOG.md" "$d/before.md"
+
+  run_changes "$d"
+  [ "$status" -ne 0 ]
+  printf '%s\n' "$output" | grep -qF "15.md"
+  cmp -s "$d/CHANGELOG.md" "$d/before.md"
+  [ -L "$d/changes/15.md" ]
+}
+
+@test "folds into a CHANGELOG.md with CRLF line endings" {
+  local d; d=$(mkrepo crlf-changelog)
+  printf '# Changelog\r\n\r\n## Unreleased\r\n\r\n- **Existing entry.**\r\n' > "$d/CHANGELOG.md"
+  commit_frag "$d" "16.md" 1700000100 "$(printf -- '- **New.**\n')"
+
+  run_changes "$d"
+  [ "$status" -eq 0 ]
+  [ ! -e "$d/changes/16.md" ]
+  grep -qF -- '- **New.**' "$d/CHANGELOG.md"
+  [ "$(grep -c 'Unreleased' "$d/CHANGELOG.md")" -eq 1 ]
+}
+
+@test "--check validates fragments and reports, without refusing, a missing Unreleased heading" {
+  local d; d=$(mkrepo check-no-unrel)
+  printf '# Changelog\n\n## 0.1.5 (2026-01-01)\n\n- **Older release.**\n' > "$d/CHANGELOG.md"
+  printf -- '- **Pending.**\n' > "$d/changes/17.md"
+  cp "$d/CHANGELOG.md" "$d/before.md"
+
+  run_changes "$d" --check
+  [ "$status" -eq 0 ]
+  printf '%s\n' "$output" | grep -qF "changes/17.md"
+  printf '%s\n' "$output" | grep -qF "before folding: CHANGELOG.md has no '## Unreleased' heading"
+  cmp -s "$d/CHANGELOG.md" "$d/before.md"
+  [ -f "$d/changes/17.md" ]
+
+  # a bad fragment still fails --check
+  printf 'Plain text.\n' > "$d/changes/18.md"
+  run_changes "$d" --check
+  [ "$status" -ne 0 ]
+  printf '%s\n' "$output" | grep -qF "18.md must start with '- '"
+}
+
+@test "refuses to fold in a shallow clone, where --check still works" {
+  local d; d=$(mkrepo shallow-src)
+  commit_frag "$d" "19.md" 1700000100 "$(printf -- '- **One.**\n')"
+  commit_frag "$d" "20.md" 1700000200 "$(printf -- '- **Two.**\n')"
+  local c="$T/shallow-clone"
+  rm -rf "$c"
+  git clone -q --depth 1 "file://$d" "$c"
+  [ "$(git -C "$c" rev-parse --is-shallow-repository)" = true ]
+  cp "$c/CHANGELOG.md" "$c/../shallow-before.md"
+
+  run_changes "$c"
+  [ "$status" -ne 0 ]
+  printf '%s\n' "$output" | grep -qF "shallow clone"
+  cmp -s "$c/CHANGELOG.md" "$c/../shallow-before.md"
+  [ -f "$c/changes/19.md" ]
+  [ -f "$c/changes/20.md" ]
+
+  run_changes "$c" --check
+  [ "$status" -eq 0 ]
+}
+
+@test "keeps the newest-first order when git shows commit signatures" {
+  command -v ssh-keygen >/dev/null 2>&1 || skip "needs ssh-keygen"
+  local d; d=$(mkrepo signed)
+  ssh-keygen -q -t ed25519 -N '' -C t@example.invalid -f "$d/../signed-key" >/dev/null
+  printf 't@example.invalid %s\n' "$(cat "$d/../signed-key.pub")" > "$d/../signed-allowed"
+  git -C "$d" config gpg.format ssh
+  git -C "$d" config gpg.ssh.program ssh-keygen
+  git -C "$d" config user.signingkey "$d/../signed-key"
+  git -C "$d" config gpg.ssh.allowedSignersFile "$d/../signed-allowed"
+  git -C "$d" config commit.gpgsign true
+  commit_frag "$d" "300.md" 1700000100 "$(printf -- '- **Older commit, higher PR.**\n')"
+  commit_frag "$d" "200.md" 1700000200 "$(printf -- '- **Newer commit, lower PR.**\n')"
+  git -C "$d" config log.showSignature true
+  git -C "$d" log -1 --format=%ct -- changes/200.md | grep -q 'signature'
+
+  run_changes "$d" --check
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | grep -E 'changes/[0-9]+\.md' | tr -d ' ' | tr '\n' ',')" = "changes/200.md,changes/300.md," ]
+}
+
+@test "names every fragment it couldn't remove after folding, and says not to run it again" {
+  local d; d=$(mkrepo rm-fails)
+  commit_frag "$d" "21.md" 1700000100 "$(printf -- '- **One.**\n')"
+  commit_frag "$d" "22.md" 1700000200 "$(printf -- '- **Two.**\n')"
+  local real_rm; real_rm=$(command -v rm)
+  mkdir -p "$d/../rm-fails-bin"
+  cat > "$d/../rm-fails-bin/rm" <<SHIM
+#!/bin/sh
+case "\$*" in (*changes/22.md*) exit 1 ;; esac
+exec "$real_rm" "\$@"
+SHIM
+  chmod +x "$d/../rm-fails-bin/rm"
+
+  run env PATH="$d/../rm-fails-bin:$PATH" sh -c 'cd "$1" && shift && exec "$@"' sh "$d" "$SH" "$SCRIPT"
+  [ "$status" -ne 0 ]
+  printf '%s\n' "$output" | grep -qF "couldn't remove: changes/22.md."
+  printf '%s\n' "$output" | grep -qF "don't run changes.sh again"
+  grep -qF -- '- **One.**' "$d/CHANGELOG.md"
+  grep -qF -- '- **Two.**' "$d/CHANGELOG.md"
+  [ ! -e "$d/changes/21.md" ]
+  [ -f "$d/changes/22.md" ]
+}

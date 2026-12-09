@@ -1,8 +1,9 @@
 #!/bin/sh
 # scripts/changes.sh [--check]: fold changes/<PR number>.md fragments into CHANGELOG.md under "## Unreleased",
 # newest merge first (by the commit time that added each fragment, ties and uncommitted files by higher PR number
-# first), then remove the folded fragments. With --check, validate and print what would be folded without writing
-# anything. Refuses without changing CHANGELOG.md or changes/ on any error.
+# first), then remove the folded fragments. With --check, validate the fragments and print what would be folded
+# without writing anything (a missing or repeated Unreleased heading is reported, not refused). A fold refuses without
+# changing CHANGELOG.md or changes/ on any error.
 set -u
 # shell options a caller can export (SHELLOPTS, BASHOPTS) are reset: this script relies on the defaults. Those every
 # POSIX shell has are cleared at once; the others only where this shell has them, tried in a subshell first (an option
@@ -30,10 +31,13 @@ fi
 
 [ -f CHANGELOG.md ] && [ ! -L CHANGELOG.md ] && [ -r CHANGELOG.md ] || die "can't read CHANGELOG.md"
 unrel_n=$(LC_ALL=C awk '{ sub(/\r$/, "") } $0 == "## Unreleased" { n++ } END { print n + 0 }' CHANGELOG.md)
-[ "$unrel_n" -eq 1 ] || {
-  [ "$unrel_n" -eq 0 ] && die "CHANGELOG.md has no '## Unreleased' heading (add one, followed by a blank line, above the newest release's heading)"
-  die "CHANGELOG.md has $unrel_n '## Unreleased' headings (expected 1)"
-}
+heading_problem=""
+if [ "$unrel_n" -eq 0 ]; then
+  heading_problem="CHANGELOG.md has no '## Unreleased' heading (add one, followed by a blank line, above the newest release's heading)"
+elif [ "$unrel_n" -ne 1 ]; then
+  heading_problem="CHANGELOG.md has $unrel_n '## Unreleased' headings (expected 1)"
+fi
+[ "$check" -eq 1 ] || [ -z "$heading_problem" ] || die "$heading_problem"
 
 if [ ! -e changes ]; then
   printf 'changes.sh: no changelog fragments to fold\n'
@@ -63,22 +67,26 @@ while IFS= read -r entry; do
       while (n > 0 && lines[n] ~ /^[ \t]*$/) n--
       if (n == 0) { print "empty"; exit 1 }
       for (i = 1; i <= n; i++) {
-        if (substr(lines[i], 1, 1) == "#") { print "heading"; exit 1 }
+        if (substr(lines[i], 1, 1) == "#" || lines[i] ~ /^ ? ? ?#+([ \t]|$)/) { print "heading"; exit 1 }
       }
       if (substr(lines[1], 1, 2) != "- ") { print "bullet"; exit 1 }
     }
   ' "$entry" 2>/dev/null) || {
     case "$why" in
       (empty) die "changes/$b is empty" ;;
-      (heading) die "changes/$b has a line starting with '#' (no headings allowed)" ;;
+      (heading) die "changes/$b has a line starting with '#' or a heading (no headings allowed)" ;;
       (bullet) die "changes/$b must start with '- '" ;;
       (*) die "can't validate changes/$b" ;;
     esac
   }
   ct=0
   if command -v git >/dev/null 2>&1; then
-    gct=$(git log --diff-filter=A --format=%ct -1 -- "changes/$b" 2>/dev/null | head -n 1)
-    case "$gct" in (''|*[!0-9]*) ;; (*) ct=$gct ;; esac
+    gct=$(git log --no-show-signature --diff-filter=A --format=%ct -1 -- "changes/$b" 2>/dev/null)
+    case "$gct" in
+      ('') ;;
+      (*[!0-9]*) die "can't read the time of the commit that added changes/$b" ;;
+      (*) ct=$gct ;;
+    esac
   fi
   list="${list:+$list
 }$ct $num $b"
@@ -91,6 +99,12 @@ if [ -z "$list" ]; then
   exit 0
 fi
 
+# the fold orders fragments by the commit that added each one, which a shallow clone may not have
+if [ "$check" -eq 0 ] && command -v git >/dev/null 2>&1 &&
+  [ "$(git rev-parse --is-shallow-repository 2>/dev/null)" = true ]; then
+  die "this is a shallow clone, so the order of the fragments can't be read from history: run 'git fetch --unshallow' first"
+fi
+
 ordered=$(printf '%s\n' "$list" | LC_ALL=C sort -t ' ' -k1,1nr -k2,2nr -k3,3 | awk '{ print $3 }')
 
 if [ "$check" -eq 1 ]; then
@@ -99,6 +113,7 @@ if [ "$check" -eq 1 ]; then
     [ -n "$b" ] || continue
     printf '  changes/%s\n' "$b"
   done
+  [ -z "$heading_problem" ] || printf 'changes.sh: before folding: %s\n' "$heading_problem"
   exit 0
 fi
 
@@ -161,12 +176,18 @@ mv -f "$tmp_out" CHANGELOG.md || die "can't replace CHANGELOG.md"
 rm -f "$tmp_block"
 
 count=0
+left=""
 while IFS= read -r b; do
   [ -n "$b" ] || continue
-  rm -f "changes/$b" || die "folded CHANGELOG.md, but couldn't remove changes/$b"
-  count=$((count + 1))
+  if rm -f "changes/$b"; then
+    count=$((count + 1))
+  else
+    left="$left changes/$b"
+  fi
 done <<EOF
 $ordered
 EOF
+[ -z "$left" ] ||
+  die "folded every fragment into CHANGELOG.md, but couldn't remove:$left. Remove them by hand; don't run changes.sh again, or they're folded twice"
 
 printf 'changes.sh: folded %s fragment(s) into CHANGELOG.md\n' "$count"
