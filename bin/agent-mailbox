@@ -1571,16 +1571,26 @@ watch)
   # once, and carry on, taking the pid files over as before (a refusal could leave a session that nothing wakes). A live
   # watcher is one whose pid file names this store and a running process whose command line is an agent-mailbox watch
   # (other_watcher), so a stale file, a dead pid or one reused by another process doesn't count
-  prev_w=""
+  hr="$STATE/run/$ME@$STORE_ID.health"
+  prev_w="" prev_hp="" prev_hs="" prev_hiv="" prev_hlo="" prev_hf="" prev_hle=""
   for pf in "$STATE/run/$ME@$STORE_ID.pid" "$STATE/run/$ME.pid"; do
     wl=$(cat "$pf" 2>/dev/null) || continue
     wp=$(other_watcher_line "$wl") || continue
     prev_w=$wl
+    if [ "$(rec_get "$hr" pid)" = "$wp" ]; then
+      prev_hp=$wp
+      prev_hs=$(rec_get "$hr" started)
+      prev_hiv=$(rec_get "$hr" interval)
+      prev_hlo=$(rec_get "$hr" last_ok)
+      prev_hf=$(rec_get "$hr" fails)
+      prev_hle=$(rec_get "$hr" last_error)
+    fi
     warn "watch: another watcher for $ME is running (pid $wp); both wake on the same mail: stop this one, or pid $wp unless the Claude Code plugin's hook started it (its parent is claude-rewake.sh; the hook would start it again)"; break
   done
   # (touched only while it still names this watcher: another watcher for the name may have started since. If an earlier
-  # watcher found above still runs, put its saved line back via temp-then-rename so doctor still reports it; otherwise
-  # remove the file. The traps are set before the files are written, so a TERM or INT the moment they appear still cleans up)
+  # watcher found above still runs, put its saved line back via temp-then-rename so doctor still reports it, and put
+  # its saved health numbers back while keeping any newer last_mail/mail_files; otherwise remove the pid files. The
+  # traps are set before the files are written, so a TERM or INT the moment they appear still cleans up)
   unmark() { trap '' INT TERM HUP; um_keep=""
     [ -n "$prev_w" ] && other_watcher_line "$prev_w" >/dev/null 2>&1 && um_keep=1
     for pf in "$STATE/run/$ME.pid" "$STATE/run/$ME@$STORE_ID.pid"; do
@@ -1592,6 +1602,9 @@ watch)
       fi
       rm -f "$pf"
     done
+    if [ -n "$um_keep" ] && [ -n "$prev_hp" ] && [ "$(rec_get "$hr" pid)" = "$$" ]; then
+      rec_put "$hr" pid "$prev_hp" started "$prev_hs" interval "$prev_hiv" last_ok "$prev_hlo" fails "$prev_hf" last_error "$prev_hle"
+    fi
     # (and the health record's temp, should a stop have cut its write short)
     rm -f "$STATE/run/.$ME@$STORE_ID.health.tmp.$$" 2>/dev/null; }
   # (the health record's start and this process's start are taken before the traps: bash 5.2 parses a $(...) as it expands
@@ -1611,7 +1624,7 @@ watch)
   # every poll rewrites it (a few forks), since last_ok moves each time: nothing at the default 120 s, noticeable at an
   # interval of 1 s. Writing last_ok only when a few intervals have passed (doctor's stuck line needs no finer) is the
   # upgrade
-  hr="$STATE/run/$ME@$STORE_ID.health" lo=- le=- fails=0
+  lo=- le=- fails=0
   hput() { rec_put "$hr" pid $$ started "$hs" interval "$interval" last_ok "$lo" fails "$fails" last_error "$le" "$@"; }
   seen_mail() { hput last_mail "$(date +%s) $(printf '%s\n' "$mail" | grep -c .)" \
     mail_files "$(printf '%s\n' "$mail" | sed 's#.*/##' | tr '\n' ' ' | sed 's/ $//')"; }

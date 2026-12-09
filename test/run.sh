@@ -9271,20 +9271,84 @@ doc=$(as wa1 doctor 2>&1)
 # same when a second watcher reports waiting mail and exits 0 while the first still runs (watching --except that mail)
 printf 'hi\n' | as wa2 send wa1 wake-restore - >/dev/null 2>&1
 m_wr=$(as wa1 list | head -n 1)
-rm -f "$R"/wa1*.pid; as wa1 watch 1 60 --except "$m_wr" >/dev/null 2>&1 & j12=$!; wpid "$j12"; p12=$wp
+rm -f "$R"/wa1*.pid "$R"/wa1*.health
+as wa1 watch 30 0 --except "$m_wr" >/dev/null 2>&1 & j12=$!; wpid "$j12"; p12=$wp
+i=0; while { [ "$(sed -n 's/^pid //p' "$R/wa1@$sid.health" 2>/dev/null | head -n 1)" != "$p12" ] || ! grep -Eq '^last_ok [0-9]+' "$R/wa1@$sid.health" 2>/dev/null; } && kill -0 "$j12" 2>/dev/null && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done
 l12=$(cat "$R/wa1.pid" 2>/dev/null)
 out=$(as wa1 watch 1 60 2>&1); rc=$?
 doc=$(as wa1 doctor 2>&1)
 [ "$rc" = 0 ] && [ -n "$p12" ] &&
   [ "$(cat "$R/wa1.pid" 2>/dev/null)" = "$l12" ] && [ "$(cat "$R/wa1@$sid.pid" 2>/dev/null)" = "$l12" ] &&
+  [ "$(sed -n 's/^pid //p' "$R/wa1@$sid.health" 2>/dev/null | head -n 1)" = "$p12" ] &&
+  [ "$(sed -n 's/^interval //p' "$R/wa1@$sid.health" 2>/dev/null | head -n 1)" = 30 ] &&
+  grep -Eq '^last_mail [0-9]+ 1$' "$R/wa1@$sid.health" 2>/dev/null &&
+  [ "$(sed -n 's/^mail_files //p' "$R/wa1@$sid.health" 2>/dev/null | head -n 1)" = "$(basename "$m_wr")" ] &&
   [ -z "$(find "$R" -name '*.tmp.*' 2>/dev/null)" ] &&
   printf '%s\n' "$doc" | grep -qF "info a watcher for wa1 is running on this store (pid $p12)" &&
-  ok "a second watcher exiting on mail while the first runs restores both pid files and doctor reports the first" ||
-  no "a second watcher exiting on mail didn't restore the first (exit $rc)" "pid=[$(cat "$R/wa1.pid" 2>&1)] doc=[$doc]"
-stopw "$p12"; gone "$j12"
+  printf '%s\n' "$doc" | grep -Eq "^info it polls every 30 s, and last reached the store [0-9]+ s ago\$" &&
+  printf '%s\n' "$doc" | grep -Eq "^info a watcher last reported mail for wa1 .* \(1 message\)\$" &&
+  ! printf '%s\n' "$doc" | grep -qF "is stale" &&
+  ok "a second watcher exiting on mail while the first runs restores both pid files and health record, keeping last_mail" ||
+  no "a second watcher exiting on mail didn't restore the first's pid/health or lost last_mail (exit $rc)" "pid=[$(cat "$R/wa1.pid" 2>&1)] health=[$(cat "$R/wa1@$sid.health" 2>&1)] doc=[$doc]"
+kill_tree "$j12"; gone "$j12"
 as wa1 consume "$m_wr" >/dev/null 2>&1
-for j in "$j1" "$j2" "$j3" "$j4" "$j5" "$j6" "$j7" "$j8" "$j9" "$j10" "$j11" "$j12"; do case $ended in (*" $j "*) ;; (*) kill -TERM $(tree "$j") 2>/dev/null ;; esac; done
-wait "$j1" "$j2" "$j3" "$j4" "$j5" "$j6" "$j7" "$j8" "$j9" "$j10" "$j11" "$j12" 2>/dev/null
+# when a second watcher reaches max (exit 2) while the first (30 s interval) still runs, doctor sees the first's health
+# numbers right away instead of a stale record naming the second watcher's pid
+rm -f "$R"/wa1*.pid "$R"/wa1*.health
+as wa1 watch 30 0 >/dev/null 2>&1 & j13=$!; wpid "$j13"; p13=$wp
+i=0; while { [ "$(sed -n 's/^pid //p' "$R/wa1@$sid.health" 2>/dev/null | head -n 1)" != "$p13" ] || ! grep -Eq '^last_ok [0-9]+' "$R/wa1@$sid.health" 2>/dev/null; } && kill -0 "$j13" 2>/dev/null && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done
+out=$(as wa1 watch 1 2 2>&1); rc=$?
+doc=$(as wa1 doctor 2>&1)
+[ "$rc" = 2 ] && [ -n "$p13" ] &&
+  [ "$(sed -n 's/^pid //p' "$R/wa1@$sid.health" 2>/dev/null | head -n 1)" = "$p13" ] &&
+  [ "$(sed -n 's/^interval //p' "$R/wa1@$sid.health" 2>/dev/null | head -n 1)" = 30 ] &&
+  [ -z "$(find "$R" -name '*.tmp.*' 2>/dev/null)" ] &&
+  printf '%s\n' "$doc" | grep -qF "info a watcher for wa1 is running on this store (pid $p13)" &&
+  printf '%s\n' "$doc" | grep -Eq "^info it polls every 30 s, and last reached the store [0-9]+ s ago\$" &&
+  ! printf '%s\n' "$doc" | grep -qF "is stale" &&
+  ok "a second watcher exiting at max while the first runs restores the first's health record for doctor" ||
+  no "a second watcher exiting at max left a stale health record (exit $rc)" "p13=[$p13] health=[$(cat "$R/wa1@$sid.health" 2>&1)] doc=[$doc]"
+kill_tree "$j13"; gone "$j13"
+# when the first watcher has already exited before the second exits, the second does not restore the dead first's health record
+rm -f "$R"/wa1*.pid "$R"/wa1*.health
+as wa1 watch 30 0 >/dev/null 2>&1 & j14=$!; wpid "$j14"; p14=$wp
+i=0; while { [ "$(sed -n 's/^pid //p' "$R/wa1@$sid.health" 2>/dev/null | head -n 1)" != "$p14" ] || ! grep -Eq '^last_ok [0-9]+' "$R/wa1@$sid.health" 2>/dev/null; } && kill -0 "$j14" 2>/dev/null && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done
+as wa1 watch 1 60 >/dev/null 2>&1 & j15=$!
+i=0; while i_p=$(cut -d' ' -f1 "$R/wa1.pid" 2>/dev/null); { [ -z "$i_p" ] || [ "$i_p" = "$p14" ]; } && kill -0 "$j15" 2>/dev/null && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done
+p15=$(cut -d' ' -f1 "$R/wa1.pid" 2>/dev/null)
+i=0; while [ "$(sed -n 's/^pid //p' "$R/wa1@$sid.health" 2>/dev/null | head -n 1)" != "$p15" ] && kill -0 "$j15" 2>/dev/null && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done
+kill_tree "$j14"; gone "$j14"
+stopw "$p15"; gone "$j15"
+doc=$(as wa1 doctor 2>&1)
+[ -n "$p14" ] && [ -n "$p15" ] && [ "$p15" != "$p14" ] &&
+  [ ! -e "$R/wa1.pid" ] && [ ! -e "$R/wa1@$sid.pid" ] &&
+  [ "$(sed -n 's/^pid //p' "$R/wa1@$sid.health" 2>/dev/null | head -n 1)" = "$p15" ] &&
+  [ "$(sed -n 's/^interval //p' "$R/wa1@$sid.health" 2>/dev/null | head -n 1)" = 1 ] &&
+  printf '%s\n' "$doc" | grep -qF "info no watcher for wa1 is running on this store" &&
+  ok "when the first watcher is already dead, the second's exit does not restore its health record" ||
+  no "a second watcher restored a dead first watcher's health record" "p14=[$p14] p15=[$p15] health=[$(cat "$R/wa1@$sid.health" 2>&1)] doc=[$doc]"
+# if a third watcher takes over the health record before the second exits, the second leaves the third's health record untouched
+rm -f "$R"/wa1*.pid "$R"/wa1*.health
+as wa1 watch 30 0 >/dev/null 2>&1 & j16=$!; wpid "$j16"; p16=$wp
+i=0; while { [ "$(sed -n 's/^pid //p' "$R/wa1@$sid.health" 2>/dev/null | head -n 1)" != "$p16" ] || ! grep -Eq '^last_ok [0-9]+' "$R/wa1@$sid.health" 2>/dev/null; } && kill -0 "$j16" 2>/dev/null && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done
+as wa1 watch 1 60 >/dev/null 2>&1 & j17=$!
+i=0; while i_p=$(cut -d' ' -f1 "$R/wa1.pid" 2>/dev/null); { [ -z "$i_p" ] || [ "$i_p" = "$p16" ]; } && kill -0 "$j17" 2>/dev/null && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done
+p17=$(cut -d' ' -f1 "$R/wa1.pid" 2>/dev/null)
+i=0; while [ "$(sed -n 's/^pid //p' "$R/wa1@$sid.health" 2>/dev/null | head -n 1)" != "$p17" ] && kill -0 "$j17" 2>/dev/null && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done
+as wa1 watch 30 0 >/dev/null 2>&1 & j18=$!
+i=0; while i_p=$(cut -d' ' -f1 "$R/wa1.pid" 2>/dev/null); { [ -z "$i_p" ] || [ "$i_p" = "$p17" ]; } && kill -0 "$j18" 2>/dev/null && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done
+p18=$(cut -d' ' -f1 "$R/wa1.pid" 2>/dev/null)
+i=0; while { [ "$(sed -n 's/^pid //p' "$R/wa1@$sid.health" 2>/dev/null | head -n 1)" != "$p18" ] || ! grep -Eq '^last_ok [0-9]+' "$R/wa1@$sid.health" 2>/dev/null; } && kill -0 "$j18" 2>/dev/null && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done
+stopw "$p17"; gone "$j17"
+[ -n "$p18" ] && [ "$p18" != "$p17" ] && [ "$p18" != "$p16" ] &&
+  [ "$(sed -n 's/^pid //p' "$R/wa1@$sid.health" 2>/dev/null | head -n 1)" = "$p18" ] &&
+  [ "$(sed -n 's/^interval //p' "$R/wa1@$sid.health" 2>/dev/null | head -n 1)" = 30 ] &&
+  ok "a second watcher exiting after a third took over leaves the third watcher's health record untouched" ||
+  no "a second watcher's exit touched the third watcher's health record" "p16=[$p16] p17=[$p17] p18=[$p18] health=[$(cat "$R/wa1@$sid.health" 2>&1)]"
+kill_tree "$j18"; gone "$j18"
+kill_tree "$j16"; gone "$j16"
+for j in "$j1" "$j2" "$j3" "$j4" "$j5" "$j6" "$j7" "$j8" "$j9" "$j10" "$j11" "$j12" "$j13" "$j14" "$j15" "$j16" "$j17" "$j18"; do case $ended in (*" $j "*) ;; (*) kill -TERM $(tree "$j") 2>/dev/null ;; esac; done
+wait "$j1" "$j2" "$j3" "$j4" "$j5" "$j6" "$j7" "$j8" "$j9" "$j10" "$j11" "$j12" "$j13" "$j14" "$j15" "$j16" "$j17" "$j18" 2>/dev/null
 }
 section second-watcher sec_second_watcher
 sec_listener_health() {
