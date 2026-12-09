@@ -716,3 +716,60 @@ EOF
   has '^key:     /\.config/agent-mailbox/keys/alice'
   has '^state:   /\.local/state/agent-mailbox$'
 }
+
+@test "watch in a session with no config path fails without changing recorded session files" {
+  local sb="$T/store-nocfg-b"
+  "$SH" "$CLI" --config "$T/nocfg-b.cfg" setup --store "$sb" --adapter dir --name alice >/dev/null
+  "$SH" "$CLI" --config "$T/nocfg-b.cfg" init >/dev/null
+  "$SH" "$CLI" --config "$T/nocfg-b.cfg" register --kind assistant --about "test b" --no-key >/dev/null
+  watched s-nocfg
+  cp "$STATE/session-stores/s-nocfg" "$T/s-nocfg.stores"
+  cp "$STATE/session-configs/s-nocfg" "$T/s-nocfg.configs"
+  cp "$STATE/sessions/s-nocfg" "$T/s-nocfg.sessions"
+  # Repro 1: HOME and XDG_CONFIG_HOME unset, no AGENT_MAILBOX_CONFIG/--config, --also in existing session
+  run env -u HOME -u XDG_CONFIG_HOME -u AGENT_MAILBOX_CONFIG -u CLAUDE_CODE_SESSION_ID \
+    AGENT_MAILBOX_STATE="$STATE" AGENT_MAILBOX_SESSION=s-nocfg \
+    AGENT_MAILBOX_STORE="$sb" AGENT_MAILBOX_ADAPTER=dir AGENT_MAILBOX_NAME=alice \
+    "$(command -v "$SH")" "$CLI" watch 1 1 --also
+  [ "$status" -eq 1 ]
+  has 'watch in a session needs a config path'
+  cmp -s "$T/s-nocfg.stores" "$STATE/session-stores/s-nocfg"
+  cmp -s "$T/s-nocfg.configs" "$STATE/session-configs/s-nocfg"
+  cmp -s "$T/s-nocfg.sessions" "$STATE/sessions/s-nocfg"
+  # same under CLAUDE_CODE_SESSION_ID in a fresh session: writes no session files
+  rm -f "$STATE/session-stores/s-nocfg-cc" "$STATE/session-configs/s-nocfg-cc" "$STATE/sessions/s-nocfg-cc"
+  run env -u HOME -u XDG_CONFIG_HOME -u AGENT_MAILBOX_CONFIG -u AGENT_MAILBOX_SESSION \
+    AGENT_MAILBOX_STATE="$STATE" CLAUDE_CODE_SESSION_ID=s-nocfg-cc \
+    AGENT_MAILBOX_STORE="$sb" AGENT_MAILBOX_ADAPTER=dir AGENT_MAILBOX_NAME=alice \
+    "$(command -v "$SH")" "$CLI" watch 1 1
+  [ "$status" -eq 1 ]
+  has 'watch in a session needs a config path'
+  [ ! -e "$STATE/session-stores/s-nocfg-cc" ]
+  [ ! -e "$STATE/session-configs/s-nocfg-cc" ]
+  [ ! -e "$STATE/sessions/s-nocfg-cc" ]
+}
+
+@test "watch in a session with --config '' fails without writing session files; outside a session it still runs" {
+  rm -f "$STATE/session-stores/s-emptycfg" "$STATE/session-configs/s-emptycfg" "$STATE/sessions/s-emptycfg"
+  # Repro 2: HOME set, --config "" in a session
+  run env -u CLAUDE_CODE_SESSION_ID AGENT_MAILBOX_SESSION=s-emptycfg \
+    AGENT_MAILBOX_STORE="$T/store" AGENT_MAILBOX_ADAPTER=dir AGENT_MAILBOX_NAME=alice \
+    "$(command -v "$SH")" "$CLI" --config "" watch 1 1
+  [ "$status" -eq 1 ]
+  has 'watch in a session needs a config path'
+  [ ! -e "$STATE/session-stores/s-emptycfg" ]
+  [ ! -e "$STATE/session-configs/s-emptycfg" ]
+  [ ! -e "$STATE/sessions/s-emptycfg" ]
+  # outside a session with no config path (HOME/XDG_CONFIG_HOME unset): unchanged
+  run env -u HOME -u XDG_CONFIG_HOME -u AGENT_MAILBOX_CONFIG -u AGENT_MAILBOX_SESSION -u CLAUDE_CODE_SESSION_ID \
+    AGENT_MAILBOX_STATE="$STATE" AGENT_MAILBOX_STORE="$T/store" AGENT_MAILBOX_ADAPTER=dir AGENT_MAILBOX_NAME=alice \
+    "$(command -v "$SH")" "$CLI" watch 1 1
+  [ "$status" -eq 2 ]
+  has '^no mail for alice after 1s$'
+  # outside a session with --config "": unchanged
+  run env -u AGENT_MAILBOX_SESSION -u CLAUDE_CODE_SESSION_ID \
+    AGENT_MAILBOX_STORE="$T/store" AGENT_MAILBOX_ADAPTER=dir AGENT_MAILBOX_NAME=alice \
+    "$(command -v "$SH")" "$CLI" --config "" watch 1 1
+  [ "$status" -eq 2 ]
+  has '^no mail for alice after 1s$'
+}
