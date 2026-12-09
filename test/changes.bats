@@ -542,12 +542,12 @@ README.md"
   cmp -s "$d/CHANGELOG.md" "$d/before.md"
 }
 
-@test "folds cleanly under bash with SHELLOPTS=noglob and BASHOPTS=dotglob:nullglob exported" {
+@test "folds cleanly under bash with SHELLOPTS=noglob and BASHOPTS=failglob:dotglob:nullglob exported" {
   local d; d=$(mktree bash-opts)
   printf -- '- **PR 10.**\n' > "$d/changes/10.md"
   printf -- '- **PR 20.**\n' > "$d/changes/20.md"
 
-  run env SHELLOPTS=noglob BASHOPTS=dotglob:nullglob sh -c 'cd "$1" && shift && exec "$@"' sh "$d" bash "$SCRIPT"
+  run env SHELLOPTS=noglob BASHOPTS=failglob:dotglob:nullglob sh -c 'cd "$1" && shift && exec "$@"' sh "$d" bash "$SCRIPT"
   [ "$status" -eq 0 ]
   [ ! -e "$d/changes/10.md" ]
   [ ! -e "$d/changes/20.md" ]
