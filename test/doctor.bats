@@ -806,3 +806,96 @@ EOF
   [ "$status" -eq 2 ]
   has '^no mail for alice after 1s$'
 }
+
+@test "watch --also in a session refuses a config that names another store, root, or branch, without changing session files" {
+  local sa="$T/store-sc-a" sb="$T/store-sc-b" ca="$T/sc-a.cfg" cb="$T/sc-b.cfg"
+  "$SH" "$CLI" --config "$ca" setup --store "$sa" --adapter dir --name alice >/dev/null
+  "$SH" "$CLI" --config "$ca" init >/dev/null
+  "$SH" "$CLI" --config "$ca" register --kind assistant --about "store a" --no-key >/dev/null
+  env AGENT_MAILBOX_ROOT=alt "$SH" "$CLI" --config "$ca" init >/dev/null
+  env AGENT_MAILBOX_ROOT=alt "$SH" "$CLI" --config "$ca" register --kind assistant --about "store a alt" --no-key >/dev/null
+  "$SH" "$CLI" --config "$cb" setup --store "$sb" --adapter dir --name alice >/dev/null
+  "$SH" "$CLI" --config "$cb" init >/dev/null
+  "$SH" "$CLI" --config "$cb" register --kind assistant --about "store b" --no-key >/dev/null
+
+  watched s-sc --config "$ca"
+  cp "$STATE/session-stores/s-sc" "$T/s-sc.stores"
+  cp "$STATE/session-configs/s-sc" "$T/s-sc.configs"
+  cp "$STATE/sessions/s-sc" "$T/s-sc.sessions"
+
+  # AGENT_MAILBOX_STORE overrides the store named by --config: refuses, leaving session files byte-identical
+  run env -u CLAUDE_CODE_SESSION_ID AGENT_MAILBOX_SESSION=s-sc AGENT_MAILBOX_STORE="$sb" \
+    "$(command -v "$SH")" "$CLI" --config "$ca" watch 1 1 --also
+  [ "$status" -eq 1 ]
+  has 'pass --config'
+  has 'setup --store'
+  cmp -s "$T/s-sc.stores" "$STATE/session-stores/s-sc"
+  cmp -s "$T/s-sc.configs" "$STATE/session-configs/s-sc"
+  cmp -s "$T/s-sc.sessions" "$STATE/sessions/s-sc"
+
+  # AGENT_MAILBOX_ROOT override alone also refuses
+  run env -u CLAUDE_CODE_SESSION_ID AGENT_MAILBOX_SESSION=s-sc AGENT_MAILBOX_ROOT=alt \
+    "$(command -v "$SH")" "$CLI" --config "$ca" watch 1 1 --also
+  [ "$status" -eq 1 ]
+  has 'pass --config'
+  cmp -s "$T/s-sc.stores" "$STATE/session-stores/s-sc"
+  cmp -s "$T/s-sc.configs" "$STATE/session-configs/s-sc"
+  cmp -s "$T/s-sc.sessions" "$STATE/sessions/s-sc"
+
+  # AGENT_MAILBOX_BRANCH override alone also refuses
+  run env -u CLAUDE_CODE_SESSION_ID AGENT_MAILBOX_SESSION=s-sc AGENT_MAILBOX_BRANCH=other \
+    "$(command -v "$SH")" "$CLI" --config "$ca" watch 1 1 --also
+  [ "$status" -eq 1 ]
+  has 'pass --config'
+  cmp -s "$T/s-sc.stores" "$STATE/session-stores/s-sc"
+  cmp -s "$T/s-sc.configs" "$STATE/session-configs/s-sc"
+  cmp -s "$T/s-sc.sessions" "$STATE/sessions/s-sc"
+
+  # default config (no --config flag) naming $T/store with AGENT_MAILBOX_STORE pointing to store B also refuses
+  run env -u CLAUDE_CODE_SESSION_ID -u AGENT_MAILBOX_CONFIG AGENT_MAILBOX_SESSION=s-sc AGENT_MAILBOX_STORE="$sb" \
+    "$(command -v "$SH")" "$CLI" watch 1 1 --also
+  [ "$status" -eq 1 ]
+  has 'pass --config'
+  cmp -s "$T/s-sc.stores" "$STATE/session-stores/s-sc"
+}
+
+@test "watch --also in a session accepts a matching config and equal env overrides, and plain watch is unchanged" {
+  local sa="$T/store-sc2-a" sb="$T/store-sc2-b" ca="$T/sc2-a.cfg" cb="$T/sc2-b.cfg"
+  "$SH" "$CLI" --config "$ca" setup --store "$sa" --adapter dir --name alice >/dev/null
+  "$SH" "$CLI" --config "$ca" init >/dev/null
+  "$SH" "$CLI" --config "$ca" register --kind assistant --about "store a2" --no-key >/dev/null
+  "$SH" "$CLI" --config "$cb" setup --store "$sb" --adapter dir --name alice >/dev/null
+  "$SH" "$CLI" --config "$cb" init >/dev/null
+  "$SH" "$CLI" --config "$cb" register --kind assistant --about "store b2" --no-key >/dev/null
+  local sid_b; sid_b=$(printf '%s' "$sb|mailbox|main" | { sha256sum 2>/dev/null || shasum -a 256; } | cut -c1-16)
+
+  watched s-sc2 --config "$ca"
+
+  # config naming B passed with --config works with --also and records B's id with B's config
+  run env -u CLAUDE_CODE_SESSION_ID AGENT_MAILBOX_SESSION=s-sc2 \
+    "$(command -v "$SH")" "$CLI" --config "$cb" watch 1 1 --also
+  [ "$status" -eq 2 ]
+  has '^no mail for alice after 1s$'
+  grep -Eq "^$sid_b alice .*/sc2-b\.cfg$" "$STATE/session-stores/s-sc2"
+
+  # env overrides equal to what the config says still work
+  run env -u CLAUDE_CODE_SESSION_ID AGENT_MAILBOX_SESSION=s-sc2 \
+    AGENT_MAILBOX_STORE="$sb" AGENT_MAILBOX_ROOT=mailbox AGENT_MAILBOX_BRANCH=main \
+    "$(command -v "$SH")" "$CLI" --config "$cb" watch 1 1 --also
+  [ "$status" -eq 2 ]
+  has '^no mail for alice after 1s$'
+
+  # plain watch (no --also) in a session is unchanged
+  run env -u CLAUDE_CODE_SESSION_ID AGENT_MAILBOX_SESSION=s-sc2-plain \
+    AGENT_MAILBOX_STORE="$sb" \
+    "$(command -v "$SH")" "$CLI" --config "$ca" watch 1 1
+  [ "$status" -eq 2 ]
+  has '^no mail for alice after 1s$'
+
+  # watch --also outside a session is unchanged
+  run env -u CLAUDE_CODE_SESSION_ID -u AGENT_MAILBOX_SESSION \
+    AGENT_MAILBOX_STORE="$sb" \
+    "$(command -v "$SH")" "$CLI" --config "$ca" watch 1 1 --also
+  [ "$status" -eq 2 ]
+  has '^no mail for alice after 1s$'
+}

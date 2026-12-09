@@ -1561,6 +1561,15 @@ watch)
       "$STATE/session-stores/$SESSION" 2>/dev/null; then
     die "watch --also in a session needs this store's config path, so the wake hook can watch it too: pass --config <this store's config> (or set AGENT_MAILBOX_CONFIG)"
   fi
+  # with --also in a session and a config path, the hook re-arms with --config <that path> alone, reading store, root
+  # and branch from that file: if the store in use came from an env override that disagrees with it, session-stores/
+  # would pair this store's id with a config that leads the hook to another store
+  if [ -n "$SESSION" ] && [ -n "$CONFIG" ] && [ -n "$also" ]; then
+    cs=$(cfg store); cr=$(cfg root); cr=${cr:-mailbox}; cb=$(cfg branch); cb=${cb:-main}
+    if [ -z "$cs" ] || [ "$(printf '%s' "$cs|$cr|$cb" | sha)" != "$STORE_ID" ]; then
+      die "watch --also in a session would record $CONFIG, which doesn't name this store (store/root/branch), so the wake hook would watch another store: pass --config with a config file that names this store (for example, one written by 'setup --store <this store>' under another config path)"
+    fi
+  fi
   # (the watch itself only peeks and polls, which leave the clone alone, so other commands under this name go ahead;
   # an adapter from before ad_unlock has none)
   ! command -v ad_unlock >/dev/null 2>&1 || ad_unlock
