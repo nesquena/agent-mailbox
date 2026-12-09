@@ -51,9 +51,13 @@ jobs:
           h=$(grep -m1 '^## ' CHANGELOG.md) || fail "CHANGELOG.md has no ## heading"
           re="## $(printf '%s' "$VERSION" | sed 's/\./\\./g') \([0-9]{4}-[0-9]{2}-[0-9]{2}\)"
           printf '%s\n' "$h" | grep -Eqx "$re" || fail "CHANGELOG.md's top heading is '$h', not '## $VERSION (date)'"
-          if [ -d changes ]; then
+          if [ -L changes ]; then
+            fail "changes must be a directory, not a symlink"
+          elif [ -d changes ]; then
             left=$(find changes -mindepth 1 -maxdepth 1 ! -name 'README.md' | LC_ALL=C sort)
             [ -z "$left" ] || fail "fold the changelog fragments first: sh scripts/changes.sh (found: $(printf '%s\n' "$left" | tr '\n' ' ' | sed 's/ $//'))"
+          elif [ -e changes ]; then
+            fail "changes must be a directory"
           fi
           if git ls-remote --exit-code --tags origin "refs/tags/v$VERSION" >/dev/null; then
             fail "v$VERSION is already tagged"

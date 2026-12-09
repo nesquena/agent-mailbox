@@ -23,18 +23,51 @@ elif [ $# -ne 0 ]; then
 fi
 
 [ -f CHANGELOG.md ] && [ ! -L CHANGELOG.md ] && [ -r CHANGELOG.md ] || die "can't read CHANGELOG.md"
-unrel_n=$(LC_ALL=C awk '{ sub(/\r$/, "") } $0 == "## Unreleased" { n++ } END { print n + 0 }' CHANGELOG.md)
+cl_info=$(LC_ALL=C awk '
+  {
+    raw = $0
+    chk = raw; sub(/\r$/, "", chk)
+    total_lines++
+    total_bytes += length(raw) + 1
+    if (chk == "## Unreleased") {
+      unrel_n++
+      if (unrel_n == 1) { in_after = 1; next }
+    }
+    if (in_after) {
+      if (chk ~ /^[ \t]*$/) {
+        skip_lines++
+        skip_bytes += length(raw) + 1
+      } else {
+        has_after = 1
+        in_after = 0
+      }
+    }
+  }
+  END {
+    printf "%d %d %d %d %d %d\n", unrel_n + 0, total_lines + 0, total_bytes + 0, skip_lines + 0, skip_bytes + 0, has_after + 0
+  }
+' CHANGELOG.md) || die "can't read CHANGELOG.md"
+unrel_n="" cl_lines="" cl_bytes="" cl_skip_lines="" cl_skip_bytes="" cl_has_after=""
+IFS=' ' read -r unrel_n cl_lines cl_bytes cl_skip_lines cl_skip_bytes cl_has_after <<EOF
+$cl_info
+EOF
+[ -n "$cl_has_after" ] || die "can't read CHANGELOG.md"
+
 heading_problem=""
 if [ "$unrel_n" -eq 0 ]; then
   heading_problem="CHANGELOG.md has no '## Unreleased' heading (add one, followed by a blank line, above the newest release's heading)"
 elif [ "$unrel_n" -ne 1 ]; then
   heading_problem="CHANGELOG.md has $unrel_n '## Unreleased' headings (expected 1)"
 fi
-[ "$check" -eq 1 ] || [ -z "$heading_problem" ] || die "$heading_problem"
 
-if [ ! -e changes ]; then
+no_fragments() {
   printf 'changes.sh: no changelog fragments to fold\n'
+  [ "$check" -eq 0 ] || [ -z "$heading_problem" ] || printf 'changes.sh: before folding: %s\n' "$heading_problem"
   exit 0
+}
+
+if [ ! -e changes ] && [ ! -L changes ]; then
+  no_fragments
 fi
 [ -d changes ] && [ ! -L changes ] || die "changes is not a directory"
 
@@ -42,6 +75,9 @@ fi
 # one entry (and refused)
 [ -r changes ] && [ -x changes ] || die "can't read changes/"
 list=""
+frag_count=0
+want_block_lines=0
+want_block_bytes=0
 for entry in changes/* changes/.[!.]* changes/..?*; do
   [ -e "$entry" ] || [ -L "$entry" ] || continue
   b=${entry#changes/}
@@ -55,31 +91,45 @@ for entry in changes/* changes/.[!.]* changes/..?*; do
   esac
   [ -r "$entry" ] || die "can't read changes/$b"
   # validate content (normalize CRLF and missing trailing newline; refuse empty, heading line starting with '#', or not starting with '- ')
-  why=$(LC_ALL=C awk '
+  res=$(LC_ALL=C awk '
     { sub(/\r$/, ""); lines[++n] = $0 }
     END {
       while (n > 0 && lines[n] ~ /^[ \t]*$/) n--
       if (n == 0) { print "empty"; exit 1 }
+      bytes = 0
       for (i = 1; i <= n; i++) {
         if (substr(lines[i], 1, 1) == "#") { print "heading"; exit 1 }
+        bytes += length(lines[i]) + 1
       }
       if (substr(lines[1], 1, 2) != "- ") { print "bullet"; exit 1 }
+      printf "%d %d\n", n, bytes
     }
   ' "$entry" 2>/dev/null) || {
-    case "$why" in
+    case "$res" in
       (empty) die "changes/$b is empty" ;;
       (heading) die "changes/$b has a line starting with '#' (no headings allowed)" ;;
       (bullet) die "changes/$b must start with '- '" ;;
       (*) die "can't validate changes/$b" ;;
     esac
   }
+  fl="" fb=""
+  IFS=' ' read -r fl fb <<EOF
+$res
+EOF
+  [ -n "$fl" ] && [ -n "$fb" ] && case "$fl$fb" in (*[!0-9]*) false ;; esac || die "can't validate changes/$b"
+  if [ "$frag_count" -gt 0 ]; then
+    want_block_lines=$((want_block_lines + 1))
+    want_block_bytes=$((want_block_bytes + 1))
+  fi
+  frag_count=$((frag_count + 1))
+  want_block_lines=$((want_block_lines + fl))
+  want_block_bytes=$((want_block_bytes + fb))
   list="${list:+$list
 }$num $b"
 done
 
 if [ -z "$list" ]; then
-  printf 'changes.sh: no changelog fragments to fold\n'
-  exit 0
+  no_fragments
 fi
 
 ordered=$(printf '%s\n' "$list" | LC_ALL=C sort -t ' ' -k1,1nr -k2,2 | awk '{ print $2 }')
@@ -93,6 +143,8 @@ if [ "$check" -eq 1 ]; then
   [ -z "$heading_problem" ] || printf 'changes.sh: before folding: %s\n' "$heading_problem"
   exit 0
 fi
+
+[ -z "$heading_problem" ] || die "$heading_problem"
 
 tmp_block="./.changes-block.tmp.$$"
 tmp_out="./.CHANGELOG.md.tmp.$$"
@@ -121,6 +173,12 @@ done <<EOF
 $ordered
 EOF
 
+# verify complete write (some awks, such as busybox awk, exit 0 even when writing to stdout fails on ENOSPC)
+got_bl=$(wc -l < "$tmp_block" | tr -d ' \t')
+got_bb=$(wc -c < "$tmp_block" | tr -d ' \t')
+[ "$got_bl" = "$want_block_lines" ] && [ "$got_bb" = "$want_block_bytes" ] ||
+  die "incomplete write to temporary file $tmp_block (wrote $got_bl/$want_block_lines lines, $got_bb/$want_block_bytes bytes)"
+
 (
   set -C
   LC_ALL=C awk -v bf="$tmp_block" '
@@ -148,6 +206,13 @@ EOF
     }
   ' CHANGELOG.md > "$tmp_out"
 ) || die "can't write temporary CHANGELOG.md"
+
+want_out_lines=$((cl_lines - cl_skip_lines + 1 + want_block_lines + cl_has_after))
+want_out_bytes=$((cl_bytes - cl_skip_bytes + 1 + want_block_bytes + cl_has_after))
+got_ol=$(wc -l < "$tmp_out" | tr -d ' \t')
+got_ob=$(wc -c < "$tmp_out" | tr -d ' \t')
+[ "$got_ol" = "$want_out_lines" ] && [ "$got_ob" = "$want_out_bytes" ] ||
+  die "incomplete write to temporary CHANGELOG.md (wrote $got_ol/$want_out_lines lines, $got_ob/$want_out_bytes bytes)"
 
 mv -f "$tmp_out" CHANGELOG.md || die "can't replace CHANGELOG.md"
 rm -f "$tmp_block"
