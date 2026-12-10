@@ -144,3 +144,14 @@ setup_file() {
     fails "read printed something new" "$output"
   ! printf '%s\n' "$output" | grep -q -e 'sender:' -e '(yours)' || fails "read printed a sender line" "$output"
 }
+
+@test "setup, register and update refuse an unknown option or extra arg as unknown option" {
+  expect 1 "unknown option --bogus" as m1 setup --bogus
+  expect 1 "unknown option extra" as m1 setup extra
+  expect 1 "goes before the command" as m1 setup --as m2
+  expect 1 "unknown option --bogus" as m1 register --bogus
+  expect 1 "unknown option extra" as m1 register extra
+  expect 1 "unknown option --bogus" as m1 update --bogus
+  expect 1 "unknown option extra" as m1 update extra
+  expect 1 "goes before the command" as m1 update --as m2
+}

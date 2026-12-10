@@ -227,3 +227,24 @@ setup_file() {
 @test "help lists reply" {
   expect 0 "^  reply <file> <body.md\|->" as dir alice help
 }
+
+@test "reply refuses a path to another inbox even when you hold a file of the same name" {
+  local f=20260101T000005Z-bob-twin.md
+  for ad in git dir; do
+    plant $ad alice "$f" bob twin
+    plant $ad carol "$f" bob twin carol
+    expect 1 "not in your inbox: $f" as $ad alice reply "../carol/$f" - <<< "a"
+    expect 1 "not in your inbox: $f" as $ad alice reply "mailbox/inbox/carol/$f" - <<< "a"
+    # nothing was sent, and both copies are still there
+    expect 3 - as $ad bob list
+    expect 0 "$f" as $ad alice list
+    expect 0 "$f" as $ad carol list
+    # own-inbox path still replies and consumes alice's copy only
+    expect 0 "^sent " as $ad alice reply "mailbox/inbox/alice/$f" - <<< "a"
+    rid=$(sent_id "$output")
+    expect 3 - as $ad alice list
+    expect 0 "$f" as $ad carol list
+    as $ad carol consume "$f" >/dev/null
+    as $ad bob consume "$rid" >/dev/null
+  done
+}
