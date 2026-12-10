@@ -578,12 +578,14 @@ msg_name_raw() {
   esac
   MSG_NAME=$(basename -- "$1")
 }
-# msg_in_inbox <arg>: a path, rather than a bare file name, must end in your own inbox's <root>/inbox/<me>/<name>, so
-# a path to another agent's inbox is refused before anything uses MSG_NAME
+# no_dots <path>: the path without its '.' parts, as git prints paths (a/./b/. is a/b, ./mailbox is mailbox)
+no_dots() { printf '%s\n' "$1" | sed -e ':a' -e 's#/\./#/#' -e 'ta' -e ':b' -e 's#^\./##' -e 'tb' -e 's#/\.$##' -e 's#^\.$##'; }
+# msg_in_inbox <arg>: a path, rather than a bare file name, must end in your own inbox's <root>/inbox/<me>/<name>
+# ('.' parts aside), so a path to another agent's inbox is refused before anything uses MSG_NAME
 msg_in_inbox() {
   case "$1" in (*/*) ;; (*) return 0 ;; esac
-  need_me
-  case "/$1" in (*/"$ROOT/inbox/$ME/$MSG_NAME") return 0 ;; esac
+  need_me; mi_r=$(no_dots "$ROOT")
+  case "/$(no_dots "$1")" in (*/"${mi_r:+$mi_r/}inbox/$ME/$MSG_NAME") return 0 ;; esac
   die "not in your inbox: $MSG_NAME (path '$1' isn't in $ROOT/inbox/$ME)"
 }
 # msg_name <arg> [<keep_msg>]: take one message file name from an argument (a bare name or a path to your own inbox,
@@ -1342,7 +1344,7 @@ sent)
       print $2 " to " $3 " age " AGE (st ? " stale" : "") (n != "" && n != "none" ? " needs: " n : "") }' | clean ;;
 read)
   except="" ids="" e="" seen=""
-  # read <file>... reads only those messages in your inbox, by file name (a path's last part, as consume takes it); an
+  # read <file>... reads only those messages in your inbox, by name or a path to your inbox, as consume takes it; an
   # argument starting with '-' that isn't an option is a file name when it's a message file name, and every argument
   # after the first -- is one
   while [ $# -gt 0 ]; do
@@ -1490,7 +1492,7 @@ holds)
   # every message ever delivered to you that may carry a hold or release, in delivery order (consumed mail
   # included): <ref> <path>. The pattern lets an adapter skip the rest; each record is still checked below. Files in
   # a subfolder of the inbox aren't messages (PROTOCOL.md section 2), as for read and list.
-  hr=$(printf '%s\n' "$ROOT" | sed -e ':a' -e 's#/\./#/#' -e 'ta' -e ':b' -e 's#^\./##' -e 'tb' -e 's#/\.$##' -e 's#^\.$##')
+  hr=$(no_dots "$ROOT")
   hd="${hr:+$hr/}inbox/$ME"
   records=$(ad_history "$hd" '^(hold|release):' | while IFS= read -r p; do ref=${p%% *} p=${p#* }
       [ "$ref" != '!' ] || { echo '!'; continue; }

@@ -8325,6 +8325,14 @@ expect "holds lists records with --root ./mailbox" 0 "hold item#dr v1 dr2 " as d
 expect "holds enforces a hold with --root ./mailbox" 5 "item#dr is held by dr2" as dr1 holds "item#dr" --version v1
 sleep 1; echo r | as dr2 send dr1 r-dr - --release "item#dr v1" >/dev/null 2>&1
 expect "holds passes a release with --root ./mailbox" 0 "item#dr released by dr2 at v1" as dr1 holds "item#dr" --version v1
+# message paths as watch prints them for a git store (without the root's '.' parts) name your own inbox; another
+# root's inbox/<me> doesn't
+f=$(basename "$(as dr1 list | grep -- '-dr2-h-dr\.md$')")
+w=$(as dr1 watch 1 1 2>/dev/null | grep -- "/$f$")
+expect "watch prints a message path without the root's ./" 0 "^mailbox/inbox/dr1/$f$" printf '%s\n' "$w"
+expect "read takes that path" 0 "^===== " as dr1 read "$w"
+expect "consume refuses another root's inbox/<me>/<file>" 1 "not in your inbox: $f" as dr1 consume "other/inbox/dr1/$f"
+expect "consume takes the path watch printed" 0 "^consumed$" as dr1 consume "$w"
 for a in dd1 dd2; do as $a setup --store "$T/store-dir" --adapter dir --root ./mailbox --name $a >/dev/null; done
 as dd1 init >/dev/null; for a in dd1 dd2; do as $a register --kind t --about t --no-key >/dev/null 2>&1; done
 echo r | as dd2 send dd1 r-dd - --release "item#dd v1" >/dev/null 2>&1
