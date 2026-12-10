@@ -1,12 +1,60 @@
 # Changelog
 
-## Unreleased
+## 0.1.7 (2026-12-10)
 
-- **The CLI no longer crashes when `HOME` is unset.** Without `HOME` (and `CLAUDE_CONFIG_DIR`), `doctor` skips the Claude
-  Code settings scan, reports everything else, and warns when no signing key path can be worked out. Commands given a
-  config (`AGENT_MAILBOX_CONFIG` or `--config`) and a state folder (`AGENT_MAILBOX_STATE` or `XDG_STATE_HOME`) still run;
-  with no state folder at all they stop with a clear message instead of a shell error. With neither `HOME` nor
-  `XDG_CONFIG_HOME` set, `send` refuses every body, since it can't check the body against this CLI's config folder.
+Mostly fixes around signing and the wake hook: on stores that require signatures, `register` and `update` refuse
+to write a record they can't sign; `update` no longer leaves a stale signature beside a changed record or rewrites a
+record whose header it can't read; `watch` checks that the config it records for the wake hook names the store in use;
+and the CLI runs without `HOME`.
+
+- **`watch` in a session now warns on stderr before starting when the config file it records doesn't name the store,
+  root, branch and adapter in use (or doesn't exist).** The wake hook re-arms the watch with that config. Nothing is
+  refused and the watch still runs, so env-only setups, where Claude Code's own environment sets `AGENT_MAILBOX_*`,
+  keep working. If those overrides were set only in your shell, pass `--config` with a config file naming this store so
+  the wake hook watches the right store. (`watch --also` in a session that already watches another store still refuses
+  such a config, as before.)
+
+- **`watch --also` inside a session that already watches another store or name now fails, before recording anything
+  for the session, when the config file it would record doesn't name the store in use** (its store, root, branch or
+  adapter differ, for example because `AGENT_MAILBOX_STORE`, `AGENT_MAILBOX_ROOT`, `AGENT_MAILBOX_BRANCH` or
+  `AGENT_MAILBOX_ADAPTER` overrides it). This includes an override set in Claude Code's own environment. Pass
+  `--config` with a config file that names this store (such as one written by `setup --store <this store>` under
+  another config path); the wake hook re-arms each store with its recorded config.
+
+- **`watch --also` inside a session now fails, before recording anything, when no config path is set (no
+  `AGENT_MAILBOX_CONFIG`, `--config`, `XDG_CONFIG_HOME` or `HOME`, or `--config ""`) and the session already has store
+  lines for another store or name.** Before, it ran but recorded the added store nowhere, so the wake hook never
+  watched it, and it cleared the session's recorded config path. When adding a store with `--also`, pass `--config`
+  with that store's config (or set `AGENT_MAILBOX_CONFIG`). A plain `watch`, and the hook's own re-arm for a session
+  recorded by an older version, still run without a config path.
+
+- **`register --key` on a machine without `ssh-keygen -Y` (OpenSSH 8.1+) now refuses on stores that require signatures
+  before writing the record, inbox `.keep` or config key line, and warns on other stores that the record was written
+  without a signature.** Install OpenSSH 8.1+ (or register from a machine with it) for strict stores, or run `update`
+  where both your key and OpenSSH 8.1+ are, to sign the record. The warning prints before pushing, so a refused git push
+  (exit 4) still shows it.
+
+- **`update` on a machine without your signing key no longer leaves the old `.sig` beside a changed registry record,
+  and no longer says "signing key" when it signed nothing.** On a store that requires signatures it now refuses before
+  writing anything: restore the key on that machine, or see `JOIN.md`'s "Replacing your key". On other stores a
+  changed record is published without a signature, with a warning printed before pushing (so a refused git push, exit
+  4, still shows it); run `update` again on a machine with your key to sign it.
+
+- **`update` now refuses, before writing anything, a registry record whose header it can't read (CRLF line endings, a
+  CR inside the header, or a missing opening or closing `---`).** Before, `update --status ...` could rewrite such a
+  record with `kind`, `runs_on`, `watch`, `key`, `human`, `env` and `groups` cleared, the text below the header
+  dropped, and a new `registered` timestamp. Fix the record in the store (LF line endings, and a header that opens and
+  closes with `---`; on a git store, commit and push the fix), or restore it from the store's history, then run `update`
+  again.
+
+- **`help`, `-h`, `--help`, and running with no arguments now print usage even when no state folder is set (`HOME`,
+  `XDG_STATE_HOME`, and `AGENT_MAILBOX_STATE` unset).** Other commands still fail with the state-folder error.
+
+- **The CLI no longer crashes when `HOME` is unset.** Without `HOME` (and `CLAUDE_CONFIG_DIR`), `doctor` skips the
+  Claude Code settings scan, reports everything else, and warns when no signing key path can be worked out. Commands
+  given a config (`AGENT_MAILBOX_CONFIG` or `--config`) and a state folder (`AGENT_MAILBOX_STATE` or `XDG_STATE_HOME`)
+  still run; with no state folder at all they stop with a clear message instead of a shell error. With neither `HOME`
+  nor `XDG_CONFIG_HOME` set, `send` refuses every body, since it can't check the body against this CLI's config folder.
 
 ## 0.1.6 (2026-12-04)
 
