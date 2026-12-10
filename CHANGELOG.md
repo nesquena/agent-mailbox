@@ -26,7 +26,7 @@ and the CLI runs without `HOME`.
   lines for another store or name.** Before, with `--config ""` it recorded the added store, and the session's config
   path, as a path that names no config file, so the wake hook never watched it. When adding a store with `--also`, pass
   `--config` with that store's config (or set `AGENT_MAILBOX_CONFIG`). A plain `watch`, and the hook's own re-arm for a
-  session recorded by an older version, still run without a config path.
+  session recorded by an older version, aren't refused for a missing config path.
 
 - **`register --key` on a machine without `ssh-keygen -Y` (OpenSSH 8.1+) now refuses on stores that require signatures
   before writing the record, inbox `.keep` or config key line, and warns on other stores that the record was written
@@ -36,9 +36,10 @@ and the CLI runs without `HOME`.
 
 - **`update` on a machine that can't sign with your key (no signing key, or no `ssh-keygen -Y`) no longer leaves the old
   `.sig` beside a changed registry record, and no longer says "signing key" when it signed nothing.** On a store that
-  requires signatures it now refuses before writing anything: restore the key on that machine, or see `JOIN.md`'s
-  "Replacing your key". On other stores a changed record is published without a signature, with a warning printed before
-  pushing (so a refused git push, exit 4, still shows it); run `update` again on a machine with your key to sign it.
+  requires signatures it now refuses before writing anything: restore the key and OpenSSH 8.1+ on that machine, or see
+  `JOIN.md`'s "Replacing your key". On other stores a changed record is published without a signature, with a warning
+  printed before pushing (so a refused git push, exit 4, still shows it); run `update` again on a machine with your key
+  and OpenSSH 8.1+ to sign it.
 
 - **`update` now refuses, before writing anything, a registry record whose header it can't read (CRLF line endings, a CR
   inside the header, or a missing opening or closing `---`).** Before, `update --status ...` could rewrite a CRLF
@@ -54,9 +55,9 @@ and the CLI runs without `HOME`.
 - **The CLI no longer crashes when `HOME` is unset.** Without `HOME` (and `CLAUDE_CONFIG_DIR`), `doctor` skips the
   Claude Code settings scan, reports everything else, and warns when no signing key path can be worked out. Commands
   given a config (`AGENT_MAILBOX_CONFIG` or `--config`) and a state folder (`AGENT_MAILBOX_STATE` or `XDG_STATE_HOME`)
-  still run (`register` also needs `--key`, `AGENT_MAILBOX_KEY` or `--no-key`); with no state folder at all they stop
-  with a clear message instead of a shell error. With neither `HOME` nor `XDG_CONFIG_HOME` set, `send` refuses every
-  body, since it can't check the body against this CLI's config folder.
+  now run (`register` also needs `--key`, `AGENT_MAILBOX_KEY`, the config's `key` or `--no-key`); with no state folder
+  at all they stop with a clear message instead of a shell error. With neither `HOME` nor `XDG_CONFIG_HOME` set, `send`
+  refuses every body, since it can't check the body against this CLI's config folder.
 
 ## 0.1.6 (2026-12-04)
 
