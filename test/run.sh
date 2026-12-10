@@ -966,7 +966,7 @@ notes.md"'
       fi
       ku_chg=$(as ka update --about keyless-changed 2>&1); ku_rc=$?
       [ "$ku_rc" = 0 ] && printf '%s\n' "$ku_chg" | grep -q 'update: ka (active)' &&
-        printf '%s\n' "$ku_chg" | grep -q 'published without a signature (no signing key at .*run update again where both are' &&
+        printf '%s\n' "$ku_chg" | grep -q 'written without a signature (no signing key at .*run update again where both are' &&
         ! printf '%s\n' "$ku_chg" | grep -q ', signing key' &&
         ok "keyless field change warns the record is unsigned and doesn't claim a signing key" ||
         no "keyless field change output" "rc=$ku_rc $ku_chg"
@@ -983,6 +983,7 @@ notes.md"'
       as "$KUA" init --require-signatures >/dev/null
       as "$KUA" register --kind t --about strict-orig >/dev/null
       ks_of() { if [ "$AD" = git ]; then git --git-dir="$KUST" show "main:mailbox/agents/$1"; else cat "$KUST/mailbox/agents/$1"; fi; }
+      ks_has() { if [ "$AD" = git ]; then git --git-dir="$KUST" cat-file -e "main:$1" 2>/dev/null; else [ -e "$KUST/$1" ]; fi; }
       ks_of "$KUA.md" > "$KUS/before.md"; ks_of "$KUA.md.sig" > "$KUS/before.sig"
       mv "$W/home-$KUA/.config/agent-mailbox/keys" "$KUS/keys"
       expect "keyless update on a strict store refuses, naming the key path and fix" 1 \
@@ -994,6 +995,62 @@ notes.md"'
       expect "keyless no-op update on a strict store also refuses" 1 \
         "Replacing your key" as "$KUA" update --status active
       mv "$KUS/keys" "$W/home-$KUA/.config/agent-mailbox/keys"
+      # register --key <pub> when ssh-keygen lacks -Y (OpenSSH < 8.1): strict store refuses before writing anything;
+      # non-strict store publishes unsigned with a warning and without claiming a signing key
+      NOY_BIN="$T/noy-bin-$AD"; mkdir -p "$NOY_BIN"
+      REAL_SK=$(command -v ssh-keygen)
+      printf '#!/bin/sh\nfor a; do [ "$a" != -Y ] || exit 1; done\nexec %s "$@"\n' \
+        "$(printf "'%s'" "$(printf '%s' "$REAL_SK" | sed "s/'/'\\\\''/g")")" > "$NOY_BIN/ssh-keygen"
+      chmod +x "$NOY_BIN/ssh-keygen"
+      ssh-keygen -q -t ed25519 -N '' -f "$KUS/rk" -C "rk-$AD"
+      RKA="rks-$AD" RKB="rkl-$AD"
+      as "$RKA" setup --store "$KUST" --adapter "$AD" --name "$RKA" >/dev/null
+      cp "$W/home-$RKA/.config/agent-mailbox/config" "$KUS/rka-before.cfg"
+      rk_snk=$(PATH="$NOY_BIN:$PATH" as "$RKA" register --kind t --about strict-nokey 2>&1); rk_rc=$?
+      [ "$rk_rc" = 1 ] && printf '%s\n' "$rk_snk" | grep -Eq "requires signatures.*ssh-keygen \(OpenSSH 8\.1\+\) isn't available here" &&
+        ! ks_has "mailbox/agents/$RKA.md" &&
+        ok "register without --key without ssh-keygen -Y still refuses on a strict store" ||
+        no "strict register without --key or -Y" "rc=$rk_rc $rk_snk"
+      rk_s=$(PATH="$NOY_BIN:$PATH" as "$RKA" register --kind t --about strict-key --key "$KUS/rk.pub" 2>&1); rk_rc=$?
+      [ "$rk_rc" = 1 ] && printf '%s\n' "$rk_s" | grep -Eq 'requires signatures.*ssh-keygen.*install OpenSSH 8\.1\+, or register from a machine with it' &&
+        ok "register --key without ssh-keygen -Y refuses on a strict store, naming cause and fix" ||
+        no "strict register --key without -Y" "rc=$rk_rc $rk_s"
+      ! ks_has "mailbox/agents/$RKA.md" && ! ks_has "mailbox/agents/$RKA.md.sig" &&
+        ! ks_has "mailbox/inbox/$RKA/.keep" &&
+        cmp -s "$KUS/rka-before.cfg" "$W/home-$RKA/.config/agent-mailbox/config" &&
+        ok "and writes no record, .keep, or config key line" ||
+        no "strict register --key wrote state before refusing" "$(cat "$W/home-$RKA/.config/agent-mailbox/config")"
+      as "$RKB" setup --store "$STORE" --adapter "$AD" --name "$RKB" >/dev/null
+      rk_l=$(PATH="$NOY_BIN:$PATH" as "$RKB" register --kind t --about loose-key --key "$KUS/rk.pub" 2>&1); rk_rc=$?
+      [ "$rk_rc" = 0 ] && printf '%s\n' "$rk_l" | grep -q "register: $RKB (active)" &&
+        printf '%s\n' "$rk_l" | grep -Eq 'written without a signature.*ssh-keygen -Y.*run update where both your key and OpenSSH 8\.1\+ are' &&
+        ! printf '%s\n' "$rk_l" | grep -q ', signing key' &&
+        ok "register --key without ssh-keygen -Y on a non-strict store warns unsigned and omits signing key" ||
+        no "non-strict register --key without -Y" "rc=$rk_rc $rk_l"
+      rec_has "$RKB.md" && ! rec_has "$RKB.md.sig" &&
+        grep -q '^key = ' "$W/home-$RKB/.config/agent-mailbox/config" &&
+        ok "and publishes the record unsigned while recording the key path" ||
+        no "non-strict register --key store/config state"
+      # keyless update on git whose push is rejected (exit 4) still warns that the record was written without a signature
+      if [ "$AD" = git ]; then
+        KUP_ST="$T/unpub-ku.git"; git init -q --bare "$KUP_ST"
+        as kup setup --store "$KUP_ST" --adapter git --name kup >/dev/null
+        as kup init >/dev/null
+        as kup register --kind t --about before-rej >/dev/null
+        mv "$W/home-kup/.config/agent-mailbox/keys" "$T/kup-keys"
+        printf '#!/bin/sh\necho rejected >&2\nexit 1\n' > "$KUP_ST/hooks/pre-receive"
+        chmod +x "$KUP_ST/hooks/pre-receive"
+        ku_rej=$(as kup update --about after-rej 2>&1); ku_rc=$?
+        [ "$ku_rc" = 4 ] && printf '%s\n' "$ku_rej" | grep -q 'written without a signature' &&
+          ok "keyless update whose git push is rejected (exit 4) still warns written without a signature" ||
+          no "keyless update exit-4 warning" "rc=$ku_rc $ku_rej"
+        rm -f "$KUP_ST/hooks/pre-receive"
+        as kup agents >/dev/null 2>&1
+        git --git-dir="$KUP_ST" show main:mailbox/agents/kup.md | grep -qx 'about: after-rej' &&
+          ! git --git-dir="$KUP_ST" cat-file -e main:mailbox/agents/kup.md.sig 2>/dev/null &&
+          ok "and a later sync publishes the unsigned record with its old .sig removed" ||
+          no "later sync didn't publish unsigned keyless update cleanly"
+      fi
     fi
     # a field update manages appears once: a second copy, such as a key: planted after the agent's own, is dropped
     printf '%s\n' '/^key: / && !d { print; print "key: ssh-ed25519 AAAAplanted"; d = 1; next }' '{ print }' > "$T/dupkey.awk"
@@ -1001,6 +1058,59 @@ notes.md"'
     as ka update --about once >/dev/null 2>&1; rec_of ka.md > "$T/ka.rec"
     [ "$(grep -c '^key:' "$T/ka.rec")" = 1 ] && ! grep -q AAAAplanted "$T/ka.rec" &&
       ok "and a second copy of a field it manages is dropped, not kept and signed" || no "update kept a planted second key line" "$(cat "$T/ka.rec")"
+    # update refuses a record whose header can't be read (CRLF line endings, unclosed or missing '---', or CR inside
+    # the header) before writing anything or checking status, so fields and keys aren't wiped
+    KCR="kcr-$AD"
+    as "$KCR" setup --store "$STORE" --adapter "$AD" --name "$KCR" >/dev/null
+    as "$KCR" register --kind tool --about orig --runs-on box >/dev/null
+    rec_of "$KCR.md" > "$T/$KCR.lf"
+    [ -z "$SSH" ] || rec_of "$KCR.md.sig" > "$T/$KCR.lf.sig"
+    kcr_reg=$(sed -n 's/^registered: //p' "$T/$KCR.lf")
+    kcr_key=$(sed -n 's/^key: //p' "$T/$KCR.lf")
+    # 1. CRLF record (with and without --status)
+    tamper "awk '{ printf \"%s\\r\\n\", \$0 }' mailbox/agents/$KCR.md > kcr.tmp && mv kcr.tmp mailbox/agents/$KCR.md"
+    rec_of "$KCR.md" > "$T/$KCR.crlf"
+    expect "update with --status refuses a CRLF record, naming its path and fix" 1 \
+      "mailbox/agents/$KCR\.md.*LF.*commit and push the fix.*history" as "$KCR" update --status active --about changed
+    rec_of "$KCR.md" > "$T/$KCR.after"
+    cmp -s "$T/$KCR.crlf" "$T/$KCR.after" && ok "and leaves the CRLF record byte-identical" ||
+      no "update rewrote the CRLF record" "$(cat "$T/$KCR.after")"
+    expect "update without --status also gets the header error, not status error" 1 \
+      "mailbox/agents/$KCR\.md.*LF" as "$KCR" update --about changed
+    # 2. unclosed header (closing --- removed)
+    tamper "tr -d '\\r' < mailbox/agents/$KCR.md | awk 'NR > 1 && \$0 == \"---\" { next } { print }' > kcr.tmp && mv kcr.tmp mailbox/agents/$KCR.md"
+    rec_of "$KCR.md" > "$T/$KCR.unclosed"
+    expect "update refuses a record whose header doesn't close" 1 \
+      "mailbox/agents/$KCR\.md.*---" as "$KCR" update --status active --about changed
+    rec_of "$KCR.md" > "$T/$KCR.after"
+    cmp -s "$T/$KCR.unclosed" "$T/$KCR.after" && ok "and leaves the unclosed record byte-identical" ||
+      no "update rewrote the unclosed record" "$(cat "$T/$KCR.after")"
+    # 3. missing opening ---
+    cp "$T/$KCR.lf" "$T/$KCR.src"
+    tamper "tail -n +2 '$T/$KCR.src' > mailbox/agents/$KCR.md"
+    rec_of "$KCR.md" > "$T/$KCR.noopen"
+    expect "update refuses a record missing its opening ---" 1 \
+      "mailbox/agents/$KCR\.md.*---" as "$KCR" update --status active --about changed
+    rec_of "$KCR.md" > "$T/$KCR.after"
+    cmp -s "$T/$KCR.noopen" "$T/$KCR.after" && ok "and leaves the headerless record byte-identical" ||
+      no "update rewrote the headerless record" "$(cat "$T/$KCR.after")"
+    # 4. mixed line endings (LF --- delimiters, CRLF interior header line)
+    tamper "awk '/^about:/ { printf \"%s\\r\\n\", \$0; next } { print }' '$T/$KCR.src' > mailbox/agents/$KCR.md"
+    rec_of "$KCR.md" > "$T/$KCR.mixed"
+    expect "update refuses a record with CR inside its header" 1 \
+      "mailbox/agents/$KCR\.md.*LF" as "$KCR" update --status active --about changed
+    rec_of "$KCR.md" > "$T/$KCR.after"
+    cmp -s "$T/$KCR.mixed" "$T/$KCR.after" && ok "and leaves the mixed-ending record byte-identical" ||
+      no "update rewrote the mixed-ending record" "$(cat "$T/$KCR.after")"
+    # 5. converted back to LF: update succeeds and keeps all unpassed fields
+    tamper "cp '$T/$KCR.src' mailbox/agents/$KCR.md"
+    expect "after converting to LF, update succeeds" 0 "update: $KCR \(active\)" as "$KCR" update --about lf-ok
+    rec_of "$KCR.md" > "$T/$KCR.after"
+    grep -qx 'kind: tool' "$T/$KCR.after" && grep -qx 'runs_on: box' "$T/$KCR.after" &&
+      grep -qx 'about: lf-ok' "$T/$KCR.after" && grep -qx "registered: $kcr_reg" "$T/$KCR.after" &&
+      grep -qx "key: $kcr_key" "$T/$KCR.after" &&
+      ok "and keeps kind, runs_on, key and registered intact" ||
+      no "LF update dropped fields" "$(cat "$T/$KCR.after")"
     # a record left with no key is republished as it is
     tamper "sed -i.bak 's|^key: .*|key: |' mailbox/agents/ka.md && rm -f mailbox/agents/ka.md.bak"
     expect "update republishes a record whose key was removed" 0 "update: ka \(active\)" as ka update --about x
