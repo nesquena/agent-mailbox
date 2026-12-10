@@ -578,20 +578,12 @@ msg_name_raw() {
   esac
   MSG_NAME=$(basename -- "$1")
 }
-# msg_in_inbox <arg>: refuse a path that isn't a bare file name or directly inside your own inbox (including '..' and
-# another agent's inbox), before anything uses MSG_NAME.
+# msg_in_inbox <arg>: a path, rather than a bare file name, must end in your own inbox's <root>/inbox/<me>/<name>, so
+# a path to another agent's inbox is refused before anything uses MSG_NAME
 msg_in_inbox() {
   case "$1" in (*/*) ;; (*) return 0 ;; esac
   need_me
-  case "$1" in (*/) die "not in your inbox: $MSG_NAME (path '$1' isn't in $ROOT/inbox/$ME)" ;; esac
-  case "/$1/" in (*/../*) die "not in your inbox: $MSG_NAME (path '$1' isn't in $ROOT/inbox/$ME)" ;; esac
-  mi_d=${1%/*}
-  [ "$mi_d" = "$ROOT/inbox/$ME" ] || [ "$mi_d" = "./$ROOT/inbox/$ME" ] && return 0
-  [ -n "${M:-}" ] && { [ "$mi_d" = "$M/inbox/$ME" ] || [ "$mi_d" = "${AD_DIR%/}/$ROOT/inbox/$ME" ]; } && return 0
-  if [ -z "${M:-}" ] && [ "$ADAPTER" = dir ] && [ -n "$STORE" ]; then
-    case "$STORE" in (-*) mi_s="./$STORE" ;; (*) mi_s="$STORE" ;; esac
-    [ "$mi_d" = "$mi_s/$ROOT/inbox/$ME" ] || [ "$mi_d" = "${mi_s%/}/$ROOT/inbox/$ME" ] || [ "$mi_d" = "${STORE%/}/$ROOT/inbox/$ME" ] && return 0
-  fi
+  case "/$1" in (*/"$ROOT/inbox/$ME/$MSG_NAME") return 0 ;; esac
   die "not in your inbox: $MSG_NAME (path '$1' isn't in $ROOT/inbox/$ME)"
 }
 # msg_name <arg> [<keep_msg>]: take one message file name from an argument (a bare name or a path to your own inbox,
