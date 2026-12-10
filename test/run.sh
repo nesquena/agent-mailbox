@@ -1014,7 +1014,7 @@ notes.md"'
     tamper "awk '{ printf \"%s\\r\\n\", \$0 }' mailbox/agents/$KCR.md > kcr.tmp && mv kcr.tmp mailbox/agents/$KCR.md"
     rec_of "$KCR.md" > "$T/$KCR.crlf"
     expect "update with --status refuses a CRLF record, naming its path and fix" 1 \
-      "mailbox/agents/$KCR\.md.*LF.*(sed -i|history)" as "$KCR" update --status active --about changed
+      "mailbox/agents/$KCR\.md.*LF.*commit and push the fix.*history" as "$KCR" update --status active --about changed
     rec_of "$KCR.md" > "$T/$KCR.after"
     cmp -s "$T/$KCR.crlf" "$T/$KCR.after" && ok "and leaves the CRLF record byte-identical" ||
       no "update rewrote the CRLF record" "$(cat "$T/$KCR.after")"
