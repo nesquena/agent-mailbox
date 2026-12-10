@@ -640,6 +640,11 @@ EOF_LINKS
 
 # --- signatures ----------------------------------------------------------------------------------------------------
 # verify_file and verify_sig print one word: verified | unsigned | bad | nokey | changed | misrouted
+# hdr_closed <file>: its front-matter opens on line 1 with `---` and closes with `---`, with LF line endings
+# (no CR in the header). Unlike hdr_ok (for messages), it allows unmanaged or duplicate header lines, which update
+# keeps or drops itself
+hdr_closed() { awk -v cr="$CR" 'NR == 1 { if ($0 != "---") exit 1; next } $0 == "---" { c = 1; exit }
+  index($0, cr) { exit 1 } END { exit c ? 0 : 1 }' "$1"; }
 # hdr_ok <file>: its header closes, and every line in it is a plain `key: value` (a key of lowercase letters, digits,
 # _ and -, then a colon), with no key twice: one reading, the one `field` gives
 hdr_ok() { awk 'NR == 1 { if ($0 != "---") exit 1; next } $0 == "---" { c = 1; exit }
@@ -907,6 +912,7 @@ register|update)
     # (one that can't be read stops it before anything is written: its fields would read blank, and the rewrite would
     # drop them, the key and the body)
     record_ok "$ME" || die "'$ME' isn't registered yet (use 'register')"
+    hdr_closed "$rec" || die "can't read the header of $(rel "$rec") (CRLF line endings, or missing opening/closing '---'): convert it to LF line endings (e.g. sed -i 's/\\r\$//' $(rel "$rec")) or restore it from the store's history"
     kind="${kind:-$(field kind "$rec")}"; about="${about:-$(field about "$rec")}"; runs="${runs:-$(field runs_on "$rec")}"
     watchv="${watchv:-$(field watch "$rec")}"; status="${status:-$(field status "$rec")}"
     # (one not passed keeps its value, as it is; an empty one passed clears it)
@@ -974,7 +980,7 @@ register|update)
 }" "$status" "$pub" "$when")
   # update keeps what it doesn't manage (PROTOCOL.md section 2): every other header line, and the text below the
   # header. A field it manages appears once, with its value: a second copy (a key: planted after the agent's own) is
-  # dropped, never signed. A record whose header doesn't open and close is written new, as register does
+  # dropped, never signed (update has already refused a record whose header doesn't open and close with LF '---')
   # (human, env and groups appear only while set: clearing one removes its line)
   if [ "$cmd" = update ] && kept=$(F_name=$ME F_kind=$kind F_about=$about F_runs_on=$runs F_watch=$watchv \
       F_status=$status F_key=$pub F_registered=$when F_human=$human F_env=$envw F_groups=$groups awk '

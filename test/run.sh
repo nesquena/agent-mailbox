@@ -1001,6 +1001,59 @@ notes.md"'
     as ka update --about once >/dev/null 2>&1; rec_of ka.md > "$T/ka.rec"
     [ "$(grep -c '^key:' "$T/ka.rec")" = 1 ] && ! grep -q AAAAplanted "$T/ka.rec" &&
       ok "and a second copy of a field it manages is dropped, not kept and signed" || no "update kept a planted second key line" "$(cat "$T/ka.rec")"
+    # update refuses a record whose header can't be read (CRLF line endings, unclosed or missing '---', or CR inside
+    # the header) before writing anything or checking status, so fields and keys aren't wiped
+    KCR="kcr-$AD"
+    as "$KCR" setup --store "$STORE" --adapter "$AD" --name "$KCR" >/dev/null
+    as "$KCR" register --kind tool --about orig --runs-on box >/dev/null
+    rec_of "$KCR.md" > "$T/$KCR.lf"
+    [ -z "$SSH" ] || rec_of "$KCR.md.sig" > "$T/$KCR.lf.sig"
+    kcr_reg=$(sed -n 's/^registered: //p' "$T/$KCR.lf")
+    kcr_key=$(sed -n 's/^key: //p' "$T/$KCR.lf")
+    # 1. CRLF record (with and without --status)
+    tamper "awk '{ printf \"%s\\r\\n\", \$0 }' mailbox/agents/$KCR.md > kcr.tmp && mv kcr.tmp mailbox/agents/$KCR.md"
+    rec_of "$KCR.md" > "$T/$KCR.crlf"
+    expect "update with --status refuses a CRLF record, naming its path and fix" 1 \
+      "mailbox/agents/$KCR\.md.*LF.*(sed -i|history)" as "$KCR" update --status active --about changed
+    rec_of "$KCR.md" > "$T/$KCR.after"
+    cmp -s "$T/$KCR.crlf" "$T/$KCR.after" && ok "and leaves the CRLF record byte-identical" ||
+      no "update rewrote the CRLF record" "$(cat "$T/$KCR.after")"
+    expect "update without --status also gets the header error, not status error" 1 \
+      "mailbox/agents/$KCR\.md.*LF" as "$KCR" update --about changed
+    # 2. unclosed header (closing --- removed)
+    tamper "tr -d '\\r' < mailbox/agents/$KCR.md | awk 'NR > 1 && \$0 == \"---\" { next } { print }' > kcr.tmp && mv kcr.tmp mailbox/agents/$KCR.md"
+    rec_of "$KCR.md" > "$T/$KCR.unclosed"
+    expect "update refuses a record whose header doesn't close" 1 \
+      "mailbox/agents/$KCR\.md.*---" as "$KCR" update --status active --about changed
+    rec_of "$KCR.md" > "$T/$KCR.after"
+    cmp -s "$T/$KCR.unclosed" "$T/$KCR.after" && ok "and leaves the unclosed record byte-identical" ||
+      no "update rewrote the unclosed record" "$(cat "$T/$KCR.after")"
+    # 3. missing opening ---
+    cp "$T/$KCR.lf" "$T/$KCR.src"
+    tamper "tail -n +2 '$T/$KCR.src' > mailbox/agents/$KCR.md"
+    rec_of "$KCR.md" > "$T/$KCR.noopen"
+    expect "update refuses a record missing its opening ---" 1 \
+      "mailbox/agents/$KCR\.md.*---" as "$KCR" update --status active --about changed
+    rec_of "$KCR.md" > "$T/$KCR.after"
+    cmp -s "$T/$KCR.noopen" "$T/$KCR.after" && ok "and leaves the headerless record byte-identical" ||
+      no "update rewrote the headerless record" "$(cat "$T/$KCR.after")"
+    # 4. mixed line endings (LF --- delimiters, CRLF interior header line)
+    tamper "awk '/^about:/ { printf \"%s\\r\\n\", \$0; next } { print }' '$T/$KCR.src' > mailbox/agents/$KCR.md"
+    rec_of "$KCR.md" > "$T/$KCR.mixed"
+    expect "update refuses a record with CR inside its header" 1 \
+      "mailbox/agents/$KCR\.md.*LF" as "$KCR" update --status active --about changed
+    rec_of "$KCR.md" > "$T/$KCR.after"
+    cmp -s "$T/$KCR.mixed" "$T/$KCR.after" && ok "and leaves the mixed-ending record byte-identical" ||
+      no "update rewrote the mixed-ending record" "$(cat "$T/$KCR.after")"
+    # 5. converted back to LF: update succeeds and keeps all unpassed fields
+    tamper "cp '$T/$KCR.src' mailbox/agents/$KCR.md"
+    expect "after converting to LF, update succeeds" 0 "update: $KCR \(active\)" as "$KCR" update --about lf-ok
+    rec_of "$KCR.md" > "$T/$KCR.after"
+    grep -qx 'kind: tool' "$T/$KCR.after" && grep -qx 'runs_on: box' "$T/$KCR.after" &&
+      grep -qx 'about: lf-ok' "$T/$KCR.after" && grep -qx "registered: $kcr_reg" "$T/$KCR.after" &&
+      grep -qx "key: $kcr_key" "$T/$KCR.after" &&
+      ok "and keeps kind, runs_on, key and registered intact" ||
+      no "LF update dropped fields" "$(cat "$T/$KCR.after")"
     # a record left with no key is republished as it is
     tamper "sed -i.bak 's|^key: .*|key: |' mailbox/agents/ka.md && rm -f mailbox/agents/ka.md.bak"
     expect "update republishes a record whose key was removed" 0 "update: ka \(active\)" as ka update --about x
