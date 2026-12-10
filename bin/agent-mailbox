@@ -579,7 +579,7 @@ msg_name_raw() {
   MSG_NAME=$(basename -- "$1")
 }
 # no_dots <path>: the path without its '.' parts, as git prints paths (a/./b/. is a/b, ./mailbox is mailbox)
-no_dots() { printf '%s\n' "$1" | sed -e ':a' -e 's#/\./#/#' -e 'ta' -e ':b' -e 's#^\./##' -e 'tb' -e 's#/\.$##' -e 's#^\.$##'; }
+no_dots() { printf '%s\n' "$1" | LC_ALL=C sed -e ':a' -e 's#/\./#/#' -e 'ta' -e ':b' -e 's#^\./##' -e 'tb' -e 's#/\.$##' -e 's#^\.$##'; }
 # msg_in_inbox <arg>: a path, rather than a bare file name, must end in your own inbox's <root>/inbox/<me>/<name>
 # ('.' parts aside), so a path to another agent's inbox is refused before anything uses MSG_NAME
 msg_in_inbox() {

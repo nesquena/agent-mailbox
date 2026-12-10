@@ -8331,7 +8331,7 @@ f=$(basename "$(as dr1 list | grep -- '-dr2-h-dr\.md$')")
 w=$(as dr1 watch 1 1 2>/dev/null | grep -- "/$f$")
 expect "watch prints a message path without the root's ./" 0 "^mailbox/inbox/dr1/$f$" printf '%s\n' "$w"
 expect "read takes that path" 0 "^===== " as dr1 read "$w"
-expect "consume refuses another root's inbox/<me>/<file>" 1 "not in your inbox: $f" as dr1 consume "other/inbox/dr1/$f"
+expect "consume refuses a path not ending in <root>/inbox/<me>/<file>" 1 "not in your inbox: $f" as dr1 consume "other/inbox/dr1/$f"
 expect "consume takes the path watch printed" 0 "^consumed$" as dr1 consume "$w"
 for a in dd1 dd2; do as $a setup --store "$T/store-dir" --adapter dir --root ./mailbox --name $a >/dev/null; done
 as dd1 init >/dev/null; for a in dd1 dd2; do as $a register --kind t --about t --no-key >/dev/null 2>&1; done
