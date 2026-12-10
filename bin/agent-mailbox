@@ -578,16 +578,33 @@ msg_name_raw() {
   esac
   MSG_NAME=$(basename -- "$1")
 }
-# msg_name <arg> [<keep_msg>]: take one message file name from an argument (a bare name or a path with no whitespace,
-# such as mailbox/inbox/<me>/<name>), checking it against MSG_RE (valid_msg). Sets MSG_NAME.
+# msg_in_inbox <arg>: refuse a path that isn't a bare file name or directly inside your own inbox (including '..' and
+# another agent's inbox), before anything uses MSG_NAME.
+msg_in_inbox() {
+  case "$1" in (*/*) ;; (*) return 0 ;; esac
+  need_me
+  case "$1" in (*/) die "not in your inbox: $MSG_NAME (path '$1' isn't in $ROOT/inbox/$ME)" ;; esac
+  case "/$1/" in (*/../*) die "not in your inbox: $MSG_NAME (path '$1' isn't in $ROOT/inbox/$ME)" ;; esac
+  mi_d=${1%/*}
+  [ "$mi_d" = "$ROOT/inbox/$ME" ] || [ "$mi_d" = "./$ROOT/inbox/$ME" ] && return 0
+  [ -n "${M:-}" ] && { [ "$mi_d" = "$M/inbox/$ME" ] || [ "$mi_d" = "${AD_DIR%/}/$ROOT/inbox/$ME" ]; } && return 0
+  if [ -z "${M:-}" ] && [ "$ADAPTER" = dir ] && [ -n "$STORE" ]; then
+    case "$STORE" in (-*) mi_s="./$STORE" ;; (*) mi_s="$STORE" ;; esac
+    [ "$mi_d" = "$mi_s/$ROOT/inbox/$ME" ] || [ "$mi_d" = "${mi_s%/}/$ROOT/inbox/$ME" ] || [ "$mi_d" = "${STORE%/}/$ROOT/inbox/$ME" ] && return 0
+  fi
+  die "not in your inbox: $MSG_NAME (path '$1' isn't in $ROOT/inbox/$ME)"
+}
+# msg_name <arg> [<keep_msg>]: take one message file name from an argument (a bare name or a path to your own inbox,
+# with no whitespace, such as mailbox/inbox/<me>/<name>), checking it against MSG_RE (valid_msg). Sets MSG_NAME.
 msg_name() {
   msg_name_raw "$1"
   [ -z "${2:-}" ] || [ "$MSG_NAME" != .keep ] || die "$2"
   valid_msg "$MSG_NAME"
+  msg_in_inbox "$1"
 }
-# msg_name_soft <arg>: like msg_name, for verify's inbox lookup after checking paths on disk and read/watch --except:
-# whitespace still stops the command, while a non-message name returns 1. Sets MSG_NAME.
-msg_name_soft() { msg_name_raw "$1"; matches "$MSG_RE" "$MSG_NAME"; }
+# msg_name_soft <arg>: like msg_name, for read/watch --except: whitespace or a path outside your inbox stops the
+# command, while a non-message name returns 1. Sets MSG_NAME.
+msg_name_soft() { msg_name_raw "$1"; matches "$MSG_RE" "$MSG_NAME" || return 1; msg_in_inbox "$1"; }
 rel() { if [ -n "${AD_DIR:-}" ]; then case $1 in ("$AD_DIR"/*) printf '%s\n' "${1#"$AD_DIR"/}"; return ;; esac; fi; printf '%s\n' "$1"; }
 # secret_file <file>: the file as named, or any link on the way to it, is in ~/.ssh (this HOME's, or the account's own
 # when HOME is elsewhere) or this CLI's config or state folder, or is (or is under) where a link kept in ~/.ssh or the
@@ -841,9 +858,12 @@ case "$cmd" in
 setup)
   store="$STORE" adapter="$ADAPTER" root="$ROOT" branch="$BRANCH" name="${AS:-$(cfg name)}" human=$(cfg human) hset="" seen=""
   while [ $# -gt 0 ]; do
-    misplaced "$1"; [ $# -ge 2 ] || die "$1 needs a value"; once "$1"
+    case "$1" in
+      --store|--adapter|--root|--branch|--name|--human) [ $# -ge 2 ] || die "$1 needs a value"; once "$1" ;;
+      *) unknown "$1" ;;
+    esac
     case "$1" in --store) store=$2 ;; --adapter) adapter=$2 ;; --root) root=$2 ;; --branch) branch=$2 ;;
-                 --name) name=$2 ;; --human) human=$2 hset=1 ;; *) unknown "$1" ;; esac; shift 2
+                 --name) name=$2 ;; --human) human=$2 hset=1 ;; esac; shift 2
   done
   [ -n "$store" ] || die "usage: setup --store <url|path> [--adapter git|dir] [--root <dir>] [--branch <b>] [--name <me>] [--human <h>]"
   [ -z "$name" ] || valid_name "$name"
@@ -891,14 +911,19 @@ register|update)
   rec=$(record "$ME"); kind="" about="" runs="" watchv="" status="" keyfile="" nokey="" force="" seen=""
   human="" envw="" groups="" hset="" eset="" gset=""
   while [ $# -gt 0 ]; do
-    case "$1" in --no-key) nokey=1; shift; continue ;; --force) [ "$cmd" = update ] || unknown "$1"; force=1; shift; continue ;; esac
-    misplaced "$1"; [ $# -ge 2 ] || die "$1 needs a value"; once "$1"
+    case "$1" in
+      --no-key) nokey=1; shift; continue ;;
+      --force) [ "$cmd" = update ] || unknown "$1"; force=1; shift; continue ;;
+      --kind|--about|--runs-on|--watch|--status|--key|--human|--env|--groups)
+        [ $# -ge 2 ] || die "$1 needs a value"; once "$1" ;;
+      *) unknown "$1" ;;
+    esac
     case "$1" in --kind) kind=$2 ;; --about) about=$2 ;; --runs-on) runs=$2 ;; --watch) watchv=$2 ;;
                  --status) status=$2 ;; --key) keyfile=$2 ;;
                  --human) human=$2 hset=1 ;; --env) envw=$2 eset=1 ;;
                  --groups) groups=$(printf '%s\n' "$2" | tr '\t' ' ' | tr -s ' ' | sed 's/^ //; s/ $//') gset=1
                    [ -n "$groups" ] || [ -z "$2" ] || die "--groups takes names separated by spaces, or \"\" to clear them" ;;
-                 *) unknown "$1" ;; esac; shift 2
+    esac; shift 2
   done
   valid_claim --human "$human"; valid_claim --env "$envw"; valid_claim --groups "$groups"
   [ "$cmd" = register ] || [ -z "$keyfile$nokey" ] || die "update can't change a key; see JOIN.md's \"Replacing your key\""
@@ -1102,18 +1127,24 @@ trust)
     echo "pinned $1's current key${fp:+ ($fp)}; mail $1 signed with an earlier key now reads bad, and its holds still count, since this store doesn't require signatures"
   fi ;;
 send)
+  [ $# -lt 1 ] || misplaced "$1"
+  [ $# -lt 2 ] || misplaced "$2"
+  [ $# -lt 3 ] || [ -f "$3" ] || misplaced "$3"
   [ $# -ge 3 ] || die "usage: send <to> <topic> <body.md|-> [--context c] [--in-reply-to file] [--needs text] [--consume file]... [--hold|--release \"<item> <version>\"]"
   to=$1 topic=$2 body=$3; shift 3
   context="" ctx_set="" reply="" reply_raw="" rset="" needs=none consume="" hold="" release="" seen=""
   while [ $# -gt 0 ]; do
-    misplaced "$1"; [ $# -ge 2 ] || die "$1 needs a value"
+    case "$1" in
+      --context|--in-reply-to|--needs|--consume|--hold|--release)
+        [ $# -ge 2 ] || die "$1 needs a value" ;;
+      *) unknown "$1" ;;
+    esac
     case "$1" in (--consume) ;; (--hold|--release) once "$1" "a message carries one hold or release; send one message per item" ;;
       (*) once "$1" ;; esac
     case "$1" in
       --context) context=$2; ctx_set=1 ;; --in-reply-to) reply_raw=$2; rset=1 ;; --needs) needs=$2 ;;
       --consume) msg_name "$2"; c=$MSG_NAME
         case " $consume " in (*" $c "*) ;; (*) consume="${consume:+$consume }$c" ;; esac ;; --hold) hold=$2 ;; --release) release=$2 ;;
-      *) unknown "$1" ;;
     esac; shift 2
   done
   need_me; valid_name "$to"
@@ -1125,8 +1156,8 @@ send)
   [ -n "$hold" ] && [ -n "$release" ] && die "a message records a hold or a release, not both"
   for h in "$hold" "$release"; do [ -z "$h" ] || matches "$ITEM_RE" "$h" || die "a hold or release is \"<item> <version>\", not '$h'"; done
   for v in context:"$context" topic:"$topic" in_reply_to:"$reply" needs:"$needs" hold:"$hold" release:"$release"; do one_line "${v%%:*}" "${v#*:}"; done
-  matches "$NAME_RE" "$topic" || die "topic must be lowercase a-z, 0-9, '.' or '-'"
-  [ -z "$ctx_set" ] || matches "$NAME_RE" "$context" || die "context must be lowercase a-z, 0-9, '.' or '-'"
+  matches "$NAME_RE" "$topic" || die "topic must be a valid name (lowercase a-z, 0-9, '.', '-'; starting with a-z or 0-9, up to 63), not '$topic'"
+  [ -z "$ctx_set" ] || matches "$NAME_RE" "$context" || die "context must be a valid name (lowercase a-z, 0-9, '.', '-'; starting with a-z or 0-9, up to 63), not '$context'"
   [ "$body" = - ] && body=/dev/stdin
   [ "$body" = /dev/stdin ] || [ -f "$body" ] || die "the body must be a file path, or - for stdin"
   # a closed stdin is refused before anything reads it: $(cat) below would open its pipe as fd 0, and bash leaves that
@@ -1428,7 +1459,7 @@ verify)
   # by path, by path in the store, or by message file name in your own inbox (a name only, never a pattern)
   # (by name it's checked as mail to you, so a copy addressed to someone else reads misrouted, as in read)
   f=$1 inb=""; [ -f "$f" ] || f="$AD_DIR/$1"
-  if [ ! -f "$f" ]; then f=""; msg_name_soft "$1" && { need_me; f="$M/inbox/$ME/$MSG_NAME" inb=$ME; }; fi
+  if [ ! -f "$f" ]; then f=""; msg_name_raw "$1"; case "$1" in (*/*) ;; (*) matches "$MSG_RE" "$MSG_NAME" && { need_me; f="$M/inbox/$ME/$MSG_NAME" inb=$ME; } ;; esac; fi
   # (a symlink in the store anywhere along the path, followed as the system follows it, refuses the read however the
   # path is spelled: relative, through .., through another name for the store's folder (a link to it, or a bind mount
   # of the whole store), or through a link outside the store that leads into it. A link is in the store when a folder

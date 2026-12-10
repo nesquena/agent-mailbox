@@ -7985,6 +7985,50 @@ expect "send --consume still accepts a single path without spaces" 0 "^sent " as
 as mw1 send mw2 mc "$T/mw.body" >/dev/null 2>&1; mc=$(as mw2 list | grep -- '-mw1-mc\.md$')
 expect "consume still accepts a single path without spaces" 0 "^consumed$" as mw2 consume "$mc"
 expect "and the inbox is now empty" 3 "no mail" as mw2 list
+# a path outside your own inbox (including .. and another agent's inbox) is refused even when your inbox holds the same
+# file name; bare names and own-inbox paths still work
+as mw1 send mw2 same-1 "$T/mw.body" >/dev/null 2>&1
+same=$(basename "$(as mw2 list | grep -- '-mw1-same-1\.md$')")
+mkdir -p "$T/ws-store/mailbox/inbox/mw1"
+cp "$T/ws-store/mailbox/inbox/mw2/$same" "$T/ws-store/mailbox/inbox/mw1/$same"
+mw1_before=$(as mw1 list 2>/dev/null | wc -l | tr -d ' ')
+expect "consume refuses ../other/<file> even when your inbox holds <file>" 1 "not in your inbox: $same" as mw2 consume "../mw1/$same"
+expect "consume refuses mailbox/inbox/other/<file>" 1 "not in your inbox: $same" as mw2 consume "mailbox/inbox/mw1/$same"
+expect "consume refuses a .. path resolving to your own inbox" 1 "not in your inbox: $same" as mw2 consume "mailbox/inbox/mw2/../mw2/$same"
+expect "consume refuses a trailing slash on an inbox path" 1 "not in your inbox: $same" as mw2 consume "mailbox/inbox/mw2/$same/"
+[ -f "$T/ws-store/mailbox/inbox/mw2/$same" ] && [ -f "$T/ws-store/mailbox/inbox/mw1/$same" ] &&
+  ok "and both files are still there after refused consumes" || no "refused consume removed a file"
+expect "send --consume refuses ../other/<file>" 1 "not in your inbox: $same" as mw2 send mw1 sc-for "$T/mw.body" --consume "../mw1/$same"
+expect "send --consume refuses mailbox/inbox/other/<file>" 1 "not in your inbox: $same" as mw2 send mw1 sc-for2 "$T/mw.body" --consume "mailbox/inbox/mw1/$same"
+expect "send --in-reply-to refuses ../other/<file>" 1 "not in your inbox: $same" as mw2 send mw1 sr-for "$T/mw.body" --in-reply-to "../mw1/$same"
+expect "send --in-reply-to refuses mailbox/inbox/other/<file>" 1 "not in your inbox: $same" as mw2 send mw1 sr-for2 "$T/mw.body" --in-reply-to "mailbox/inbox/mw1/$same"
+expect "watch --except refuses ../other/<file>" 1 "not in your inbox: $same" as mw2 watch 1 1 --except "../mw1/$same"
+expect "verify doesn't fall back to your inbox for a missing ../other/<file>" 1 "no such message \.\./mw1/$same" as mw2 verify "../mw1/$same"
+[ -f "$T/ws-store/mailbox/inbox/mw2/$same" ] && [ -f "$T/ws-store/mailbox/inbox/mw1/$same" ] &&
+  [ "$(as mw1 list 2>/dev/null | wc -l | tr -d ' ')" = "$mw1_before" ] &&
+  ok "refused foreign paths sent and consumed nothing" || no "refused foreign path modified an inbox"
+expect "consume still accepts ./mailbox/inbox/<me>/<file>" 0 "^consumed$" as mw2 consume "./mailbox/inbox/mw2/$same"
+[ ! -e "$T/ws-store/mailbox/inbox/mw2/$same" ] && [ -f "$T/ws-store/mailbox/inbox/mw1/$same" ] &&
+  ok "own-inbox path consumes only your own copy" || no "own-inbox consume didn't leave other copy intact"
+as mw1 send mw2 same-2 "$T/mw.body" >/dev/null 2>&1
+same2=$(basename "$(as mw2 list | grep -- '-mw1-same-2\.md$')")
+expect "consume still accepts a bare file name" 0 "^consumed$" as mw2 consume "$same2"
+as mw1 consume "$same" >/dev/null 2>&1
+# send option parsing: unknown flags, extra positional args, and misplaced --as/--config
+expect "send refuses an unknown option as unknown option" 1 "unknown option --bogus" as mw2 send mw1 opt-u "$T/mw.body" --bogus
+expect "send refuses an extra positional arg as unknown option" 1 "unknown option extra" as mw2 send mw1 opt-e "$T/mw.body" extra
+expect "send refuses a misplaced --as before <to>" 1 "goes before the command" as mw2 send --as mw2 mw1 opt-m "$T/mw.body"
+expect "send refuses a misplaced --config before <to>" 1 "goes before the command" as mw2 send --config /nowhere mw1 opt-m "$T/mw.body"
+expect "send refuses a misplaced --as before <topic>" 1 "goes before the command" as mw2 send mw1 --as mw2 opt-m "$T/mw.body"
+expect "send refuses a misplaced --as after <body>" 1 "goes before the command" as mw2 send mw1 opt-m "$T/mw.body" --as mw2
+# send topic and context validation errors name the 63-char limit and leading-char rule
+t63="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+t64="${t63}a"
+expect "send refuses a 64-char topic, naming the 63-char limit" 1 "up to 63" as mw2 send mw1 "$t64" "$T/mw.body"
+expect "send refuses a leading-dash topic, naming the starting-char rule" 1 "starting with a-z or 0-9.*up to 63" as mw2 send mw1 -lead "$T/mw.body"
+expect "send refuses a 64-char --context, naming the 63-char limit" 1 "context must be .*starting with a-z or 0-9.*up to 63" as mw2 send mw1 ok-ctx "$T/mw.body" --context "$t64"
+expect "send still accepts a 63-char topic" 0 "^sent " as mw2 send mw1 "$t63" "$T/mw.body"
+as mw1 consume "$(basename "$(as mw1 list | grep -- "$t63")")" >/dev/null 2>&1
 # a dir store given by a relative path starting with '-'
 mkdir -p "$T/rel2"
 for a in d1 d2; do (cd "$T/rel2" && HOME="$W/home-$a" "$SH" "$CLI" setup --store -ds --adapter dir --name $a >/dev/null); done

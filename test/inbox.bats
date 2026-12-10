@@ -271,3 +271,21 @@ unreadable() { local f=$1; shift
   [ "$status" -eq 1 ] || { printf 'exit %s\n%s\n' "$status" "$output" >&2; return 1; }
   expect 0 "^agent-mailbox: not in your inbox: 20200101T000024Z-alice-gone\.md \(consumed since read started\)$" printf '%s\n' "$output"
 }
+
+@test "read <file> and read --except refuse a path outside your inbox, even when you hold a file of the same name" {
+  local f=20200101T000001Z-alice-review.md
+  mkdir -p "$T/store/mailbox/inbox/carol"
+  cp "$T/store/mailbox/inbox/bob/$f" "$T/store/mailbox/inbox/carol/$f"
+  expect 1 "not in your inbox: $f" as bob read "../carol/$f"
+  expect 1 "not in your inbox: $f" as bob read "mailbox/inbox/carol/$f"
+  expect 1 "not in your inbox: $f" as bob read "mailbox/inbox/bob/../bob/$f"
+  expect 1 "not in your inbox: $f" as bob read --except "../carol/$f"
+  expect 1 "not in your inbox: $f" as bob read --except "mailbox/inbox/carol/$f"
+  # bare name and own-inbox paths still work
+  expect 0 "^===== mailbox/inbox/bob/$f " as bob read "$f"
+  expect 0 "^===== mailbox/inbox/bob/$f " as bob read "mailbox/inbox/bob/$f"
+  expect 0 "^===== mailbox/inbox/bob/$f " as bob read "./mailbox/inbox/bob/$f"
+  expect 3 "^no mail for bob$" as bob read "$f" --except "mailbox/inbox/bob/$f"
+  [ -f "$T/store/mailbox/inbox/bob/$f" ] && [ -f "$T/store/mailbox/inbox/carol/$f" ]
+  rm -f "$T/store/mailbox/inbox/carol/$f"
+}
