@@ -990,7 +990,7 @@ register|update)
       END { if (!closed) exit 2 }' "$rec"); then record_text=$kept; fi
   paths="$ROOT/agents/$ME.md"
   [ -z "$newkey" ] || one_line key "$newkey"
-  signed="" keyless_unsigned=""
+  signed="" unsigned_warn=""
   if [ -n "$pub" ] && can_sign; then put_signed "$rec" "$record_text" "$pub"; paths="$paths $ROOT/agents/$ME.md.sig"; signed=1
   elif [ "$cmd" = update ] && [ -n "$pub" ]; then
     # the record names a key this machine can't sign with: a strict store refuses before anything is written; elsewhere
@@ -998,17 +998,26 @@ register|update)
     require_sigs && die "this store requires signatures, and this machine can't sign your record (no signing key at ${KEY:-<no key path>}, or no ssh-keygen -Y (OpenSSH 8.1+)): restore the key here, or see JOIN.md's \"Replacing your key\""
     # (the .sig goes first: a run stopped between the two leaves the old record unsigned, never the new one beside a
     # .sig that doesn't match it, and a rerun still sees the change)
-    if ! printf '%s\n' "$record_text" | cmp -s - "$rec"; then keyless_unsigned=1
+    if ! printf '%s\n' "$record_text" | cmp -s - "$rec"; then
+      unsigned_warn="your changed record is written without a signature (no signing key at ${KEY:-<no key path>}, or no ssh-keygen -Y (OpenSSH 8.1+)): run update again where both are, to sign it (or see JOIN.md's \"Replacing your key\")"
       [ ! -d "$rec.sig" ] || die "$(rel "$rec.sig") isn't a file"
       rm -f "$rec.sig"; ! there "$rec.sig" || die "can't remove $(rel "$rec.sig")"
       paths="$paths $ROOT/agents/$ME.md.sig"
     fi
+    put "$rec" "$record_text"
+  elif [ "$cmd" = register ] && [ -n "$pub" ]; then
+    # register --key <pub> on a machine that can't sign (no ssh-keygen -Y, OpenSSH < 8.1): a strict store refuses
+    # before writing the record, .keep or config key line; elsewhere the record is written unsigned with a warning
+    require_sigs && die "this store requires signatures, and ssh-keygen -Y (OpenSSH 8.1+) isn't available here to sign your record: install OpenSSH 8.1+, or register from a machine with it"
+    unsigned_warn="your record is written without a signature (no ssh-keygen -Y (OpenSSH 8.1+)): run update again where OpenSSH 8.1+ is available, to sign it"
     put "$rec" "$record_text"
   else put "$rec" "$record_text"; fi
   # (newkey is set only by register, which has refused a record that's there: the one just written is removed)
   [ -z "$newkey" ] || ( set_cfg key "$newkey" ) ||
     { rm -f "$rec" "$rec.sig"; die "${CONFIG:-<no config path>} couldn't be updated with the key, so nothing was registered: fix that, then run register again"; }
   mkdir -p "$M/inbox/$ME"; [ -f "$M/inbox/$ME/.keep" ] || { new_keep "$M/inbox/$ME/.keep"; paths="$paths $ROOT/inbox/$ME/.keep"; }
+  # warn before ad_commit so a refused push (exit 4, saved locally) still tells the user the record is unsigned
+  [ -z "$unsigned_warn" ] || warn "$unsigned_warn"
   # shellcheck disable=SC2086
   AD_UNCHANGED=; ad_commit "mailbox: $ME ${cmd}s" $paths
   # (the record and its signature are always written again, so a stale or missing one is replaced; when they come out
@@ -1024,10 +1033,7 @@ register|update)
     "your own key" "your record is published; once it can, update records the pin"
   if [ -n "$unchanged" ] && [ -n "$AD_PUBLISHED" ]; then echo "update: nothing new to update for $ME ($status): the earlier change is now published"
   elif [ -n "$unchanged" ]; then echo "update: nothing to update for $ME ($status)"
-  else
-    [ -z "$keyless_unsigned" ] || warn "your changed record is published without a signature (no signing key at ${KEY:-<no key path>}, or no ssh-keygen -Y (OpenSSH 8.1+)): run update again where both are, to sign it (or see JOIN.md's \"Replacing your key\")"
-    echo "$cmd: $ME ($status)${signed:+, signing key $(printf '%s' "$pub" | cut -c1-24)...}"
-  fi ;;
+  else echo "$cmd: $ME ($status)${signed:+, signing key $(printf '%s' "$pub" | cut -c1-24)...}"; fi ;;
 agents)
   # filters: each given must match (a --group each, for several); a field that isn't well formed matches none
   fh="" fe="" fg="" names="" seen=""
