@@ -941,6 +941,59 @@ notes.md"'
       rec_of ka.md.sig > "$T/ka.rec.sig"; printf 'ka %s\n' "$(sed -n 's/^key: //p' "$T/ka.rec")" > "$T/ka.allowed"
       ssh-keygen -Y verify -f "$T/ka.allowed" -I ka -n agent-mailbox -s "$T/ka.rec.sig" < "$T/ka.rec" >/dev/null 2>&1 &&
         ok "and the record's signature covers them" || no "the updated record's signature doesn't verify"
+      # keyless update on a non-strict store: no-op keeps the .sig and verifies; a field change removes the old .sig,
+      # warns unsigned, and omits "signing key" from the output
+      rec_has() { if [ "$AD" = git ]; then git --git-dir="$STORE" cat-file -e "main:mailbox/agents/$1" 2>/dev/null; else [ -e "$STORE/mailbox/agents/$1" ]; fi; }
+      mv "$W/home-ka/.config/agent-mailbox/keys" "$T/ka-keys-ku"
+      ku_noop=$(as ka update --status active 2>&1); ku_rc=$?
+      # (the dir adapter publishes as it writes, so its update says what it wrote, as it does with a key)
+      [ "$ku_rc" = 0 ] && printf '%s\n' "$ku_noop" | grep -Eq '^update: (nothing to update for )?ka \(active\)$' &&
+        ! printf '%s\n' "$ku_noop" | grep -q ', signing key' && ! printf '%s\n' "$ku_noop" | grep -q 'without a signature' &&
+        ok "keyless update with no field change doesn't claim a signing key or warn" ||
+        no "keyless no-op update" "rc=$ku_rc $ku_noop"
+      rec_has ka.md.sig && rec_of ka.md > "$T/ka.noop.md" && rec_of ka.md.sig > "$T/ka.noop.sig" &&
+        ssh-keygen -Y verify -f "$T/ka.allowed" -I ka -n agent-mailbox -s "$T/ka.noop.sig" < "$T/ka.noop.md" >/dev/null 2>&1 &&
+        ok "and leaves the record's .sig intact and verifiable" ||
+        no "keyless no-op update broke .sig" "$(ls -la "$T/ka.noop."* 2>&1)"
+      # a .sig that isn't a file stops a keyless change before the record is written
+      if [ "$AD" = dir ]; then
+        mv "$STORE/mailbox/agents/ka.md.sig" "$T/ka.sig.keep"; mkdir "$STORE/mailbox/agents/ka.md.sig"
+        cp "$STORE/mailbox/agents/ka.md" "$T/ka.before.md"
+        expect "keyless field change with a .sig that isn't a file refuses" 1 "ka.md.sig isn't a file" as ka update --about keyless-dir
+        cmp -s "$T/ka.before.md" "$STORE/mailbox/agents/ka.md" && ok "and leaves the record as it was" ||
+          no "keyless change wrote the record before refusing" "$(cat "$STORE/mailbox/agents/ka.md")"
+        rmdir "$STORE/mailbox/agents/ka.md.sig"; mv "$T/ka.sig.keep" "$STORE/mailbox/agents/ka.md.sig"
+      fi
+      ku_chg=$(as ka update --about keyless-changed 2>&1); ku_rc=$?
+      [ "$ku_rc" = 0 ] && printf '%s\n' "$ku_chg" | grep -q 'update: ka (active)' &&
+        printf '%s\n' "$ku_chg" | grep -q 'published without a signature (no signing key at .*run update again where both are' &&
+        ! printf '%s\n' "$ku_chg" | grep -q ', signing key' &&
+        ok "keyless field change warns the record is unsigned and doesn't claim a signing key" ||
+        no "keyless field change output" "rc=$ku_rc $ku_chg"
+      rec_of ka.md > "$T/ka.chg.md"
+      grep -qx 'about: keyless-changed' "$T/ka.chg.md" && ! rec_has ka.md.sig &&
+        ok "and removes the old .sig, which no longer matches the record, from the store" ||
+        no "keyless field change left stale .sig in store" "$(rec_has ka.md.sig && echo sig-still-present)"
+      mv "$T/ka-keys-ku" "$W/home-ka/.config/agent-mailbox/keys"
+      as ka update --about kept >/dev/null 2>&1
+      # keyless update on a strict store refuses before writing anything, leaving record and .sig byte-identical
+      KUS="$T/strict-ku-$AD" KUA="ksu-$AD"; mkdir -p "$KUS"
+      if [ "$AD" = git ]; then git init -q --bare "$KUS/store.git"; KUST="$KUS/store.git"; else KUST="$KUS/store"; fi
+      as "$KUA" setup --store "$KUST" --adapter "$AD" --name "$KUA" >/dev/null
+      as "$KUA" init --require-signatures >/dev/null
+      as "$KUA" register --kind t --about strict-orig >/dev/null
+      ks_of() { if [ "$AD" = git ]; then git --git-dir="$KUST" show "main:mailbox/agents/$1"; else cat "$KUST/mailbox/agents/$1"; fi; }
+      ks_of "$KUA.md" > "$KUS/before.md"; ks_of "$KUA.md.sig" > "$KUS/before.sig"
+      mv "$W/home-$KUA/.config/agent-mailbox/keys" "$KUS/keys"
+      expect "keyless update on a strict store refuses, naming the key path and fix" 1 \
+        "home-$KUA/\.config/agent-mailbox/keys/$KUA.*(restore.*key|Replacing your key)" as "$KUA" update --about strict-changed
+      ks_of "$KUA.md" > "$KUS/after.md"; ks_of "$KUA.md.sig" > "$KUS/after.sig"
+      cmp -s "$KUS/before.md" "$KUS/after.md" && cmp -s "$KUS/before.sig" "$KUS/after.sig" &&
+        ok "and leaves the strict store's record and .sig byte-identical" ||
+        no "strict keyless update modified record or .sig"
+      expect "keyless no-op update on a strict store also refuses" 1 \
+        "Replacing your key" as "$KUA" update --status active
+      mv "$KUS/keys" "$W/home-$KUA/.config/agent-mailbox/keys"
     fi
     # a field update manages appears once: a second copy, such as a key: planted after the agent's own, is dropped
     printf '%s\n' '/^key: / && !d { print; print "key: ssh-ed25519 AAAAplanted"; d = 1; next }' '{ print }' > "$T/dupkey.awk"
