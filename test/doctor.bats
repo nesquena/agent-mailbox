@@ -859,7 +859,7 @@ EOF
   cmp -s "$T/s-sc.stores" "$STATE/session-stores/s-sc"
 }
 
-@test "watch --also in a session accepts a matching config and equal env overrides, and plain watch is unchanged" {
+@test "watch --also in a session accepts a matching config and equal env overrides, and outside a session is unchanged" {
   local sa="$T/store-sc2-a" sb="$T/store-sc2-b" ca="$T/sc2-a.cfg" cb="$T/sc2-b.cfg"
   "$SH" "$CLI" --config "$ca" setup --store "$sa" --adapter dir --name alice >/dev/null
   "$SH" "$CLI" --config "$ca" init >/dev/null
@@ -882,13 +882,6 @@ EOF
   run env -u CLAUDE_CODE_SESSION_ID AGENT_MAILBOX_SESSION=s-sc2 \
     AGENT_MAILBOX_STORE="$sb" AGENT_MAILBOX_ROOT=mailbox AGENT_MAILBOX_BRANCH=main \
     "$(command -v "$SH")" "$CLI" --config "$cb" watch 1 1 --also
-  [ "$status" -eq 2 ]
-  has '^no mail for alice after 1s$'
-
-  # plain watch (no --also) in a session is unchanged
-  run env -u CLAUDE_CODE_SESSION_ID AGENT_MAILBOX_SESSION=s-sc2-plain \
-    AGENT_MAILBOX_STORE="$sb" \
-    "$(command -v "$SH")" "$CLI" --config "$ca" watch 1 1
   [ "$status" -eq 2 ]
   has '^no mail for alice after 1s$'
 
@@ -933,6 +926,132 @@ EOF
   run env -u CLAUDE_CODE_SESSION_ID -u AGENT_MAILBOX_CONFIG AGENT_MAILBOX_SESSION=s-legacy4 HOME="$T/home-none" \
     AGENT_MAILBOX_STATE="$STATE" AGENT_MAILBOX_STORE="$T/store" AGENT_MAILBOX_ADAPTER=dir \
     "$(command -v "$SH")" "$CLI" --as alice watch 1 1 --also
+  [ "$status" -eq 2 ]
+  has '^no mail for alice after 1s$'
+}
+
+@test "plain watch in a session refuses a config that names another store, root, branch, or adapter (or doesn't exist), without recording session files" {
+  local sa="$T/store-pw-a" sb="$T/store-pw-b" ca="$T/pw-a.cfg" cb="$T/pw-b.cfg" cg="$T/pw-git.cfg"
+  "$SH" "$CLI" --config "$ca" setup --store "$sa" --adapter dir --name alice >/dev/null
+  "$SH" "$CLI" --config "$ca" init >/dev/null
+  "$SH" "$CLI" --config "$ca" register --kind assistant --about "pw a" --no-key >/dev/null
+  env AGENT_MAILBOX_ROOT=alt "$SH" "$CLI" --config "$ca" init >/dev/null
+  env AGENT_MAILBOX_ROOT=alt "$SH" "$CLI" --config "$ca" register --kind assistant --about "pw a alt" --no-key >/dev/null
+  "$SH" "$CLI" --config "$cb" setup --store "$sb" --adapter dir --name alice >/dev/null
+  "$SH" "$CLI" --config "$cb" init >/dev/null
+  "$SH" "$CLI" --config "$cb" register --kind assistant --about "pw b" --no-key >/dev/null
+  printf 'store = %s\nadapter = git\nname = alice\n' "$sb" > "$cg"
+  mkdir -p "$T/pw-home-empty"
+
+  # fresh session (no sessions/ or session-stores/ yet): store, root, branch, adapter, and missing-config mismatches all refuse
+  rm -f "$STATE/session-stores/s-pw-fresh" "$STATE/session-configs/s-pw-fresh" "$STATE/sessions/s-pw-fresh"
+  run env -u CLAUDE_CODE_SESSION_ID AGENT_MAILBOX_SESSION=s-pw-fresh AGENT_MAILBOX_STORE="$sb" \
+    "$(command -v "$SH")" "$CLI" --config "$ca" watch 1 1
+  [ "$status" -eq 1 ]
+  has 'watch in a session would record .*pass --config'
+  has 'setup --store'
+  [ ! -e "$STATE/session-stores/s-pw-fresh" ]
+  [ ! -e "$STATE/session-configs/s-pw-fresh" ]
+  [ ! -e "$STATE/sessions/s-pw-fresh" ]
+
+  run env -u CLAUDE_CODE_SESSION_ID AGENT_MAILBOX_SESSION=s-pw-fresh AGENT_MAILBOX_ROOT=alt \
+    "$(command -v "$SH")" "$CLI" --config "$ca" watch 1 1
+  [ "$status" -eq 1 ]
+  has 'pass --config'
+  [ ! -e "$STATE/session-stores/s-pw-fresh" ]
+
+  run env -u CLAUDE_CODE_SESSION_ID AGENT_MAILBOX_SESSION=s-pw-fresh AGENT_MAILBOX_BRANCH=other \
+    "$(command -v "$SH")" "$CLI" --config "$ca" watch 1 1
+  [ "$status" -eq 1 ]
+  has 'pass --config'
+  [ ! -e "$STATE/session-stores/s-pw-fresh" ]
+
+  run env -u CLAUDE_CODE_SESSION_ID AGENT_MAILBOX_SESSION=s-pw-fresh AGENT_MAILBOX_ADAPTER=dir \
+    "$(command -v "$SH")" "$CLI" --config "$cg" watch 1 1
+  [ "$status" -eq 1 ]
+  has 'pass --config'
+  [ ! -e "$STATE/session-stores/s-pw-fresh" ]
+
+  run env -u CLAUDE_CODE_SESSION_ID -u AGENT_MAILBOX_CONFIG -u XDG_CONFIG_HOME HOME="$T/pw-home-empty" \
+    AGENT_MAILBOX_STATE="$STATE" AGENT_MAILBOX_SESSION=s-pw-fresh \
+    AGENT_MAILBOX_STORE="$sb" AGENT_MAILBOX_ADAPTER=dir AGENT_MAILBOX_NAME=alice \
+    "$(command -v "$SH")" "$CLI" watch 1 1
+  [ "$status" -eq 1 ]
+  has 'pass --config'
+  [ ! -e "$STATE/session-stores/s-pw-fresh" ]
+
+  # already-active modern session: refuses without modifying or dropping the existing session records
+  watched s-pw-active --config "$ca"
+  cp "$STATE/session-stores/s-pw-active" "$T/s-pw-active.stores"
+  cp "$STATE/session-configs/s-pw-active" "$T/s-pw-active.configs"
+  cp "$STATE/sessions/s-pw-active" "$T/s-pw-active.sessions"
+  run env -u CLAUDE_CODE_SESSION_ID AGENT_MAILBOX_SESSION=s-pw-active AGENT_MAILBOX_STORE="$sb" \
+    "$(command -v "$SH")" "$CLI" --config "$ca" watch 1 1
+  [ "$status" -eq 1 ]
+  has 'pass --config'
+  cmp -s "$T/s-pw-active.stores" "$STATE/session-stores/s-pw-active"
+  cmp -s "$T/s-pw-active.configs" "$STATE/session-configs/s-pw-active"
+  cmp -s "$T/s-pw-active.sessions" "$STATE/sessions/s-pw-active"
+}
+
+@test "plain watch exemptions: matching config, minimal defaults, legacy session, hook re-arm, outside session, and no config path all work" {
+  local sa="$T/store-pw2-a" sb="$T/store-pw2-b" ca="$T/pw2-a.cfg" cb="$T/pw2-b.cfg" cm="$T/pw2-min.cfg"
+  "$SH" "$CLI" --config "$ca" setup --store "$sa" --adapter dir --name alice >/dev/null
+  "$SH" "$CLI" --config "$ca" init >/dev/null
+  "$SH" "$CLI" --config "$ca" register --kind assistant --about "pw2 a" --no-key >/dev/null
+  "$SH" "$CLI" --config "$cb" setup --store "$sb" --adapter dir --name alice >/dev/null
+  "$SH" "$CLI" --config "$cb" init >/dev/null
+  "$SH" "$CLI" --config "$cb" register --kind assistant --about "pw2 b" --no-key >/dev/null
+  printf 'store = %s\nadapter = dir\nname = alice\n' "$sb" > "$cm"
+
+  # matching config (with and without equal env overrides)
+  run env -u CLAUDE_CODE_SESSION_ID AGENT_MAILBOX_SESSION=s-pw2-ok \
+    "$(command -v "$SH")" "$CLI" --config "$cb" watch 1 1
+  [ "$status" -eq 2 ]
+  has '^no mail for alice after 1s$'
+
+  run env -u CLAUDE_CODE_SESSION_ID AGENT_MAILBOX_SESSION=s-pw2-ok \
+    AGENT_MAILBOX_STORE="$sb" AGENT_MAILBOX_ROOT=mailbox AGENT_MAILBOX_BRANCH=main AGENT_MAILBOX_ADAPTER=dir \
+    "$(command -v "$SH")" "$CLI" --config "$cb" watch 1 1
+  [ "$status" -eq 2 ]
+  has '^no mail for alice after 1s$'
+
+  # config without root or branch lines (defaults mailbox/main)
+  run env -u CLAUDE_CODE_SESSION_ID AGENT_MAILBOX_SESSION=s-pw2-min \
+    "$(command -v "$SH")" "$CLI" --config "$cm" watch 1 1
+  [ "$status" -eq 2 ]
+  has '^no mail for alice after 1s$'
+
+  # legacy session (sessions/<id> present, no session-stores/<id>): plain watch and hook's --also legacy re-arm both work
+  rm -f "$STATE/session-stores/s-pw2-leg"; echo alice > "$STATE/sessions/s-pw2-leg"; printf '%s' "$ca" > "$STATE/session-configs/s-pw2-leg"
+  run env -u CLAUDE_CODE_SESSION_ID AGENT_MAILBOX_SESSION=s-pw2-leg AGENT_MAILBOX_STORE="$sb" \
+    "$(command -v "$SH")" "$CLI" --config "$ca" --as alice watch 1 1
+  [ "$status" -eq 2 ]
+  has '^no mail for alice after 1s$'
+
+  rm -f "$STATE/session-stores/s-pw2-leg2"; echo alice > "$STATE/sessions/s-pw2-leg2"; printf '%s' "$ca" > "$STATE/session-configs/s-pw2-leg2"
+  run env -u CLAUDE_CODE_SESSION_ID AGENT_MAILBOX_SESSION=s-pw2-leg2 AGENT_MAILBOX_STORE="$sb" \
+    "$(command -v "$SH")" "$CLI" --config "$ca" --as alice watch 1 1 --also
+  [ "$status" -eq 2 ]
+  has '^no mail for alice after 1s$'
+
+  # hook's own re-arm command (AGENT_MAILBOX_SESSION and CLAUDE_CODE_SESSION_ID explicitly cleared)
+  run env AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_STORE="$sb" \
+    "$(command -v "$SH")" "$CLI" --config "$ca" --as alice watch 1 1
+  [ "$status" -eq 2 ]
+  has '^no mail for alice after 1s$'
+
+  # plain watch outside a session
+  run env -u CLAUDE_CODE_SESSION_ID -u AGENT_MAILBOX_SESSION AGENT_MAILBOX_STORE="$sb" \
+    "$(command -v "$SH")" "$CLI" --config "$ca" watch 1 1
+  [ "$status" -eq 2 ]
+  has '^no mail for alice after 1s$'
+
+  # plain watch in a session with no config path (unset HOME/XDG/CONFIG or --config "")
+  run env -u HOME -u XDG_CONFIG_HOME -u AGENT_MAILBOX_CONFIG -u CLAUDE_CODE_SESSION_ID \
+    AGENT_MAILBOX_STATE="$STATE" AGENT_MAILBOX_SESSION=s-pw2-nocfg \
+    AGENT_MAILBOX_STORE="$sb" AGENT_MAILBOX_ADAPTER=dir AGENT_MAILBOX_NAME=alice \
+    "$(command -v "$SH")" "$CLI" watch 1 1
   [ "$status" -eq 2 ]
   has '^no mail for alice after 1s$'
 }
