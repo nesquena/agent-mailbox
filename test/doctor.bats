@@ -859,7 +859,7 @@ EOF
   cmp -s "$T/s-sc.stores" "$STATE/session-stores/s-sc"
 }
 
-@test "watch --also in a session accepts a matching config and equal env overrides, and plain watch is unchanged" {
+@test "watch --also in a session accepts a matching config and equal env overrides, and outside a session is unchanged" {
   local sa="$T/store-sc2-a" sb="$T/store-sc2-b" ca="$T/sc2-a.cfg" cb="$T/sc2-b.cfg"
   "$SH" "$CLI" --config "$ca" setup --store "$sa" --adapter dir --name alice >/dev/null
   "$SH" "$CLI" --config "$ca" init >/dev/null
@@ -882,13 +882,6 @@ EOF
   run env -u CLAUDE_CODE_SESSION_ID AGENT_MAILBOX_SESSION=s-sc2 \
     AGENT_MAILBOX_STORE="$sb" AGENT_MAILBOX_ROOT=mailbox AGENT_MAILBOX_BRANCH=main \
     "$(command -v "$SH")" "$CLI" --config "$cb" watch 1 1 --also
-  [ "$status" -eq 2 ]
-  has '^no mail for alice after 1s$'
-
-  # plain watch (no --also) in a session is unchanged
-  run env -u CLAUDE_CODE_SESSION_ID AGENT_MAILBOX_SESSION=s-sc2-plain \
-    AGENT_MAILBOX_STORE="$sb" \
-    "$(command -v "$SH")" "$CLI" --config "$ca" watch 1 1
   [ "$status" -eq 2 ]
   has '^no mail for alice after 1s$'
 
@@ -935,4 +928,152 @@ EOF
     "$(command -v "$SH")" "$CLI" --as alice watch 1 1 --also
   [ "$status" -eq 2 ]
   has '^no mail for alice after 1s$'
+}
+
+@test "plain watch in a session warns when the recorded config names another store, root, branch, or adapter (or doesn't exist), and still watches" {
+  local sa="$T/store-pw-a" sb="$T/store-pw-b" ca="$T/pw-a.cfg" cb="$T/pw-b.cfg" cg="$T/pw-git.cfg"
+  "$SH" "$CLI" --config "$ca" setup --store "$sa" --adapter dir --name alice >/dev/null
+  "$SH" "$CLI" --config "$ca" init >/dev/null
+  "$SH" "$CLI" --config "$ca" register --kind assistant --about "pw a" --no-key >/dev/null
+  env AGENT_MAILBOX_ROOT=alt "$SH" "$CLI" --config "$ca" init >/dev/null
+  env AGENT_MAILBOX_ROOT=alt "$SH" "$CLI" --config "$ca" register --kind assistant --about "pw a alt" --no-key >/dev/null
+  "$SH" "$CLI" --config "$cb" setup --store "$sb" --adapter dir --name alice >/dev/null
+  "$SH" "$CLI" --config "$cb" init >/dev/null
+  "$SH" "$CLI" --config "$cb" register --kind assistant --about "pw b" --no-key >/dev/null
+  printf 'store = %s\nadapter = git\nname = alice\n' "$sb" > "$cg"
+  mkdir -p "$T/pw-home-empty"
+  local sid_b; sid_b=$(printf '%s' "$sb|mailbox|main" | { sha256sum 2>/dev/null || shasum -a 256; } | cut -c1-16)
+
+  # store override: warns, proceeds, and records session files as on main
+  rm -f "$STATE/session-stores/s-pw-store" "$STATE/session-configs/s-pw-store" "$STATE/sessions/s-pw-store"
+  run env -u CLAUDE_CODE_SESSION_ID AGENT_MAILBOX_SESSION=s-pw-store AGENT_MAILBOX_STORE="$sb" \
+    "$(command -v "$SH")" "$CLI" --config "$ca" watch 1 1
+  [ "$status" -eq 2 ]
+  has 'watch: the wake hook will re-arm this watch with --config .*AGENT_MAILBOX_\*.*pass --config'
+  has '^no mail for alice after 1s$'
+  grep -Eq "^$sid_b alice .*/pw-a\.cfg$" "$STATE/session-stores/s-pw-store"
+  grep -Eq '/pw-a\.cfg$' "$STATE/session-configs/s-pw-store"
+  [ "$(cat "$STATE/sessions/s-pw-store")" = alice ]
+
+  # root override: warns and proceeds
+  rm -f "$STATE/session-stores/s-pw-root" "$STATE/session-configs/s-pw-root" "$STATE/sessions/s-pw-root"
+  run env -u CLAUDE_CODE_SESSION_ID AGENT_MAILBOX_SESSION=s-pw-root AGENT_MAILBOX_ROOT=alt \
+    "$(command -v "$SH")" "$CLI" --config "$ca" watch 1 1
+  [ "$status" -eq 2 ]
+  has 'watch: the wake hook will re-arm this watch with --config '
+  has '^no mail for alice after 1s$'
+
+  # branch override: warns and proceeds
+  rm -f "$STATE/session-stores/s-pw-branch" "$STATE/session-configs/s-pw-branch" "$STATE/sessions/s-pw-branch"
+  run env -u CLAUDE_CODE_SESSION_ID AGENT_MAILBOX_SESSION=s-pw-branch AGENT_MAILBOX_BRANCH=other \
+    "$(command -v "$SH")" "$CLI" --config "$ca" watch 1 1
+  [ "$status" -eq 2 ]
+  has 'watch: the wake hook will re-arm this watch with --config '
+  has '^no mail for alice after 1s$'
+
+  # adapter override: warns and proceeds
+  rm -f "$STATE/session-stores/s-pw-adapter" "$STATE/session-configs/s-pw-adapter" "$STATE/sessions/s-pw-adapter"
+  run env -u CLAUDE_CODE_SESSION_ID AGENT_MAILBOX_SESSION=s-pw-adapter AGENT_MAILBOX_ADAPTER=dir \
+    "$(command -v "$SH")" "$CLI" --config "$cg" watch 1 1
+  [ "$status" -eq 2 ]
+  has 'watch: the wake hook will re-arm this watch with --config '
+  has '^no mail for alice after 1s$'
+
+  # env-only / no config file (HOME set, default config doesn't exist): warns, proceeds, and records as on main
+  rm -f "$STATE/session-stores/s-pw-envonly" "$STATE/session-configs/s-pw-envonly" "$STATE/sessions/s-pw-envonly"
+  run env -u CLAUDE_CODE_SESSION_ID -u AGENT_MAILBOX_CONFIG -u XDG_CONFIG_HOME HOME="$T/pw-home-empty" \
+    AGENT_MAILBOX_STATE="$STATE" AGENT_MAILBOX_SESSION=s-pw-envonly \
+    AGENT_MAILBOX_STORE="$sb" AGENT_MAILBOX_ADAPTER=dir AGENT_MAILBOX_NAME=alice \
+    "$(command -v "$SH")" "$CLI" watch 1 1
+  [ "$status" -eq 2 ]
+  has 'watch: the wake hook will re-arm this watch with --config '
+  has '^no mail for alice after 1s$'
+  grep -Eq "^$sid_b alice .*/pw-home-empty/\.config/agent-mailbox/config$" "$STATE/session-stores/s-pw-envonly"
+  [ "$(cat "$STATE/sessions/s-pw-envonly")" = alice ]
+}
+
+@test "watch prints no config warning for a matching config, minimal defaults, outside a session, the hook's re-arm, or no config path; a legacy session and a first --also warn as plain watch does" {
+  local sa="$T/store-pw2-a" sb="$T/store-pw2-b" ca="$T/pw2-a.cfg" cb="$T/pw2-b.cfg" cm="$T/pw2-min.cfg"
+  "$SH" "$CLI" --config "$ca" setup --store "$sa" --adapter dir --name alice >/dev/null
+  "$SH" "$CLI" --config "$ca" init >/dev/null
+  "$SH" "$CLI" --config "$ca" register --kind assistant --about "pw2 a" --no-key >/dev/null
+  "$SH" "$CLI" --config "$cb" setup --store "$sb" --adapter dir --name alice >/dev/null
+  "$SH" "$CLI" --config "$cb" init >/dev/null
+  "$SH" "$CLI" --config "$cb" register --kind assistant --about "pw2 b" --no-key >/dev/null
+  printf 'store = %s\nadapter = dir\nname = alice\n' "$sb" > "$cm"
+
+  # matching config (with and without equal env overrides)
+  run env -u CLAUDE_CODE_SESSION_ID AGENT_MAILBOX_SESSION=s-pw2-ok \
+    "$(command -v "$SH")" "$CLI" --config "$cb" watch 1 1
+  [ "$status" -eq 2 ]
+  has '^no mail for alice after 1s$'
+  lacks 'the wake hook will re-arm'
+
+  run env -u CLAUDE_CODE_SESSION_ID AGENT_MAILBOX_SESSION=s-pw2-ok \
+    AGENT_MAILBOX_STORE="$sb" AGENT_MAILBOX_ROOT=mailbox AGENT_MAILBOX_BRANCH=main AGENT_MAILBOX_ADAPTER=dir \
+    "$(command -v "$SH")" "$CLI" --config "$cb" watch 1 1
+  [ "$status" -eq 2 ]
+  has '^no mail for alice after 1s$'
+  lacks 'the wake hook will re-arm'
+
+  # config without root or branch lines (defaults mailbox/main)
+  run env -u CLAUDE_CODE_SESSION_ID AGENT_MAILBOX_SESSION=s-pw2-min \
+    "$(command -v "$SH")" "$CLI" --config "$cm" watch 1 1
+  [ "$status" -eq 2 ]
+  has '^no mail for alice after 1s$'
+  lacks 'the wake hook will re-arm'
+
+  # outside a session
+  run env -u CLAUDE_CODE_SESSION_ID -u AGENT_MAILBOX_SESSION AGENT_MAILBOX_STORE="$sb" \
+    "$(command -v "$SH")" "$CLI" --config "$ca" watch 1 1
+  [ "$status" -eq 2 ]
+  has '^no mail for alice after 1s$'
+  lacks 'the wake hook will re-arm'
+
+  # hook's own re-arm command (AGENT_MAILBOX_SESSION and CLAUDE_CODE_SESSION_ID cleared)
+  run env AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_STORE="$sb" \
+    "$(command -v "$SH")" "$CLI" --config "$ca" --as alice watch 1 1
+  [ "$status" -eq 2 ]
+  has '^no mail for alice after 1s$'
+  lacks 'the wake hook will re-arm'
+
+  # legacy session (sessions/<id> present, no session-stores/<id>): a plain watch there records a store line, and the
+  # hook's --also legacy re-arm records one too, so both warn
+  rm -f "$STATE/session-stores/s-pw2-leg"; echo alice > "$STATE/sessions/s-pw2-leg"; printf '%s' "$ca" > "$STATE/session-configs/s-pw2-leg"
+  run env -u CLAUDE_CODE_SESSION_ID AGENT_MAILBOX_SESSION=s-pw2-leg AGENT_MAILBOX_STORE="$sb" \
+    "$(command -v "$SH")" "$CLI" --config "$ca" --as alice watch 1 1
+  [ "$status" -eq 2 ]
+  has '^no mail for alice after 1s$'
+  has 'watch: the wake hook will re-arm this watch with --config '
+
+  rm -f "$STATE/session-stores/s-pw2-leg2"; echo alice > "$STATE/sessions/s-pw2-leg2"; printf '%s' "$ca" > "$STATE/session-configs/s-pw2-leg2"
+  run env -u CLAUDE_CODE_SESSION_ID AGENT_MAILBOX_SESSION=s-pw2-leg2 AGENT_MAILBOX_STORE="$sb" \
+    "$(command -v "$SH")" "$CLI" --config "$ca" --as alice watch 1 1 --also
+  [ "$status" -eq 2 ]
+  has '^no mail for alice after 1s$'
+  has 'watch: the wake hook will re-arm this watch with --config '
+
+  # no config path (unset HOME/XDG/CONFIG and --config "")
+  run env -u HOME -u XDG_CONFIG_HOME -u AGENT_MAILBOX_CONFIG -u CLAUDE_CODE_SESSION_ID \
+    AGENT_MAILBOX_STATE="$STATE" AGENT_MAILBOX_SESSION=s-pw2-nocfg \
+    AGENT_MAILBOX_STORE="$sb" AGENT_MAILBOX_ADAPTER=dir AGENT_MAILBOX_NAME=alice \
+    "$(command -v "$SH")" "$CLI" watch 1 1
+  [ "$status" -eq 2 ]
+  has '^no mail for alice after 1s$'
+  lacks 'the wake hook will re-arm'
+
+  run env -u CLAUDE_CODE_SESSION_ID AGENT_MAILBOX_SESSION=s-pw2-emptycfg \
+    AGENT_MAILBOX_STORE="$sb" AGENT_MAILBOX_ADAPTER=dir AGENT_MAILBOX_NAME=alice \
+    "$(command -v "$SH")" "$CLI" --config "" watch 1 1
+  [ "$status" -eq 2 ]
+  has '^no mail for alice after 1s$'
+  lacks 'the wake hook will re-arm'
+
+  # a first watch --also in a session (no other store lines) records as plain watch does, and warns the same way
+  rm -f "$STATE/session-stores/s-pw2-also" "$STATE/session-configs/s-pw2-also" "$STATE/sessions/s-pw2-also"
+  run env -u CLAUDE_CODE_SESSION_ID AGENT_MAILBOX_SESSION=s-pw2-also AGENT_MAILBOX_STORE="$sb" \
+    "$(command -v "$SH")" "$CLI" --config "$ca" watch 1 1 --also
+  [ "$status" -eq 2 ]
+  has '^no mail for alice after 1s$'
+  has 'watch: the wake hook will re-arm this watch with --config '
 }

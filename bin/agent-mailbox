@@ -215,6 +215,9 @@ case "${1:-help}" in
 esac
 [ -n "$STATE" ] || die "no state folder (set AGENT_MAILBOX_STATE, XDG_STATE_HOME or HOME)"
 cfg() { [ -f "$CONFIG" ] && sed -n "s/^$1[[:space:]]*=[[:space:]]*//p" "$CONFIG" | tail -n 1; }
+# cfg_matches_store: $CONFIG's own store, root, branch and adapter (with the same defaults) name the store in use
+cfg_matches_store() { cs=$(cfg store); cr=$(cfg root); cb=$(cfg branch); ca=$(cfg adapter)
+  [ -n "$cs" ] && [ "$(printf '%s' "$cs|${cr:-mailbox}|${cb:-main}" | sha)" = "$STORE_ID" ] && [ "${ca:-git}" = "$ADAPTER" ]; }
 STORE="${AGENT_MAILBOX_STORE:-$(cfg store)}"
 ADAPTER="${AGENT_MAILBOX_ADAPTER:-$(cfg adapter)}"; ADAPTER="${ADAPTER:-git}"
 ROOT="${AGENT_MAILBOX_ROOT:-$(cfg root)}"; ROOT="${ROOT:-mailbox}"
@@ -1591,9 +1594,16 @@ watch)
       sub(/^[^ ]+ [^ ]+ /, "", c); cf[k] = c } END { for (k in cf) if (cf[k] != "-" && k != ENVIRON["SS_K"]) exit 0; exit 1 }' \
       "$STATE/session-stores/$SESSION" 2>/dev/null; then
     [ -n "$CONFIG" ] || die "watch --also in a session needs this store's config path, so the wake hook can watch it too: pass --config <this store's config> (or set AGENT_MAILBOX_CONFIG)"
-    cs=$(cfg store); cr=$(cfg root); cb=$(cfg branch); ca=$(cfg adapter)
-    [ "$(printf '%s' "$cs|${cr:-mailbox}|${cb:-main}" | sha)" = "$STORE_ID" ] && [ "${ca:-git}" = "$ADAPTER" ] ||
+    cfg_matches_store ||
       die "watch --also in a session would record $CONFIG, which doesn't name this store (its store, root, branch or adapter differ), so the wake hook would watch another store: pass --config with a config file that names this store (for example, one written by 'setup --store <this store>' under another config path)"
+  fi
+  # a watch in a session records its config path, and the wake hook re-arms it with --config <that path> alone: warn if
+  # that config doesn't name this store (or doesn't exist), then carry on, since overrides set in Claude Code's own
+  # environment reach the hook too (an env-only setup works). The hook's own re-arms clear the session, except its
+  # --also re-arm of a session recorded before store lines, which records too
+  if [ -n "$SESSION" ] && [ -n "$CONFIG" ]; then
+    cfg_matches_store ||
+      warn "watch: the wake hook will re-arm this watch with --config $CONFIG, which doesn't name this store (its store, root, branch or adapter differ, or it doesn't exist): that works only if the same AGENT_MAILBOX_* overrides are set in Claude Code's own environment; otherwise pass --config with a config file that names this store"
   fi
   # (the watch itself only peeks and polls, which leave the clone alone, so other commands under this name go ahead;
   # an adapter from before ad_unlock has none)
