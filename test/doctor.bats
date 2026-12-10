@@ -992,7 +992,7 @@ EOF
   [ "$(cat "$STATE/sessions/s-pw-envonly")" = alice ]
 }
 
-@test "plain watch prints no config warning for matching config, minimal defaults, outside session, hook re-arm, legacy session, no config path, or watch --also" {
+@test "watch prints no config warning for a matching config, minimal defaults, outside a session, the hook's re-arm, or no config path; a legacy session and a first --also warn as plain watch does" {
   local sa="$T/store-pw2-a" sb="$T/store-pw2-b" ca="$T/pw2-a.cfg" cb="$T/pw2-b.cfg" cm="$T/pw2-min.cfg"
   "$SH" "$CLI" --config "$ca" setup --store "$sa" --adapter dir --name alice >/dev/null
   "$SH" "$CLI" --config "$ca" init >/dev/null
@@ -1037,20 +1037,21 @@ EOF
   has '^no mail for alice after 1s$'
   lacks 'the wake hook will re-arm'
 
-  # legacy session (sessions/<id> present, no session-stores/<id>): plain watch and hook's --also legacy re-arm
+  # legacy session (sessions/<id> present, no session-stores/<id>): a plain watch there records a store line, and the
+  # hook's --also legacy re-arm records one too, so both warn
   rm -f "$STATE/session-stores/s-pw2-leg"; echo alice > "$STATE/sessions/s-pw2-leg"; printf '%s' "$ca" > "$STATE/session-configs/s-pw2-leg"
   run env -u CLAUDE_CODE_SESSION_ID AGENT_MAILBOX_SESSION=s-pw2-leg AGENT_MAILBOX_STORE="$sb" \
     "$(command -v "$SH")" "$CLI" --config "$ca" --as alice watch 1 1
   [ "$status" -eq 2 ]
   has '^no mail for alice after 1s$'
-  lacks 'the wake hook will re-arm'
+  has 'watch: the wake hook will re-arm this watch with --config '
 
   rm -f "$STATE/session-stores/s-pw2-leg2"; echo alice > "$STATE/sessions/s-pw2-leg2"; printf '%s' "$ca" > "$STATE/session-configs/s-pw2-leg2"
   run env -u CLAUDE_CODE_SESSION_ID AGENT_MAILBOX_SESSION=s-pw2-leg2 AGENT_MAILBOX_STORE="$sb" \
     "$(command -v "$SH")" "$CLI" --config "$ca" --as alice watch 1 1 --also
   [ "$status" -eq 2 ]
   has '^no mail for alice after 1s$'
-  lacks 'the wake hook will re-arm'
+  has 'watch: the wake hook will re-arm this watch with --config '
 
   # no config path (unset HOME/XDG/CONFIG and --config "")
   run env -u HOME -u XDG_CONFIG_HOME -u AGENT_MAILBOX_CONFIG -u CLAUDE_CODE_SESSION_ID \
@@ -1068,11 +1069,11 @@ EOF
   has '^no mail for alice after 1s$'
   lacks 'the wake hook will re-arm'
 
-  # watch --also has its own checks and does not print plain watch's warning
+  # a first watch --also in a session (no other store lines) records as plain watch does, and warns the same way
   rm -f "$STATE/session-stores/s-pw2-also" "$STATE/session-configs/s-pw2-also" "$STATE/sessions/s-pw2-also"
   run env -u CLAUDE_CODE_SESSION_ID AGENT_MAILBOX_SESSION=s-pw2-also AGENT_MAILBOX_STORE="$sb" \
     "$(command -v "$SH")" "$CLI" --config "$ca" watch 1 1 --also
   [ "$status" -eq 2 ]
   has '^no mail for alice after 1s$'
-  lacks 'the wake hook will re-arm'
+  has 'watch: the wake hook will re-arm this watch with --config '
 }
