@@ -1012,7 +1012,7 @@ notes.md"'
         ok "register without --key without ssh-keygen -Y still refuses on a strict store" ||
         no "strict register without --key or -Y" "rc=$rk_rc $rk_snk"
       rk_s=$(PATH="$NOY_BIN:$PATH" as "$RKA" register --kind t --about strict-key --key "$KUS/rk.pub" 2>&1); rk_rc=$?
-      [ "$rk_rc" = 1 ] && printf '%s\n' "$rk_s" | grep -Eq 'requires signatures.*ssh-keygen.*OpenSSH 8\.1\+' &&
+      [ "$rk_rc" = 1 ] && printf '%s\n' "$rk_s" | grep -Eq 'requires signatures.*ssh-keygen.*install OpenSSH 8\.1\+, or register from a machine with it' &&
         ok "register --key without ssh-keygen -Y refuses on a strict store, naming cause and fix" ||
         no "strict register --key without -Y" "rc=$rk_rc $rk_s"
       ! ks_has "mailbox/agents/$RKA.md" && ! ks_has "mailbox/agents/$RKA.md.sig" &&
@@ -1023,7 +1023,7 @@ notes.md"'
       as "$RKB" setup --store "$STORE" --adapter "$AD" --name "$RKB" >/dev/null
       rk_l=$(PATH="$NOY_BIN:$PATH" as "$RKB" register --kind t --about loose-key --key "$KUS/rk.pub" 2>&1); rk_rc=$?
       [ "$rk_rc" = 0 ] && printf '%s\n' "$rk_l" | grep -q "register: $RKB (active)" &&
-        printf '%s\n' "$rk_l" | grep -Eq 'written without a signature.*ssh-keygen -Y.*run update again' &&
+        printf '%s\n' "$rk_l" | grep -Eq 'written without a signature.*ssh-keygen -Y.*run update where both your key and OpenSSH 8\.1\+ are' &&
         ! printf '%s\n' "$rk_l" | grep -q ', signing key' &&
         ok "register --key without ssh-keygen -Y on a non-strict store warns unsigned and omits signing key" ||
         no "non-strict register --key without -Y" "rc=$rk_rc $rk_l"

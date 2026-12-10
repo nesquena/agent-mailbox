@@ -1009,7 +1009,7 @@ register|update)
     # register --key <pub> on a machine that can't sign (no ssh-keygen -Y, OpenSSH < 8.1): a strict store refuses
     # before writing the record, .keep or config key line; elsewhere the record is written unsigned with a warning
     require_sigs && die "this store requires signatures, and ssh-keygen -Y (OpenSSH 8.1+) isn't available here to sign your record: install OpenSSH 8.1+, or register from a machine with it"
-    unsigned_warn="your record is written without a signature (no ssh-keygen -Y (OpenSSH 8.1+)): run update again where OpenSSH 8.1+ is available, to sign it"
+    unsigned_warn="your record is written without a signature (no ssh-keygen -Y (OpenSSH 8.1+)): run update where both your key and OpenSSH 8.1+ are, to sign it"
     put "$rec" "$record_text"
   else put "$rec" "$record_text"; fi
   # (newkey is set only by register, which has refused a record that's there: the one just written is removed)
