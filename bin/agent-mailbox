@@ -934,9 +934,9 @@ init)
     [ -n "$had_a" ] || rmdir "$M/agents" 2>/dev/null || :
     [ -n "$had_m" ] || rmdir "$M" 2>/dev/null || :
   }
-  mkdir -p "$M/agents" 2>/dev/null || { init_undo; die "can't create $(rel "$M/agents/.keep")"; }
+  mkdir -p "$M/agents" || { init_undo; die "can't create $(rel "$M/agents")"; }
   ( new_keep "$M/agents/.keep" ) || { init_undo; exit 1; }
-  mkdir -p "$M/inbox" 2>/dev/null || { init_undo; die "can't create $(rel "$M/inbox/.keep")"; }
+  mkdir -p "$M/inbox" || { init_undo; die "can't create $(rel "$M/inbox")"; }
   ( new_keep "$M/inbox/.keep" ) || { init_undo; exit 1; }
   ours=$(printf -- '---\nprotocol: %s\ntitle: %s\nrequire_signatures: %s\ncreated: %s\n---\n\nThis folder is an agent mailbox. Spec: https://github.com/nesquena/agent-mailbox/blob/main/PROTOCOL.md\n' \
     "$PROTOCOL" "$title" "$req" "$(date -u +%Y-%m-%dT%H:%M:%SZ)")
@@ -1040,7 +1040,7 @@ register|update)
   if require_sigs && [ -z "$pub" ]; then die "this store requires signatures: register with a key"; fi
   when=$(field registered "$rec" 2>/dev/null); [ -n "$when" ] || when=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   no_link "$rec"; no_link "$M/inbox/$ME/.keep"
-  mkdir -p "$M/agents" 2>/dev/null || die "can't create $(rel "$M/agents")"
+  mkdir -p "$M/agents" || die "can't create $(rel "$M/agents")"
   # (human, env and groups are written only when set)
   record_text=$(printf -- '---\nname: %s\nkind: %s\nabout: %s\nruns_on: %s\nwatch: %s\n%s%s%sstatus: %s\nkey: %s\nregistered: %s\n---\n' \
     "$ME" "$kind" "$about" "$runs" "$watchv" "${human:+human: $human
@@ -1071,7 +1071,7 @@ register|update)
     [ -n "$had_keep" ] || rm -f "$M/inbox/$ME/.keep" 2>/dev/null
     [ -n "$had_inb" ] || rmdir "$M/inbox/$ME" 2>/dev/null || :
   }
-  mkdir -p "$M/inbox/$ME" 2>/dev/null || { inb_undo; die "can't create $(rel "$M/inbox/$ME/.keep")"; }
+  mkdir -p "$M/inbox/$ME" || { inb_undo; die "can't create $(rel "$M/inbox/$ME")"; }
   [ -f "$M/inbox/$ME/.keep" ] || { ( new_keep "$M/inbox/$ME/.keep" ) || { inb_undo; exit 1; }; paths="$paths $ROOT/inbox/$ME/.keep"; }
   signed="" unsigned_warn=""
   if [ -n "$pub" ] && can_sign; then

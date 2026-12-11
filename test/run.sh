@@ -7681,7 +7681,7 @@ if [ -n "$SSH" ]; then
     no "a linked temp was published" "$(ls -lA "$N/n2")"
   rm -f "$N"/n2/*.tmp.*
 fi
-# dir register and init clean up (or avoid) partial writes when a later step fails, without raw mkdir stderr
+# dir register and init clean up (or avoid) partial writes when a later step fails
 mkdir -p "$T/ro-probe"; chmod a-w "$T/ro-probe"
 if (true > "$T/ro-probe/p") 2>/dev/null; then rm -f "$T/ro-probe/p"; chmod u+w "$T/ro-probe"
   sk "dir register and init failure cleanup (read-only folders don't stop this user)"
@@ -7694,8 +7694,8 @@ else
   chmod a-w "$T/rc-store/mailbox/inbox"
   out=$(as rc1 register --kind t --about t --no-key 2>&1); rc=$?
   chmod u+w "$T/rc-store/mailbox/inbox"
-  [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "^agent-mailbox: can't create mailbox/inbox/rc1/\.keep" && ! printf '%s\n' "$out" | grep -q "mkdir:" &&
-    ok "dir register with read-only inbox/ stops cleanly without raw mkdir stderr" ||
+  [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "^agent-mailbox: can't create mailbox/inbox/rc1\$" &&
+    ok "dir register with read-only inbox/ stops, saying what it can't create" ||
     no "dir register with read-only inbox/ didn't stop cleanly (exit $rc)" "$out"
   [ ! -e "$T/rc-store/mailbox/agents/rc1.md" ] && [ ! -e "$T/rc-store/mailbox/agents/rc1.md.sig" ] && [ ! -e "$T/rc-store/mailbox/inbox/rc1" ] &&
     ok "and leaves no agent record, .sig, or inbox" ||
@@ -7706,7 +7706,7 @@ else
     chmod a-w "$T/rc-store/mailbox/inbox"
     out=$(as rc2 register --kind t --about t --key "$T/rc2-key.pub" 2>&1); rc=$?
     chmod u+w "$T/rc-store/mailbox/inbox"
-    [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "^agent-mailbox: can't create mailbox/inbox/rc2/\.keep" && ! printf '%s\n' "$out" | grep -q "mkdir:" &&
+    [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "^agent-mailbox: can't create mailbox/inbox/rc2\$" &&
       [ ! -e "$T/rc-store/mailbox/agents/rc2.md" ] && [ ! -e "$T/rc-store/mailbox/agents/rc2.md.sig" ] &&
       ! grep -q '^key =' "$W/home-rc2/.config/agent-mailbox/config" &&
       ok "dir register --key with read-only inbox/ leaves no record, .sig, or config key line" ||
@@ -7733,7 +7733,7 @@ else
   as ic1 setup --store "$T/ic1" --adapter dir --name ic1 >/dev/null
   out=$(as ic1 init 2>&1); rc=$?
   chmod u+w "$T/ic1/mailbox/inbox"
-  [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "^agent-mailbox: can't create mailbox/inbox/\.keep" && ! printf '%s\n' "$out" | grep -q "mkdir:" &&
+  [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "^agent-mailbox: can't create mailbox/inbox/\.keep" &&
     [ ! -e "$T/ic1/mailbox/agents" ] && [ -d "$T/ic1/mailbox/inbox" ] &&
     ok "dir init failing on inbox/.keep removes agents/.keep and agents/ it created" ||
     no "dir init failing on inbox/.keep left partial state (exit $rc)" "$out; mailbox=$(ls -A "$T/ic1/mailbox")"
@@ -7742,9 +7742,10 @@ else
   as ic2 setup --store "$T/ic2" --adapter dir --name ic2 >/dev/null
   out=$(as ic2 init 2>&1); rc=$?
   chmod u+w "$T/ic2/mailbox"
-  [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "^agent-mailbox: can't create mailbox/agents/\.keep" && ! printf '%s\n' "$out" | grep -q "mkdir:" &&
-    ok "dir init with read-only mailbox/ stops cleanly without raw mkdir stderr" ||
-    no "dir init with read-only mailbox/ printed raw mkdir stderr or wrong exit (exit $rc)" "$out"
+  [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "^agent-mailbox: can't create mailbox/agents\$" &&
+    [ ! -e "$T/ic2/mailbox/agents" ] && [ ! -e "$T/ic2/mailbox/inbox" ] &&
+    ok "dir init with read-only mailbox/ stops, saying what it can't create" ||
+    no "dir init with read-only mailbox/ didn't stop cleanly (exit $rc)" "$out"
   # (3c) init failing on store.md removes both .keep files it created, keeping pre-existing agents/ and inbox/
   mkdir -p "$T/ic3/mailbox/agents" "$T/ic3/mailbox/inbox"; chmod a-w "$T/ic3/mailbox"
   as ic3 setup --store "$T/ic3" --adapter dir --name ic3 >/dev/null
