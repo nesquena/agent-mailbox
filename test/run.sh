@@ -7947,6 +7947,19 @@ else
   [ "$rc" = 130 ] && [ "$(cat "$T/sig-rec/mailbox/agents/sgx.md" 2>&1)" = "name: other" ] && [ -d "$T/sig-rec/mailbox/inbox/sgx" ] &&
     ok "dir register stopped by TERM leaves a record another register wrote meanwhile, and its inbox" ||
     no "dir register's cleanup removed another run's record or inbox (exit $rc)" "$out; $(ls -A "$T/sig-rec/mailbox/agents" "$T/sig-rec/mailbox/inbox" 2>&1)"
+  # git register stopped by TERM right after its record lands in the clone exits 130, removes the unpublished record
+  # and inbox from the clone (exercising inb_undo's record removal), and releases its lock
+  git init -q --bare "$T/sig-rec.git"
+  as sgrg0 setup --store "$T/sig-rec.git" --adapter git --name sgrg0 >/dev/null; as sgrg0 init >/dev/null
+  as sgrg setup --store "$T/sig-rec.git" --adapter git --name sgrg >/dev/null
+  out=$(HOME="$W/home-sgrg" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+    AGENT_MAILBOX_NAME= AGENT_MAILBOX_LIB="$ROOTDIR/adapters" "$SH" "$T/cli-rec" register --kind t --about t --no-key 2>&1); rc=$?
+  grec=$(find "$W/home-sgrg/.local/state/agent-mailbox/checkouts" -name 'sgrg.md' 2>/dev/null)
+  ginb=$(find "$W/home-sgrg/.local/state/agent-mailbox/checkouts" -type d -name 'sgrg' 2>/dev/null)
+  glks=$(find "$W/home-sgrg/.local/state/agent-mailbox/locks" -name lock 2>/dev/null)
+  [ "$rc" = 130 ] && [ -z "$grec" ] && [ -z "$ginb" ] && [ -z "$glks" ] &&
+    ok "git register stopped by TERM after writing its record exits 130, removes it from the clone, and unlocks" ||
+    no "git register stopped after its record left clone files or lock (exit $rc)" "rec=[$grec] inb=[$ginb] locks=[$glks] out=[$out]"
 fi
 # a signed register stopped right after signing its record (the record and its signature still temps) removes the temps;
 # once renames start, TERM is ignored across put_signed's move pair and across register --key's set_cfg in this shell
@@ -7956,7 +7969,7 @@ if [ -n "$SSH" ]; then
     { print }
   ' "$CLI" > "$T/cli-sgn"
   awk '
-    /^  rest=\$\( \[ -f "\$CONFIG" \]/ { print "  kill -TERM $$"; print; next }
+    /^  tmp="\$CONFIG\.tmp\.\$\$"$/ { print "  kill -TERM $$"; print; next }
     { print }
   ' "$CLI" > "$T/cli-cfg"
   chmod +x "$T/cli-sgn" "$T/cli-cfg"
@@ -7979,6 +7992,56 @@ if [ -n "$SSH" ]; then
       [ -f "$T/sig-sgn/mailbox/agents/sgk.md" ] && [ -f "$T/sig-sgn/mailbox/agents/sgk.md.sig" ] && [ -f "$T/sig-sgn/mailbox/inbox/sgk/.keep" ] &&
       ok "dir register --key stopped by TERM during set_cfg finishes record and config together with exit 0" ||
       no "dir register --key stopped during set_cfg split config and store (exit $rc)" "$out; cfg=$(cat "$cfg_sgk"); agents=$(ls -A "$T/sig-sgn/mailbox/agents" 2>&1)"
+    # set_cfg refuses an unreadable config (non-root) without wiping its lines, and registers nothing
+    if [ "$(id -u)" != 0 ]; then
+      as sgu0 setup --store "$T/sig-sgn" --adapter dir --name sgu0 >/dev/null
+      cfg_u0="$W/home-sgu0/.config/agent-mailbox/config"
+      chmod 000 "$cfg_u0"
+      out=$(HOME="$W/home-sgu0" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+        AGENT_MAILBOX_STORE="$T/sig-sgn" AGENT_MAILBOX_ADAPTER=dir AGENT_MAILBOX_NAME=sgu0 \
+        AGENT_MAILBOX_LIB="$ROOTDIR/adapters" "$SH" "$CLI" register --kind t --about t --key "$T/k-sgk.pub" 2>&1); rc=$?
+      chmod 600 "$cfg_u0"
+      [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "can't read " &&
+        printf '%s\n' "$out" | grep -q "couldn't be updated with the key, so nothing was registered" &&
+        grep -q '^store = ' "$cfg_u0" && grep -q '^name = sgu0$' "$cfg_u0" && ! grep -q '^key[[:space:]]*=' "$cfg_u0" &&
+        [ -z "$(ls -A "$T/sig-sgn/mailbox/agents" | grep '^sgu0\.')" ] && [ ! -e "$T/sig-sgn/mailbox/inbox/sgu0" ] &&
+        ok "register --key refuses an unreadable config without overwriting it, and registers nothing" ||
+        no "register --key overwrote an unreadable config or left store files (exit $rc)" "$out; cfg=$(cat "$cfg_u0"); agents=$(ls -A "$T/sig-sgn/mailbox/agents" 2>&1)"
+    else
+      sk "register --key unreadable config check (root ignores chmod 000)"
+    fi
+    # set_cfg refuses a symlinked config without replacing the link or mutating its target, and registers nothing
+    as sgl0 setup --store "$T/sig-sgn" --adapter dir --name sgl0 >/dev/null
+    cp "$W/home-sgl0/.config/agent-mailbox/config" "$T/sgl-target.cfg"
+    ln -s "$T/sgl-target.cfg" "$T/sgl-link.cfg"
+    out=$(HOME="$W/home-sgl0" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+      AGENT_MAILBOX_CONFIG="$T/sgl-link.cfg" AGENT_MAILBOX_NAME= AGENT_MAILBOX_LIB="$ROOTDIR/adapters" \
+      "$SH" "$CLI" register --kind t --about t --key "$T/k-sgk.pub" 2>&1); rc=$?
+    [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "is a symlink" &&
+      printf '%s\n' "$out" | grep -q "couldn't be updated with the key, so nothing was registered" &&
+      [ -L "$T/sgl-link.cfg" ] && ! grep -q '^key[[:space:]]*=' "$T/sgl-target.cfg" &&
+      [ -z "$(ls -A "$T/sig-sgn/mailbox/agents" | grep '^sgl0\.')" ] && [ ! -e "$T/sig-sgn/mailbox/inbox/sgl0" ] &&
+      ok "register --key refuses a symlinked config, keeps the link intact, and registers nothing" ||
+      no "register --key replaced a symlinked config or left store files (exit $rc)" "$out; link=$(ls -ld "$T/sgl-link.cfg" 2>&1)"
+    # when set_cfg fails after another register wrote the same name meanwhile, inb_undo leaves that other record alone
+    awk '
+      /\[ -z "\$newkey" \] \|\| set_cfg key "\$newkey"/ { print "  echo \"name: other\" > \"$rec\""; print; next }
+      { print }
+    ' "$CLI" > "$T/cli-cfg-race"
+    chmod +x "$T/cli-cfg-race"
+    if [ "$(grep -c 'name: other' "$T/cli-cfg-race")" != 1 ]; then
+      no "the CLI copy for register --key set_cfg race has its injection in place"
+    else
+      : > "$T/cfg-afile"
+      out=$(HOME="$W/home-sgr3" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+        AGENT_MAILBOX_CONFIG="$T/cfg-afile/config" AGENT_MAILBOX_STORE="$T/sig-sgn" AGENT_MAILBOX_ADAPTER=dir \
+        AGENT_MAILBOX_NAME=sgr3 AGENT_MAILBOX_LIB="$ROOTDIR/adapters" \
+        "$SH" "$T/cli-cfg-race" register --kind t --about t --key "$T/k-sgk.pub" 2>&1); rc=$?
+      [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "couldn't be updated with the key, so nothing was registered" &&
+        [ "$(cat "$T/sig-sgn/mailbox/agents/sgr3.md" 2>&1)" = "name: other" ] && [ -d "$T/sig-sgn/mailbox/inbox/sgr3" ] &&
+        ok "register --key whose set_cfg fails leaves a record another register wrote meanwhile" ||
+        no "register --key set_cfg failure removed another run's record (exit $rc)" "$out; $(ls -A "$T/sig-sgn/mailbox/agents" 2>&1)"
+    fi
   fi
   REAL_MV=$(command -v mv); mkdir -p "$T/mv-mid"
   printf '#!/bin/sh\n"%s" "$@" || exit $?\ncase "$2|$3" in (*.tmp.*.sig|*.md.sig) kill -TERM "$PPID" ;; esac\nexit 0\n' "$REAL_MV" > "$T/mv-mid/mv"
@@ -9377,6 +9440,51 @@ expect "doctor passes once restored to active" 0 "^ok   fs1 is registered and ac
 as fs1 update --status retired >/dev/null
 expect "retired keeps existing wording in need_active_me" 1 "'fs1' \(you\) is retired in this mailbox" as fs1 watch 1 1
 expect "retired keeps existing wording in doctor" 1 "it's retired here" as fs1 doctor
+# a registry record agents/X.md whose name: header names Y is invalid everywhere (not active, no usable key), reported
+# clearly by send/watch/doctor, and repairable by X running update
+T="$W/rec-name"; mkdir -p "$T"
+as rx setup --store "$T/store" --adapter dir --name rx >/dev/null
+as ry setup --store "$T/store" --adapter dir --name ry >/dev/null
+as rx init >/dev/null
+if [ -n "$SSH" ]; then
+  as rx register --kind t --about rx >/dev/null
+  as ry register --kind t --about ry >/dev/null
+  printf 'hello\n' | as rx send ry pre-mismatch - >/dev/null
+  rx_msg=$(as ry list | tail -n 1)
+else
+  as rx register --kind t --about rx --no-key >/dev/null
+  as ry register --kind t --about ry --no-key >/dev/null
+fi
+sed 's/^name: rx$/name: ry/' "$T/store/mailbox/agents/rx.md" > "$T/rx.bad" && mv "$T/rx.bad" "$T/store/mailbox/agents/rx.md"
+expect "send to an agent whose record names another refuses, naming the mismatch" 1 "agents/rx\.md names ry, not rx" \
+  sh -c "printf 'hi\n' | HOME='$W/home-ry' XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= '$SH' '$CLI' send rx ping -"
+expect "send as an agent whose record names another refuses, naming the mismatch" 1 "agents/rx\.md names ry, not rx" \
+  sh -c "printf 'hi\n' | HOME='$W/home-rx' XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= '$SH' '$CLI' send ry ping -"
+expect "watch as an agent whose record names another refuses, naming the mismatch" 1 "agents/rx\.md names ry, not rx" \
+  as rx watch 1 1
+expect "doctor fails on a mismatched record name, naming the mismatch" 1 "agents/rx\.md names ry, not rx" \
+  as rx doctor
+out=$(as ry agents 2>&1)
+printf '%s\n' "$out" | grep -q '^rx(!name)  *active  *t  *no ' && ! printf '%s\n' "$out" | grep -q '^rx(!name)  *SHA256:' &&
+  ok "agents shows mismatched record as rx(!name) with no usable key or fingerprint" ||
+  no "agents showed a usable key or fingerprint for mismatched record" "$out"
+if [ -n "$SSH" ]; then
+  expect "trust refuses a record whose name: doesn't match the file" 1 "'rx' has no registered key" \
+    as ry trust rx
+  expect "verify does not use the key of a record whose name: doesn't match the file" 6 "^nokey$" \
+    as ry verify "$rx_msg"
+fi
+expect "update by X repairs a mismatched record name to X" 0 "^update: rx " as rx update --about fixed
+grep -qx 'name: rx' "$T/store/mailbox/agents/rx.md" &&
+  ok "repaired record now carries name: rx" || no "update didn't repair name: rx" "$(cat "$T/store/mailbox/agents/rx.md")"
+expect "doctor passes once update repairs the record name" 0 "^ok   rx is registered and active$" as rx doctor
+expect "send to X succeeds once update repairs the record name" 0 "^sent " \
+  sh -c "printf 'hi\n' | HOME='$W/home-ry' XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= '$SH' '$CLI' send rx after-fix -"
+# a record whose name: doesn't match its file and whose status is a future one reports the name, not the status
+sed -e 's/^name: fs1$/name: fs2/' -e 's/^status: retired$/status: paused/' "$W/future-status/store/mailbox/agents/fs1.md" > "$W/future-status/fs1.n" &&
+  mv "$W/future-status/fs1.n" "$W/future-status/store/mailbox/agents/fs1.md"
+expect "doctor reports a mismatched name before a future status" 1 "agents/fs1\.md names fs2, not fs1" as fs1 doctor
+expect "watch reports a mismatched name before a future status" 1 "agents/fs1\.md names fs2, not fs1" as fs1 watch 1 1
 }
 section cli-hardening sec_cli_hardening
 sec_dir_name_race() {
