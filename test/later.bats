@@ -159,6 +159,12 @@ marks() { local f; f=$(find "$T/home-$1-$2/.local/state/agent-mailbox/later" -ty
   sed "s/^last_mail [0-9]*/last_mail $old/" "$hf" > "$hf.new" && mv "$hf.new" "$hf"
   # (as if bob last acted long ago: the earlier tests' reads and consumes are recent)
   printf 'last_read 1\n' > "${hf%.health}.activity"
+  # (listing marks, and a later that fails, don't count)
+  as dir bob later >/dev/null 2>&1 || :
+  as dir bob later 20990101T000000Z-alice-gone.md >/dev/null 2>&1 || :
+  as dir bob later --undo "$id1" >/dev/null 2>&1 || :
+  [ "$(cat "${hf%.health}.activity")" = "last_read 1" ] ||
+    { printf 'activity after listing or failing:\n%s\n' "$(cat "${hf%.health}.activity")" >&2; return 1; }
   run as dir bob doctor
   printf '%s\n' "$output" | grep -q "the agent may not have woken" ||
     { printf 'doctor before later (control):\n%s\n' "$output" >&2; return 1; }
@@ -189,6 +195,22 @@ marks() { local f; f=$(find "$T/home-$1-$2/.local/state/agent-mailbox/later" -ty
   expect 0 "^mailbox/inbox/bob/-dash\.md$" as dir bob later
   expect 0 "-dash\.md" as dir bob later --undo -dash.md
   expect 3 "no mail marked for later for bob" as dir bob later
+  # --undo of a name that isn't marked warns and changes nothing; with others marked, those are unmarked
+  expect 1 "not marked for later: $id" as dir bob later --undo "$id"
+  expect 1 "not marked for later: 20990101T000000Z-alice-gone.md" as dir bob later --undo 20990101T000000Z-alice-gone.md
+  expect 0 "$id" as dir bob later "$id"
+  run as dir bob later --undo "$id" -dash.md
+  [ "$status" -eq 0 ] && printf '%s\n' "$output" | grep -qxF "unmarked $id" &&
+    printf '%s\n' "$output" | grep -qF "not marked for later: -dash.md" &&
+    ! printf '%s\n' "$output" | grep -qxF "unmarked -dash.md" ||
+    { printf 'undo of one marked, one not:\n%s\n' "$output" >&2; return 1; }
+  # a folder at the marks path makes marking fail, rather than report a mark it didn't keep
+  local lf; lf=$(find "$T/home-dir-bob/.local/state/agent-mailbox/later" -mindepth 1 -maxdepth 1 -type d | head -n 1)
+  [ -d "$lf" ]
+  mkdir "$lf/bob"
+  expect 1 "can't write" as dir bob later "$id"
+  [ -z "$(ls -A "$lf/bob")" ] || { echo "a temp was left in the folder" >&2; ls -A "$lf/bob" >&2; return 1; }
+  rmdir "$lf/bob"
   rm -f "$T/dir/mailbox/inbox/carol/$id" "$T/dir/mailbox/inbox/bob/-dash.md"
   as dir bob consume "$id" >/dev/null
 }

@@ -9662,7 +9662,8 @@ if [ -n "$p5" ] && hfor "$p5" pid 10 && [ "$(hval last_ok)" = - ]; then
   has "a watcher stuck in its first poll has a record, and doctor says it may be stuck" "^warn it started 3[0-9] min ago, more than 3 polls ago: the watcher may be stuck"
 else no "a watcher stuck in its first poll left no record" "$(ls -l "$R"; cat "$H" 2>&1)"; fi
 rm -f "$T/hangf"; kill_tree "$j5"; wait "$j5" 2>/dev/null
-# stage 3: mail a watcher reported, still waiting 10 minutes later, with nothing read, consumed or sent here since.
+# stage 3: mail a watcher reported, still waiting 10 minutes later, with nothing read, consumed, sent or deferred here
+# since.
 # aged <seconds>: the record's report is made that old; idle: this name's activity, as if it last acted long ago
 aged() { sed "s/^last_mail [0-9]*/last_mail $(( $(date +%s) - $1 ))/" "$H" > "$T/h" && mv "$T/h" "$H"; }
 idle() { printf 'last_read 1\n' > "$A"; }
@@ -9700,7 +9701,7 @@ has "(mail reported again, and unread here, warns again)" "^warn .*; 1 of those 
 as lh1b setup --store "$T/store" --adapter dir --name lh1 >/dev/null
 as lh1b consume "$m2" >/dev/null 2>&1
 lacks "mail consumed elsewhere doesn't warn, even with other mail held here" "may not have woken"
-# where read, consume and send can't record when they ran, doctor says it can't tell, rather than warn
+# where read, consume, send and later can't record when they ran, doctor says it can't tell, rather than warn
 echo m4 | as lh2 send lh1 m4 - >/dev/null 2>&1; m4=$(ls "$T/store/mailbox/inbox/lh1" | grep 'm4\.md$')
 as lh1 watch --except "$m1" 1 10 >/dev/null 2>&1; aged 700; idle
 if [ "$(id -u)" = 0 ]; then sk "doctor with a run/ folder that can't be written (root writes anyway)"
