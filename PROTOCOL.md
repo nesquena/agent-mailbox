@@ -49,7 +49,8 @@ created: <ISO 8601 UTC>
 ---
 <free text>
 ```
-- **Version:** a client must refuse to write to a mailbox whose `protocol` is newer than the versions it supports.
+- **Version:** `protocol` is a positive decimal integer with no leading zero (e.g. `1`, not `0` or `01`); any other
+  value is invalid. A client must refuse to write to a mailbox whose `protocol` is newer than the versions it supports.
 - **`require_signatures: true`:**
   - every registry record must carry a key;
   - clients must not send unsigned mail;

@@ -310,5 +310,5 @@ unreadable() { local f=$1; shift
   [ "$status" -eq 0 ] || { printf 'read exit %s\n%s\n' "$status" "$output" >&2; return 1; }
   printf '%s\n' "$output" | grep -q "^===== mailbox/inbox/bob/$f1 " || { printf 'read missed omitted context:\n%s\n' "$output" >&2; return 1; }
   printf '%s\n' "$output" | grep -q "^===== mailbox/inbox/bob/$f2 " || { printf 'read missed empty context:\n%s\n' "$output" >&2; return 1; }
-  ! printf '%s\n' "$output" | grep -q "proj-x\|proj-y" || { printf 'read matched non-general:\n%s\n' "$output" >&2; return 1; }
+  ! printf '%s\n' "$output" | grep -Eq 'proj-x|proj-y' || { printf 'read matched non-general:\n%s\n' "$output" >&2; return 1; }
 }
