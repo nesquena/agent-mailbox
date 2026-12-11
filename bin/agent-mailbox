@@ -546,8 +546,10 @@ require_sigs() {
   warn "store.md no longer requires signatures; still treating this store as strict (after checking with its owner: trust --relax)"
 }
 record() { printf '%s\n' "$M/agents/$1.md"; }
-# reg_key <record file>: the key the record names, or nothing when it names none or the value isn't a plain key
-reg_key() { rk=$(field key "$1" 2>/dev/null); matches "$KEY_RE" "$rk" && printf '%s\n' "$rk"; }
+# reg_key <record file>: the key the record names, or nothing when its name: doesn't match the file, it names none, or
+# the value isn't a plain key
+reg_key() { [ "$(field name "$1" 2>/dev/null)" = "$(basename "$1" .md)" ] || return 1
+  rk=$(field key "$1" 2>/dev/null); matches "$KEY_RE" "$rk" && printf '%s\n' "$rk"; }
 # fingerprint <public key>: its SHA256 fingerprint, as ssh-keygen -l prints it, for comparing out of band; empty
 # without ssh-keygen. fpnote <public key>: that, or a note when ssh-keygen can't read the key
 fingerprint() { printf '%s\n' "$1" | ssh-keygen -lf - 2>/dev/null | cut -d' ' -f2; }
@@ -564,9 +566,16 @@ record_ok() { ro_r=$(record "$1")
   elif known_absent "$ro_r"; then return 1
   elif [ -e "$ro_r" ]; then die "$(rel "$ro_r") isn't a file${RH:-}"; fi
   die "can't read $(rel "$ro_r"), $1's record${RH:-}"; }
-active() { record_ok "$1" && [ "$(field status "$(record "$1")")" = active ]; }
+# bad_record_name <name>: print "<root>/agents/<name>.md names <other>, not <name>" when its name: doesn't match
+bad_record_name() { br_r=$(record "$1"); [ -f "$br_r" ] || return 1
+  br_n=$(field name "$br_r"); [ "$br_n" != "$1" ] || return 1
+  br_s=$(printf '%s\n' "$br_n" | clean "$CAP")
+  printf '%s names %s, not %s\n' "$(rel "$br_r")" "${br_s:-<none>}" "$1"; }
+active() { record_ok "$1" && [ "$(field name "$(record "$1")")" = "$1" ] && [ "$(field status "$(record "$1")")" = active ]; }
 # you must be active to send or watch; a retired agent is told how to come back
-need_active_me() { active "$ME" && return 0; [ -f "$(record "$ME")" ] && die "'$ME' (you) is retired in this mailbox: run 'update --status active' to come back"
+need_active_me() { active "$ME" && return 0
+  bn=$(bad_record_name "$ME") && die "$bn (run 'update' to fix it)"
+  [ -f "$(record "$ME")" ] && die "'$ME' (you) is retired in this mailbox: run 'update --status active' to come back"
   die "'$ME' (you) isn't registered in this mailbox: register first (JOIN.md)"; }
 # (names are listed one per line, so a name with a line break in it is skipped. An inbox folder that's there and can't
 # be listed, or a mailbox inbox folder that can't, stops the command, never reads as an empty inbox: the callers run this
@@ -1296,7 +1305,7 @@ send)
   ! printf '%s\n' "$text" | LC_ALL=C grep -Eq -- "$PRIVKEY_RE" ||
     die "refusing to send: the body holds a private key's text (a line of its block; never put secrets in mail; to discuss a key, describe it, or send its public half)"
   [ -n "$LOADED" ] || { load_adapter; ad_sync; need_store; }
-  active "$to" || die "'$to' isn't an active agent in this mailbox"
+  active "$to" || { bn=$(bad_record_name "$to") && die "$bn" || die "'$to' isn't an active agent in this mailbox"; }
   need_active_me
   # sign only with the key your registry record names, so what you send verifies; a strict store refuses otherwise
   cs=""; can_sign && cs=1; rk=$(reg_key "$(record "$ME")"); mine=""; [ -z "$cs" ] || mine=$(own_pub); signer=""
@@ -1963,24 +1972,27 @@ doctor)
   # record isn't active (retired) comes back with update, not register, which would refuse it; but only its own agent
   # should, so the hint says so: by key when the record's key and this agent's can be compared, otherwise in words
   # (a record that isn't a file or can't be read is said so, once, rather than leaking record_ok's message from inside this $(...))
-  [ -z "$ME" ] || [ -z "$sok" ] || case $( load_adapter >/dev/null 2>&1 || exit
+  [ -z "$ME" ] || [ -z "$sok" ] || { dstat=$( load_adapter >/dev/null 2>&1 || exit
       if [ -e "$(record "$ME")" ] && [ ! -f "$(record "$ME")" ]; then echo notfile; exit; fi
       [ -z "$(record_ok "$ME" 2>&1 >/dev/null)" ] || { echo unread; exit; }
       if active "$ME"; then echo ok
+      elif bn=$(bad_record_name "$ME"); then printf 'badname:%s\n' "$bn"
       elif [ -f "$(record "$ME")" ]; then
         rk=$(field key "$(record "$ME")"); mk=""; [ -z "$rk" ] || [ ! -f "$KEY" ] || mk=$(own_pub)
         if [ -n "$rk" ] && [ -n "$mk" ]; then [ "$rk" = "$mk" ] && echo mine || echo other
         elif [ -n "$rk" ] && [ -f "$KEY" ]; then echo nopub; else echo retired; fi
-      fi ) in
+      fi )
+    case "$dstat" in
     (ok) echo "ok   $ME is registered and active" ;;
     (notfile) echo "FAIL $ME is registered and active: $ROOT/agents/$ME.md isn't a file"; ok=1 ;;
     (unread) echo "FAIL $ME is registered and active: its record ($ROOT/agents/$ME.md) can't be read here: check its permissions and its folder's"; ok=1 ;;
+    (badname:*) echo "FAIL $ME is registered and active: ${dstat#badname:} (run update to fix it)"; ok=1 ;;
     (mine) echo "FAIL $ME is registered and active: it's retired here; run update --status active to come back"; ok=1 ;;
     (other) echo "FAIL $ME is registered and active: it's another agent's retired name here (its key isn't yours); pick another name"; ok=1 ;;
     (retired) echo "FAIL $ME is registered and active: it's retired here: if it's yours, run update --status active to come back; if not, pick another name"; ok=1 ;;
     (nopub) echo "FAIL $ME is registered and active: it's retired here: if it's yours, restore your key's public half ('ssh-keygen -y -f $KEY > $KEY.pub'), then run update --status active; if not, pick another name"; ok=1 ;;
     (*) echo "FAIL $ME is registered and active: run register"; ok=1 ;;
-  esac
+  esac; }
   # (with its fingerprint, read from this machine: the side an agent's human compares with what others see)
   if [ -n "$KEY" ]; then { [ -f "$KEY" ] && { kf=""; ! have_ssh || kf=$(fpnote "$(own_pub)")
       printf 'ok   signing key at %s%s\n' "$KEY" "${kf:+ ($kf)}"; } || printf 'warn no signing key at %s (mail will be unsigned)\n' "$KEY"; }
