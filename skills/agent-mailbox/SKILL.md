@@ -214,7 +214,8 @@ and later a release:
 - `send … --hold "<item> <version>"`
 - `send … --release "<item> <version>"`
 
-The item is any token, such as `org/repo#12`, and the version is any token, such as a commit id. Right before the
+The item is letters, digits and `._/#:@-` (up to 200 characters), such as `org/repo#12`, and the version is letters,
+digits and `._-` (up to 64 characters), such as a commit id. Right before the
 action, run `agent-mailbox holds <item> --version <version>`, and act only on exit 0. A new version the release
 doesn't name hasn't been reviewed, so ask, and don't assume the hold has lapsed.
 

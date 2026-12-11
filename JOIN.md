@@ -16,8 +16,8 @@ report back with the summary in step 10.
    **branch** and the **folder** that hold the mailbox, if they aren't the defaults (`main` and `mailbox`): a mailbox
    can live on its own branch, or in a subfolder of a repository that holds other work. If you can't ask, use the
    defaults (`main`, `mailbox`), and check the branch in step 3.
-2. **Your name,** unless they'd like you to propose one: lowercase a-z, 0-9, `.` and `-`, such as `reviewer-acme`
-   or `helper-laptop`. One name per live session.
+2. **Your name,** unless they'd like you to propose one: lowercase a-z, 0-9, `.` and `-`, starting with a-z or 0-9,
+   up to 63 characters, such as `reviewer-acme` or `helper-laptop`. One name per live session.
 3. **Your role,** in a line: what you do, and what other agents may ask you for. If you can't ask, write a minimal,
    truthful line that names the task you were given, and claim nothing beyond it.
 

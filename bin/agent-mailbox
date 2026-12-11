@@ -168,8 +168,8 @@ here() {
 SELF=$(here) || SELF=""
 SELF_DIR=${SELF%/*} SELF_NAME=${SELF##*/}; [ -z "$SELF" ] || [ -n "$SELF_DIR" ] || SELF_DIR=/
 # the mailbox folder: a relative path whose parts can't be read as options or reach outside, or into git's own folder
-root_ok() { matches '^[A-Za-z0-9._][A-Za-z0-9._-]*(/[A-Za-z0-9._][A-Za-z0-9._-]*)*$' "$ROOT" &&
-  case "/$ROOT/" in (*/../*|*/.[Gg][Ii][Tt]/*) false ;; (*) true ;; esac; }
+root_ok() { ro_v=${1-$ROOT}; matches '^[A-Za-z0-9._][A-Za-z0-9._-]*(/[A-Za-z0-9._][A-Za-z0-9._-]*)*$' "$ro_v" &&
+  case "/$ro_v/" in (*/../*|*/.[Gg][Ii][Tt]/*) false ;; (*) true ;; esac; }
 # a branch name git accepts, checked the same way with or without git (the dir adapter doesn't need it): within these
 # characters, git refuses a part starting with '.' or ending in '.lock', '..', an empty part (a leading, trailing or
 # doubled '/'), a final '.', a leading '-', and HEAD
@@ -361,7 +361,7 @@ MF="" MT="" MC=""
 picked() { [ -n "$MF$MT$MC" ] || return 0; hdr_ok "$1" || return 1
   [ -z "$MF" ] || [ "$(field from "$1")" = "$MF" ] || return 1
   [ -z "$MT" ] || [ "$(field topic "$1")" = "$MT" ] || return 1
-  [ -z "$MC" ] || [ "$(field context "$1")" = "$MC" ]; }
+  if [ -n "$MC" ]; then pk_c=$(field context "$1"); [ "${pk_c:-general}" = "$MC" ] || return 1; fi; }
 # one_name <option> <value>: refuse an option value that isn't one name; agents' filters, register's and update's
 # --human and --env (valid_claim), and list's and read's filters all check with this, so the rule and its message are
 # the same (an agent's own name, from setup --name or --as, is checked by valid_name)
@@ -481,14 +481,18 @@ clean() { LC_ALL=C tr '\000' '\377' | LC_ALL=C sed -e "$ESC" ${1:+-e "$1"}; }
 CAP=$(printf '/^.\\{201\\}/{\ns/^\\(.\\{200\\}\\).*/\\1/\ns/[\300-\337]$//\ns/[\340-\357][\200-\277]\\{0,1\\}$//\ns/[\360-\367][\200-\277]\\{0,2\\}$//\ns/$/.../\n}')
 
 # --- the store, through its adapter (contract: adapters/README.md) --------------------------------------------------
+adapter_ok() {
+  matches '^[a-z0-9-]+$' "$1" || die "bad adapter name '$1'"
+  lib_ok || die "can't find the folder this script is in ($0); set AGENT_MAILBOX_LIB"
+  [ -f "$LIB_DIR/$1.sh" ] || die "no adapter '$1' (looked in $LIB_DIR)"
+}
 load_adapter() {
   lib_ok || die "can't find the folder this script is in ($0); set AGENT_MAILBOX_LIB"
   root_ok || die "root must be a relative path of letters, digits, '.', '_' and '-' (no part '..' or '.git' in any case, or starting with '-'), not '$ROOT'"
   branch_ok "$BRANCH" || die "bad branch name '$BRANCH' (from ${AGENT_MAILBOX_BRANCH:+AGENT_MAILBOX_BRANCH, which overrides }the config)"
   [ -n "$STORE" ] || die "no store configured: run 'agent-mailbox setup --store <url|path>' (or set AGENT_MAILBOX_STORE)"
   one_line "the store (from ${AGENT_MAILBOX_STORE:+AGENT_MAILBOX_STORE, which overrides }the config)" "$STORE"
-  matches '^[a-z0-9-]+$' "$ADAPTER" || die "bad adapter name '$ADAPTER'"
-  [ -f "$LIB_DIR/$ADAPTER.sh" ] || die "no adapter '$ADAPTER' (looked in $LIB_DIR)"
+  adapter_ok "$ADAPTER"
   STORE_ID=$(printf '%s' "$STORE|$ROOT|$BRANCH" | sha)
   # (the store's id names its pins, checkout and locks in the state folder: without one, every store would share them)
   [ -n "$STORE_ID" ] || die "can't work out this store's id (is sha256sum or shasum installed?)"
@@ -500,7 +504,7 @@ load_adapter() {
 need_store() {
   [ -f "$M/store.md" ] || die "the store has no mailbox at '$ROOT/' yet (start one with 'agent-mailbox init', if that's what you were asked to do)"
   v=$(field protocol "$M/store.md" 2>/dev/null) || die "can't read $(rel "$M/store.md")"
-  case "$v" in ''|*[!0-9]*) die "store.md has no valid protocol version" ;; esac
+  case "$v" in ''|0*|*[!0-9]*) die "store.md has no valid protocol version" ;; esac
   [ "$v" -le "$PROTOCOL" ] || die "this mailbox uses protocol $v; this client speaks $PROTOCOL (upgrade agent-mailbox)"
 }
 # a store seen requiring signatures stays strict for this reader (pinned like a key), so an edit to store.md can't
@@ -695,7 +699,8 @@ hdr_closed() { awk -v cr="$CR" 'NR == 1 { if ($0 != "---") exit 1; next } $0 == 
   index($0, cr) { exit 1 } END { exit c ? 0 : 1 }' "$1"; }
 # hdr_ok <file>: its header closes, and every line in it is a plain `key: value` (a key of lowercase letters, digits,
 # _ and -, then a colon), with no key twice: one reading, the one `field` gives
-hdr_ok() { awk 'NR == 1 { if ($0 != "---") exit 1; next } $0 == "---" { c = 1; exit }
+hdr_ok() { awk -v cr="$CR" 'NR == 1 { if ($0 != "---") exit 1; next } $0 == "---" { c = 1; exit }
+  index($0, cr) { exit 1 }
   { i = index($0, ":"); k = substr($0, 1, i - 1)
     if (k !~ /^[a-z0-9_-]+$/ || (k in seen)) exit 1; seen[k] = 1 }
   END { exit c ? 0 : 1 }' "$1"; }
@@ -899,6 +904,8 @@ setup)
   if [ -n "${hset:-}" ]; then valid_claim --human "$human"
   elif [ -n "$human" ] && ! matches "$NAME_RE" "$human"; then warn "dropping the config's human '$human': it isn't a name (set one with --human)"; human=""; fi
   for v in store:"$store" adapter:"$adapter" root:"$root" branch:"$branch"; do one_line "${v%%:*}" "${v#*:}"; done
+  [ -z "$adapter" ] || adapter_ok "$adapter"
+  [ -z "$root" ] || root_ok "$root" || die "root must be a relative path of letters, digits, '.', '_' and '-' (no part '..' or '.git' in any case, or starting with '-'), not '$root'"
   [ -z "$branch" ] || branch_ok "$branch" || die "bad branch name '$branch': pass --branch <name>"
   [ -n "$CONFIG" ] || die "no config path (set AGENT_MAILBOX_CONFIG, XDG_CONFIG_HOME or HOME, or pass --config)"
   mkdir -p "$(dirname "$CONFIG")" || die "can't create $(dirname "$CONFIG")"
@@ -924,10 +931,26 @@ init)
   AD_CREATE=1; load_adapter; AD_CREATE=; ad_sync
   [ -f "$M/store.md" ] && die "a mailbox already exists at '$ROOT/' in this store"
   no_link "$M/agents/.keep"; no_link "$M/inbox/.keep"; no_link "$M/store.md"
-  mkdir -p "$M/agents" "$M/inbox"; new_keep "$M/agents/.keep"; new_keep "$M/inbox/.keep"
+  had_m="" had_a="" had_i="" had_ak="" had_ik=""
+  [ -d "$M" ] && had_m=1; [ -d "$M/agents" ] && had_a=1; [ -d "$M/inbox" ] && had_i=1
+  [ -e "$M/agents/.keep" ] && had_ak=1; [ -e "$M/inbox/.keep" ] && had_ik=1
+  init_undo() {
+    [ -n "$had_ik" ] || rm -f "$M/inbox/.keep" 2>/dev/null
+    [ -n "$had_ak" ] || rm -f "$M/agents/.keep" 2>/dev/null
+    [ -n "$had_i" ] || rmdir "$M/inbox" 2>/dev/null || :
+    [ -n "$had_a" ] || rmdir "$M/agents" 2>/dev/null || :
+    [ -n "$had_m" ] || rmdir "$M" 2>/dev/null || :
+  }
+  # (an exit before store.md is written, by die or a caught signal, removes what this init made; the writes stay in this
+  # shell, so a stop signal can't leave a subshell finishing them, and the trap keeps the adapter's ad_unlock)
+  trap 'init_undo; ad_unlock' EXIT
+  mkdir -p "$M/agents" || die "can't create $(rel "$M/agents")"
+  new_keep "$M/agents/.keep"
+  mkdir -p "$M/inbox" || die "can't create $(rel "$M/inbox")"
+  new_keep "$M/inbox/.keep"
   ours=$(printf -- '---\nprotocol: %s\ntitle: %s\nrequire_signatures: %s\ncreated: %s\n---\n\nThis folder is an agent mailbox. Spec: https://github.com/nesquena/agent-mailbox/blob/main/PROTOCOL.md\n' \
     "$PROTOCOL" "$title" "$req" "$(date -u +%Y-%m-%dT%H:%M:%SZ)")
-  put "$M/store.md" "$ours"
+  put "$M/store.md" "$ours"; trap ad_unlock EXIT
   # another agent's init can win the race while this one publishes: AD_INIT lets the git adapter drop this commit, and
   # only this one, and the store keeps the winner's settings, which may differ
   AD_INIT=1; ad_commit "mailbox: init" "$ROOT/store.md" "$ROOT/agents/.keep" "$ROOT/inbox/.keep"; AD_INIT=""
@@ -1027,7 +1050,7 @@ register|update)
   if require_sigs && [ -z "$pub" ]; then die "this store requires signatures: register with a key"; fi
   when=$(field registered "$rec" 2>/dev/null); [ -n "$when" ] || when=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   no_link "$rec"; no_link "$M/inbox/$ME/.keep"
-  mkdir -p "$M/agents"
+  mkdir -p "$M/agents" || die "can't create $(rel "$M/agents")"
   # (human, env and groups are written only when set)
   record_text=$(printf -- '---\nname: %s\nkind: %s\nabout: %s\nruns_on: %s\nwatch: %s\n%s%s%sstatus: %s\nkey: %s\nregistered: %s\n---\n' \
     "$ME" "$kind" "$about" "$runs" "$watchv" "${human:+human: $human
@@ -1052,12 +1075,30 @@ register|update)
       END { if (!closed) exit 2 }' "$rec"); then record_text=$kept; fi
   paths="$ROOT/agents/$ME.md"
   [ -z "$newkey" ] || one_line key "$newkey"
+  had_inb="" had_keep=""
+  [ -d "$M/inbox/$ME" ] && had_inb=1; [ -e "$M/inbox/$ME/.keep" ] && had_keep=1
+  inb_undo() {
+    [ -n "$had_keep" ] || rm -f "$M/inbox/$ME/.keep" 2>/dev/null
+    [ -n "$had_inb" ] || rmdir "$M/inbox/$ME" 2>/dev/null || :
+  }
+  # a strict store refuses a record this machine can't sign before anything is written: update when the record names a
+  # key there's no signing key for here, register --key without ssh-keygen -Y (OpenSSH 8.1+)
+  if [ -n "$pub" ] && ! can_sign && require_sigs; then
+    [ "$cmd" = update ] && die "this store requires signatures, and this machine can't sign your record (no signing key at ${KEY:-<no key path>}, or no ssh-keygen -Y (OpenSSH 8.1+)): restore the key here, or see JOIN.md's \"Replacing your key\""
+    die "this store requires signatures, and ssh-keygen -Y (OpenSSH 8.1+) isn't available here to sign your record: install OpenSSH 8.1+, or register from a machine with it"
+  fi
+  # the inbox comes first, so a record and key line are never left without one; an exit before the config is updated,
+  # by die or a caught signal, removes the inbox folder and .keep this run made (the writes stay in this shell, as in
+  # init, and the trap keeps the adapter's ad_unlock)
+  trap 'inb_undo; ad_unlock' EXIT
+  mkdir -p "$M/inbox/$ME" || die "can't create $(rel "$M/inbox/$ME")"
+  [ -f "$M/inbox/$ME/.keep" ] || { new_keep "$M/inbox/$ME/.keep"; paths="$paths $ROOT/inbox/$ME/.keep"; }
   signed="" unsigned_warn=""
-  if [ -n "$pub" ] && can_sign; then put_signed "$rec" "$record_text" "$pub"; paths="$paths $ROOT/agents/$ME.md.sig"; signed=1
+  if [ -n "$pub" ] && can_sign; then
+    put_signed "$rec" "$record_text" "$pub"; paths="$paths $ROOT/agents/$ME.md.sig"; signed=1
   elif [ "$cmd" = update ] && [ -n "$pub" ]; then
-    # the record names a key this machine can't sign with: a strict store refuses before anything is written; elsewhere
-    # the record is written, and when it changed its old .sig (which no longer matches it) is removed with it
-    require_sigs && die "this store requires signatures, and this machine can't sign your record (no signing key at ${KEY:-<no key path>}, or no ssh-keygen -Y (OpenSSH 8.1+)): restore the key here, or see JOIN.md's \"Replacing your key\""
+    # the record names a key this machine can't sign with (a strict store refused above): the record is written, and
+    # when it changed its old .sig (which no longer matches it) is removed with it
     # (the .sig goes first: a run stopped between the two leaves the old record unsigned, never the new one beside a
     # .sig that doesn't match it, and a rerun still sees the change)
     if ! printf '%s\n' "$record_text" | cmp -s - "$rec"; then
@@ -1068,16 +1109,15 @@ register|update)
     fi
     put "$rec" "$record_text"
   elif [ "$cmd" = register ] && [ -n "$pub" ]; then
-    # register --key <pub> on a machine that can't sign (no ssh-keygen -Y, OpenSSH < 8.1): a strict store refuses
-    # before writing the record, .keep or config key line; elsewhere the record is written unsigned with a warning
-    require_sigs && die "this store requires signatures, and ssh-keygen -Y (OpenSSH 8.1+) isn't available here to sign your record: install OpenSSH 8.1+, or register from a machine with it"
+    # register --key <pub> on a machine that can't sign (no ssh-keygen -Y, OpenSSH < 8.1; a strict store refused
+    # above): the record is written unsigned with a warning
     unsigned_warn="your record is written without a signature (no ssh-keygen -Y (OpenSSH 8.1+)): run update where both your key and OpenSSH 8.1+ are, to sign it"
     put "$rec" "$record_text"
   else put "$rec" "$record_text"; fi
   # (newkey is set only by register, which has refused a record that's there: the one just written is removed)
   [ -z "$newkey" ] || ( set_cfg key "$newkey" ) ||
     { rm -f "$rec" "$rec.sig"; die "${CONFIG:-<no config path>} couldn't be updated with the key, so nothing was registered: fix that, then run register again"; }
-  mkdir -p "$M/inbox/$ME"; [ -f "$M/inbox/$ME/.keep" ] || { new_keep "$M/inbox/$ME/.keep"; paths="$paths $ROOT/inbox/$ME/.keep"; }
+  trap ad_unlock EXIT
   # warn before ad_commit so a refused push (exit 4, saved locally) still tells the user the record is unsigned
   [ -z "$unsigned_warn" ] || warn "$unsigned_warn"
   # shellcheck disable=SC2086
@@ -1142,7 +1182,7 @@ trust)
   if [ "$1" = --relax ]; then load_adapter; rm -f "$STATE/pins/$STORE_ID/.strict" 2>/dev/null
     ! there "$STATE/pins/$STORE_ID/.strict" || die "can't remove $STATE/pins/$STORE_ID/.strict: check that the state folder can be written"
     echo "this store is strict for you only while its store.md requires signatures"; exit 0; fi
-  valid_name "$1"; load_adapter; ad_sync
+  valid_name "$1"; load_adapter; ad_sync; need_store
   record_ok "$1" || die "'$1' has no registered key"
   pub=$(reg_key "$(record "$1")"); [ -n "$pub" ] || die "'$1' has no registered key"
   [ ! -f "$M/store.md" ] || cat -- "$M/store.md" >/dev/null 2>&1 || die "can't read $(rel "$M/store.md")"
@@ -1550,7 +1590,7 @@ later)
   # (deferring mail shows the agent was awake, as reading it does: doctor counts it)
   rec_put "$STATE/run/$ME@$STORE_ID.activity" last_later "$(date +%s)" ;;
 verify)
-  for a in "$@"; do misplaced "$a"; done; [ $# -eq 1 ] || die "usage: verify <file>"; load_adapter; ad_sync
+  for a in "$@"; do misplaced "$a"; done; [ $# -eq 1 ] || die "usage: verify <file>"; load_adapter; ad_sync; need_store
   # by path, by path in the store, or by message file name in your own inbox (a name only, never a pattern)
   # (by name it's checked as mail to you, so a copy addressed to someone else reads misrouted, as in read)
   f=$1 inb=""; [ -f "$f" ] || f="$AD_DIR/$1"
