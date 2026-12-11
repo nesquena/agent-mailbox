@@ -496,7 +496,7 @@ load_adapter() {
   STORE_ID=$(printf '%s' "$STORE|$ROOT|$BRANCH" | sha)
   # (the store's id names its pins, checkout and locks in the state folder: without one, every store would share them)
   [ -n "$STORE_ID" ] || die "can't work out this store's id (is sha256sum or shasum installed?)"
-  # default no-op so adapters written before ad_unlock was added work with EXIT traps; the adapter's own definition wins
+  # (an adapter from before ad_unlock has none: this no-op stands in, and an adapter's own definition replaces it)
   ad_unlock() { :; }
   # shellcheck source=/dev/null
   . "$LIB_DIR/$ADAPTER.sh"
@@ -1778,9 +1778,8 @@ watch)
         warn "watch: the wake hook will re-arm this watch with --config $CONFIG, which doesn't name this store (its store, root, branch or adapter differ, or it doesn't exist): that works only if the same AGENT_MAILBOX_* overrides are set in Claude Code's own environment; otherwise pass --config with a config file that names this store"
     fi
   fi
-  # (the watch itself only peeks and polls, which leave the clone alone, so other commands under this name go ahead;
-  # an adapter from before ad_unlock has none)
-  ! command -v ad_unlock >/dev/null 2>&1 || ad_unlock
+  # (the watch itself only peeks and polls, which leave the clone alone, so other commands under this name go ahead)
+  ad_unlock
   # the session marker lets `send` find your name in shells without exports; the pid file lets a harness hook check
   # that this watcher is alive (hooks/claude-watch-guard.sh). The config path, made physical as the key's is (or just
   # absolute, if its folder can't be reached), goes in a folder of its own (session-configs/), so that hook's re-arm
