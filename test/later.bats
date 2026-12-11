@@ -150,6 +150,34 @@ marks() { local f; f=$(find "$T/home-$1-$2/.local/state/agent-mailbox/later" -ty
   expect 3 "no mail marked for later for bob" as dir bob later
 }
 
+@test "a marks file edited by hand (a blank or stray last line) still reads" {
+  run as dir alice send bob h1 "$T/body.md"; id1=$(sent_id "$output")
+  run as dir alice send bob h2 "$T/body.md"; id2=$(sent_id "$output")
+  as dir bob later "$id1" >/dev/null
+  local f; f=$(find "$T/home-dir-bob/.local/state/agent-mailbox/later" -type f ! -name '.*')
+  for tail in '' 'not a message name'; do
+    printf '%s\n' "$tail" >> "$f"
+    expect 0 "^mailbox/inbox/bob/$id1$" as dir bob later
+    expect 0 "marked for later: $id2" as dir bob later "$id2"
+    expect 0 "unmarked $id2" as dir bob later --undo "$id2"
+  done
+  as dir bob consume "$id1" "$id2" >/dev/null
+  expect 3 "no mail marked for later for bob" as dir bob later
+}
+
+@test "--undo leaves a name that wasn't marked in the session's wake list" {
+  run as dir alice send bob w1 "$T/body.md"; id1=$(sent_id "$output")
+  run as dir alice send bob w2 "$T/body.md"; id2=$(sent_id "$output")
+  as dir bob later "$id1" >/dev/null
+  local sid; sid=$(basename "$(find "$T/home-dir-bob/.local/state/agent-mailbox/later" -mindepth 1 -maxdepth 1 -type d)")
+  local wd="$T/home-dir-bob/.local/state/agent-mailbox/rewake/bob/sess-w@$sid"
+  mkdir -p "$wd"; printf '%s\n%s\n' "$id1" "$id2" > "$wd/woke"
+  run env AGENT_MAILBOX_SESSION=sess-w HOME="$T/home-dir-bob" AGENT_MAILBOX_NAME= "$SH" "$CLI" later --undo "$id1" "$id2"
+  [ "$status" -eq 0 ] || { printf 'undo got (%s):\n%s\n' "$status" "$output" >&2; return 1; }
+  [ "$(cat "$wd/woke")" = "$id2" ] || { printf 'woke after undo:\n%s\n' "$(cat "$wd/woke")" >&2; return 1; }
+  as dir bob consume "$id1" "$id2" >/dev/null
+}
+
 @test "doctor counts later as activity, so deferred mail doesn't read as an agent that didn't wake" {
   run as dir alice send bob d1 "$T/body.md"; id1=$(sent_id "$output")
   expect 0 "$id1" as dir bob watch 1 1
