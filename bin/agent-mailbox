@@ -70,6 +70,9 @@ set +e +f +C +m
 (set +o pipefail) 2>/dev/null && set +o pipefail
 (set +o keyword) 2>/dev/null && set +o keyword
 (shopt -u failglob) 2>/dev/null && shopt -u failglob nullglob dotglob nocaseglob 2>/dev/null
+# the C locale for everything this runs: bracket ranges such as [a-z] in its checks match ASCII bytes only (some
+# locales' collation puts uppercase letters or other bytes inside them), and text is handled byte by byte
+LC_ALL=C; export LC_ALL
 VERSION=0.1.7
 # (set only by init and watch around their adapter calls: never taken from the environment)
 AD_INIT= AD_CREATE= AD_STOP_ON_SIG=
