@@ -8,11 +8,25 @@ AD_HISTORY=current
 # writes into AD_DIR land directly in the store, without waiting for ad_commit
 AD_IN_PLACE=1
 
+# ad_known_absent <path>: 0 when <path> is known not to exist (its folder can be searched, or is absent under a
+# searchable ancestor); 1 when it exists (including a dangling link) or its absence can't be confirmed
+ad_known_absent() {
+  ak_p=$1
+  while :; do
+    [ ! -e "$ak_p" ] && [ ! -L "$ak_p" ] || return 1
+    ak_d=$(dirname -- "$ak_p")
+    ( CDPATH= cd -P -- "$ak_d" ) 2>/dev/null && return 0
+    [ "$ak_d" != "$ak_p" ] || return 1
+    ak_p=$ak_d
+  done
+}
 ad_open() {
   # a relative store path starting with '-' would be read as an option by mkdir and find
   case "$STORE" in (-*) AD_DIR="./$STORE" ;; (*) AD_DIR="$STORE" ;; esac
   if [ ! -d "$AD_DIR" ]; then
-    if [ -n "${AD_CREATE:-}" ]; then mkdir -p "$AD_DIR" || die "can't create the store folder $AD_DIR"
+    if [ -e "$AD_DIR" ] || [ -L "$AD_DIR" ]; then die "$AD_DIR isn't a folder"
+    elif ! ad_known_absent "$AD_DIR"; then die "can't access the store folder $AD_DIR"
+    elif [ -n "${AD_CREATE:-}" ]; then mkdir -p "$AD_DIR" 2>/dev/null || die "can't create the store folder $AD_DIR"
     else die "the store folder $AD_DIR doesn't exist (run 'agent-mailbox init' to create it, if that's what you were asked to do)"; fi
   fi
 }
@@ -51,14 +65,20 @@ ad_peek() { [ -f "$AD_DIR/$ROOT/store.md" ] || return 1; pl=""
 }*" 2>/dev/null) ||
       pl=$(CDPATH= cd -P -- "$AD_DIR" 2>/dev/null && find "$1" -maxdepth 1 -type f ! -name "*${NL:-
 }*" 2>/dev/null) || return 1
-  elif [ ! -e "$AD_DIR/$1" ]; then
-    ( CDPATH= cd -P -- "$AD_DIR/$(dirname -- "$1")" ) 2>/dev/null || [ ! -e "$AD_DIR/$(dirname -- "$1")" ] || return 1
+  elif ad_known_absent "$AD_DIR/$1"; then :
   else return 1; fi
   [ -f "$AD_DIR/$ROOT/store.md" ] || return 1
   [ -z "$pl" ] || printf '%s\n' "$pl" | LC_ALL=C sort; }
 # (a failed peek is the `! !` row, never fewer rows: holds then stops rather than read a gone store as an empty one)
 ad_history() { p=$(ad_peek "$1") || { echo '! !'; return 0; }
   [ -z "$p" ] || printf '%s\n' "$p" | while IFS= read -r l; do printf '%s %s\n' - "$l"; done; }
-# (a plain file only: a link is no file of the store's, as read and verify also hold. 1: no such file; 2: it's there,
-# and can't be read)
-ad_show() { [ -f "$AD_DIR/$2" ] && [ ! -L "$AD_DIR/$2" ] || return 1; cat "$AD_DIR/$2" 2>/dev/null || return 2; }
+# (a plain file only: a link is no file of the store's, as read and verify also hold. 1: no such file, or not a plain
+# file; 2: it's there and can't be read, or its folder can't be searched to tell whether it's there)
+ad_show() {
+  as_p="$AD_DIR/$2"
+  if [ -L "$as_p" ]; then return 1; fi
+  if [ -f "$as_p" ]; then cat -- "$as_p" 2>/dev/null || return 2; return 0; fi
+  [ -e "$as_p" ] && return 1
+  ad_known_absent "$as_p" && return 1
+  return 2
+}

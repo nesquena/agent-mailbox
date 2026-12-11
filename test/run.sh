@@ -9798,6 +9798,55 @@ printf '#!/bin/sh\ncase "$1" in (mailbox/inbox/*) mv "%s" "%s" ;; esac\nexec "%s
 expect "and so does holds on one whose store.md goes during the listing" 1 "can't read this store's full, latest history" \
   env PATH="$T/shim-md2:$PATH" HOME="$W/home-vw1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$SH" "$CLI" holds
 mv "$T/store.md.gone" "$T/store/mailbox/store.md"
+# ad_open distinguishes an existing non-directory from a missing store folder (and avoids raw mkdir output on init)
+: > "$T/store-file"
+as vwfile setup --store "$T/store-file" --adapter dir --name vwfile >/dev/null
+out=$(as vwfile list 2>&1); rc=$?
+[ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "isn't a folder" && ! printf '%s\n' "$out" | grep -q "doesn't exist" &&
+  ok "dir list says a file at the store path isn't a folder" ||
+  no "dir list misreported a file at the store path (exit $rc)" "$out"
+out=$(as vwfile init 2>&1); rc=$?
+[ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "isn't a folder" && ! printf '%s\n' "$out" | grep -q "mkdir:" &&
+  ok "dir init says a file at the store path isn't a folder without raw mkdir output" ||
+  no "dir init misreported a file at the store path (exit $rc)" "$out"
+# ad_open on a store inside an unsearchable parent, and ad_show on an unsearchable folder
+mkdir -p "$T/adshow/sub/adir" "$T/noparent/store"
+printf 'hello\n' > "$T/adshow/sub/present.md"
+ln -s "$T/adshow/sub/present.md" "$T/adshow/sub/link.md"
+ln -s "$T/adshow/sub/nowhere.md" "$T/adshow/sub/dangling.md"
+run_dir_show() { "$SH" -c 'AD_DIR=$1; die() { exit 1; }; warn() { :; }; . "$2"; ad_show - "$3" >/dev/null 2>&1' sh "$T/adshow" "$ROOTDIR/adapters/dir.sh" "$1"; }
+run_dir_show "sub/present.md"; [ $? = 0 ] && ok "dir ad_show returns 0 for a readable file" || no "dir ad_show failed on readable file"
+run_dir_show "sub/missing.md"; [ $? = 1 ] && ok "dir ad_show returns 1 when the file is known absent" || no "dir ad_show didn't return 1 for absent file"
+run_dir_show "sub/link.md"; [ $? = 1 ] && ok "dir ad_show returns 1 for a symlink" || no "dir ad_show didn't return 1 for symlink"
+run_dir_show "sub/dangling.md"; [ $? = 1 ] && ok "dir ad_show returns 1 for a dangling symlink" || no "dir ad_show didn't return 1 for dangling symlink"
+run_dir_show "sub/adir"; [ $? = 1 ] && ok "dir ad_show returns 1 for a directory" || no "dir ad_show didn't return 1 for directory"
+chmod 000 "$T/noparent"
+if ( CDPATH= cd -P -- "$T/noparent" ) 2>/dev/null; then
+  chmod 755 "$T/noparent"
+  sk "dir ad_open and ad_show on unsearchable folders (this user searches any folder)"
+else
+  as vwno setup --store "$T/noparent/store" --adapter dir --name vwno >/dev/null
+  out=$(as vwno list 2>&1); rc=$?
+  chmod 755 "$T/noparent"
+  [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "can't access the store folder" && ! printf '%s\n' "$out" | grep -q "doesn't exist" &&
+    ok "dir ad_open reports an unsearchable parent folder as inaccessible, not absent" ||
+    no "dir ad_open misreported an unsearchable parent folder (exit $rc)" "$out"
+  chmod 000 "$T/adshow/sub"
+  run_dir_show "sub/present.md"; r_pres=$?
+  run_dir_show "sub/missing.md"; r_miss=$?
+  chmod 755 "$T/adshow/sub"
+  [ "$r_pres" = 2 ] && ok "dir ad_show returns 2 for a file in an unsearchable folder" || no "dir ad_show returned $r_pres instead of 2 for file in unsearchable folder"
+  [ "$r_miss" = 2 ] && ok "dir ad_show returns 2 when absence can't be checked in an unsearchable folder" || no "dir ad_show returned $r_miss instead of 2 for missing file in unsearchable folder"
+  chmod 000 "$T/adshow/sub/present.md"
+  if cat "$T/adshow/sub/present.md" >/dev/null 2>&1; then
+    chmod 644 "$T/adshow/sub/present.md"
+    sk "dir ad_show on unreadable file (this user reads any file)"
+  else
+    run_dir_show "sub/present.md"; r_unr=$?
+    chmod 644 "$T/adshow/sub/present.md"
+    [ "$r_unr" = 2 ] && ok "dir ad_show returns 2 for an unreadable regular file" || no "dir ad_show returned $r_unr instead of 2 for unreadable file"
+  fi
+fi
 }
 section dir-store-gone sec_dir_store_gone dir
 sec_dir_read_consistency() {
