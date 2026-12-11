@@ -253,7 +253,7 @@ unreadable() { local f=$1; shift
   rm -f "$T/store/mailbox/inbox/bob/20200101T000023Z-alice-gone.md"
   [ "$status" -eq 0 ] || { printf 'exit %s\n%s\n' "$status" "$output" >&2; return 1; }
   expect 0 "^mailbox/inbox/bob/20200101T000023Z-alice-gone\.md from alice topic gone age [0-9dhms]+ stale$" printf '%s\n' "$output"
-  ! printf '%s\n' "$output" | grep -q "not plain\|cannot open" || { printf '%s\n' "$output" >&2; return 1; }
+  ! printf '%s\n' "$output" | grep -Eq 'not plain|cannot open' || { printf '%s\n' "$output" >&2; return 1; }
 }
 
 @test "and so does a filtered list" {

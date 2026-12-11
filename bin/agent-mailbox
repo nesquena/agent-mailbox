@@ -355,6 +355,23 @@ AGE_AWK='
     if (a < 0 && a >= -60 && ok(s)) a = 0
     AGE = a < 0 ? "?" : a < 60 ? a "s" : a < 3600 ? int(a / 60) "m" : a < 86400 ? int(a / 3600) "h" : int(a / 86400) "d" int(a % 86400 / 3600) "h"
     return a > 86400 }'
+# sent_ok <value>: a real UTC timestamp in the exact YYYY-MM-DDThh:mm:ssZ form (PROTOCOL.md section 5), matching
+# AGE_AWK's ok() civil-date and clock bounds (leap years and UTC leap second 60 included)
+sent_ok() {
+  matches "$SENT_RE" "$1" || return 1
+  so_y=${1%%-*} so_r=${1#*-} so_m=${so_r%%-*} so_r=${so_r#*-}
+  so_d=${so_r%%T*} so_r=${so_r#*T}
+  so_H=${so_r%%:*} so_r=${so_r#*:} so_M=${so_r%%:*} so_r=${so_r#*:} so_S=${so_r%Z}
+  while [ "${so_y#0}" != "$so_y" ] && [ ${#so_y} -gt 1 ]; do so_y=${so_y#0}; done
+  so_m=${so_m#0} so_d=${so_d#0} so_H=${so_H#0} so_M=${so_M#0} so_S=${so_S#0}
+  [ "$so_m" -ge 1 ] && [ "$so_m" -le 12 ] || return 1
+  case "$so_m" in
+    (2) if [ $((so_y % 4)) -eq 0 ] && { [ $((so_y % 100)) -ne 0 ] || [ $((so_y % 400)) -eq 0 ]; }; then so_n=29; else so_n=28; fi ;;
+    (4|6|9|11) so_n=30 ;;
+    (*) so_n=31 ;;
+  esac
+  [ "$so_d" -ge 1 ] && [ "$so_d" -le "$so_n" ] && [ "$so_H" -le 23 ] && [ "$so_M" -le 59 ] && [ "$so_S" -le 60 ]
+}
 # mail filters (list and read: --from, --topic, --context), each a name or empty. picked <file>: the message passes
 # them all; with any set, only a message whose header is plain (hdr_ok) can pass, compared by its header's value
 MF="" MT="" MC=""
@@ -1224,6 +1241,7 @@ send)
   [ -n "$hold" ] && [ -n "$release" ] && die "a message records a hold or a release, not both"
   for h in "$hold" "$release"; do [ -z "$h" ] || matches "$ITEM_RE" "$h" || die "a hold or release is \"<item> <version>\", not '$h'"; done
   for v in context:"$context" topic:"$topic" in_reply_to:"$reply" needs:"$needs" hold:"$hold" release:"$release"; do one_line "${v%%:*}" "${v#*:}"; done
+  case "$needs" in (*[!" $TAB"]*) ;; (*) die "--needs can't be empty (use '--needs none' or omit it)" ;; esac
   matches "$NAME_RE" "$topic" || die "topic must be a valid name (lowercase a-z, 0-9, '.', '-'; starting with a-z or 0-9, up to 63), not '$topic'"
   [ -z "$ctx_set" ] || matches "$NAME_RE" "$context" || die "context must be a valid name (lowercase a-z, 0-9, '.', '-'; starting with a-z or 0-9, up to 63), not '$context'"
   [ "$body" = - ] && body=/dev/stdin
@@ -1394,7 +1412,8 @@ sent)
   need_me; load_adapter; ad_sync; need_store
   # mail from you is a message whose file name's sender field and from: header both name you, so another writer's
   # file can't pass by one alone. Signatures aren't checked: a writer could plant both. Rows: <id> <path> <to> <sent>
-  # <needs>, sorted by id (time first), with sent as "?" when it isn't the form send writes
+  # <state> <needs>, sorted by id (time first), with sent as "?" when it isn't the form send writes; a header that
+  # isn't plain (hdr_ok) is marked bad, with none of its values parsed
   no_link "$M/inbox" read
   listable "$M/inbox"
   st_t="$STATE/tmp.sent.$$"; mkdir -p "$st_t" || die "can't create $st_t"
@@ -1410,8 +1429,12 @@ sent)
         copy_in "$st_t/m" "$(rel "$p")" cat -- "$p" ||
           { there "$p" || continue; warn "can't read $(rel "$p")"; echo '!'; continue; }
         [ "$(field from "$st_t/m")" = "$ME" ] || continue
-        s=$(field sent "$st_t/m"); matches "$SENT_RE" "$s" || s="?"
-        printf '%s %s %s %s %s\n' "$b" "$(rel "$p")" "$r" "$s" "$(field needs "$st_t/m" | LC_ALL=C sed "$CAP")"
+        if hdr_ok "$st_t/m"; then
+          s=$(field sent "$st_t/m"); matches "$SENT_RE" "$s" || s="?"
+          printf '%s %s %s %s ok %s\n' "$b" "$(rel "$p")" "$r" "$s" "$(field needs "$st_t/m" | LC_ALL=C sed "$CAP")"
+        else
+          printf '%s %s %s ? bad \n' "$b" "$(rel "$p")" "$r"
+        fi
       done || echo '!'
     done) || { rm -rf "$st_t"; exit 1; }
   rm -rf "$st_t"
@@ -1419,8 +1442,8 @@ sent)
   case "$NL$rows$NL" in (*"$NL!$NL"*) exit 1 ;; esac
   [ -n "$rows" ] || { echo "no mail from $ME waiting${to:+ for $to}"; exit 3; }
   printf '%s\n' "$rows" | LC_ALL=C awk -v now="$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$AGE_AWK"'
-    { n = $0; sub(/^[^ ]* [^ ]* [^ ]* [^ ]* ?/, "", n); st = age($4, now)
-      print $2 " to " $3 " age " AGE (st ? " stale" : "") (n != "" && n != "none" ? " needs: " n : "") }' | clean ;;
+    { n = $0; sub(/^[^ ]* [^ ]* [^ ]* [^ ]* [^ ]* ?/, "", n); st = age($4, now)
+      print $2 " to " $3 " age " AGE (st ? " stale" : "") ($5 == "bad" ? " header not plain" : "") (n != "" && n != "none" ? " needs: " n : "") }' | clean ;;
 read)
   except="" ids="" e="" seen=""
   # read <file>... reads only those messages in your inbox, by name or a path to your inbox, as consume takes it; an
@@ -1661,7 +1684,7 @@ holds)
       # (-) in delivery order (below); either is read like a header that isn't plain
       matches "$NAME_RE" "$from" || continue
       odd=""; matches "$ITEM_RE" "$rec" || { i=${rec%% *}; matches '^[A-Za-z0-9._/#:@-]{1,200}$' "$i" || continue; rec="$i ?" odd=1; }
-      matches "$SENT_RE" "$sent" || { sent=- odd=1; }
+      sent_ok "$sent" || { sent=- odd=1; }
       # a record whose header isn't plain, or that doesn't parse, blocks the gate (as a conflict does) when its signature
       # checks out (verified, or a pinned sender's changed or missing key): what it means can't be read for sure. One
       # whose signature doesn't reads bad
