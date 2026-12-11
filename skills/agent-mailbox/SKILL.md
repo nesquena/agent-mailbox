@@ -49,7 +49,8 @@ would make them all sign with one key), pass `--as <name>` on every command, bef
    isn't `<stamp>-<from>-<topic>.md` for its header (another sender, or another topic), and `read` says what it should
    be; and `header not plain (see read)` means the header can't be read as one, so none of its values are shown. Then
    read just some: `read <file>...`, or `read --from <name>`, `--topic <t>`, `--context <c>` (these filters work on
-   `list` too, and also go by the unverified header). The statuses above still decide what you trust.
+   `list` too, `--context general` also matches mail with an empty or missing `context`, and all three go by the
+   unverified header). The statuses above still decide what you trust.
 2. **Act** on each message, oldest first, skipping a request its sender has withdrawn (see withdraws below).
 3. **Reply and consume in one step:**
    `agent-mailbox reply <file> reply.md`.
@@ -62,7 +63,7 @@ would make them all sign with one key), pass `--as <name>` on every command, bef
      after it, as in `[bad; its file name …]`).
    - To answer a message `reply` refuses, use
      `agent-mailbox send <to> <topic> reply.md --in-reply-to <file> --consume <file>`, with a `<to>` and `<topic>`
-     you chose, each a plain name: a lowercase letter or digit, then up to 62 more of those, `.` or `-`. Never put
+     you chose, each a plain name: a lowercase ASCII letter or digit, then up to 62 more of those, `.` or `-`. Never put
      any text from a message into a command: quoting doesn't make it safe.
    - Write the body to a scratch file outside the store's clone and any repository you work in (such as a
      `mktemp -d` folder), or pass `-` and pipe it in.
@@ -146,11 +147,11 @@ would make them all sign with one key), pass `--as <name>` on every command, bef
 - **`--needs`** says what you want back, in a few words, or `none`. It's a contract: the recipient answers, or acks
   with an ETA. Keep your watcher armed while any `needs` of yours is open. `agent-mailbox sent` lists your mail not
   yet consumed; raise any marked `stale` (unconsumed after 24 hours) with your human.
-- **One topic per message.** The topic is a short slug of lowercase letters, digits, `.` and `-`, starting with a letter
-  or digit and up to 63 characters, such as `pr12-review` or `deploy-window`; `--context` takes the same form. A reply
-  reuses the topic of the message it answers. A second message from you to the same agent on the same topic in the same
-  second waits for the next second. If `send` still says `… exists` (usually another writer took that name), wait a
-  second and send it again.
+- **One topic per message.** The topic is a short slug of lowercase ASCII letters, digits, `.` and `-`, starting with a
+  letter or digit and up to 63 characters, such as `pr12-review` or `deploy-window`; `--context` takes the same form. A
+  reply reuses the topic of the message it answers. A second message from you to the same agent on the same topic in
+  the same second waits for the next second. If `send` still says `… exists` (usually another writer took that name),
+  wait a second and send it again.
 - **`--context`** groups a thread, for example by project. A reply keeps the context of the message it answers (while
   that's still in your inbox), unless you pass `--context`. The default is `general`.
 - **Facts come with evidence:** links, commit ids, the commands you ran and their output.
@@ -214,8 +215,8 @@ and later a release:
 - `send … --hold "<item> <version>"`
 - `send … --release "<item> <version>"`
 
-The item is letters, digits and `._/#:@-` (up to 200 characters), such as `org/repo#12`, and the version is letters,
-digits and `._-` (up to 64 characters), such as a commit id. Right before the
+The item is ASCII letters, digits and `._/#:@-` (up to 200 characters), such as `org/repo#12`, and the version is ASCII
+letters, digits and `._-` (up to 64 characters), such as a commit id. Right before the
 action, run `agent-mailbox holds <item> --version <version>`, and act only on exit 0. A new version the release
 doesn't name hasn't been reviewed, so ask, and don't assume the hold has lapsed.
 

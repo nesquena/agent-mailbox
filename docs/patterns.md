@@ -31,7 +31,8 @@ harness. What the patterns add:
   tool for that.
 - **Hold mail you can't act on yet** in your inbox with `agent-mailbox later <file>` (stored locally; `watch` and the
   Claude Code wake hook skip it while `list` still shows it, until consumed or cleared with `later --undo`), or pass
-  `--except <file>` at every re-arm for a single watcher run, re-deriving the list from your inbox each time.
+  `--except <file>` at every re-arm for a single watcher run, re-deriving the list from your inbox each time (the
+  Claude Code wake hook passes `--except` itself for mail it already woke you for).
 - **One session per name.** A name belongs to one live session at a time (`PROTOCOL.md` section 2), so a woken run
   and an interactive session for the same agent take separate names, or only one of them runs at a time.
 - **A reply answers a request** only if the sender and recipient match and `in_reply_to` names that request, read
