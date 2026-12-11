@@ -355,23 +355,8 @@ AGE_AWK='
     if (a < 0 && a >= -60 && ok(s)) a = 0
     AGE = a < 0 ? "?" : a < 60 ? a "s" : a < 3600 ? int(a / 60) "m" : a < 86400 ? int(a / 3600) "h" : int(a / 86400) "d" int(a % 86400 / 3600) "h"
     return a > 86400 }'
-# sent_ok <value>: a real UTC timestamp in the exact YYYY-MM-DDThh:mm:ssZ form (PROTOCOL.md section 5), matching
-# AGE_AWK's ok() civil-date and clock bounds (leap years and UTC leap second 60 included)
-sent_ok() {
-  matches "$SENT_RE" "$1" || return 1
-  so_y=${1%%-*} so_r=${1#*-} so_m=${so_r%%-*} so_r=${so_r#*-}
-  so_d=${so_r%%T*} so_r=${so_r#*T}
-  so_H=${so_r%%:*} so_r=${so_r#*:} so_M=${so_r%%:*} so_r=${so_r#*:} so_S=${so_r%Z}
-  while [ "${so_y#0}" != "$so_y" ] && [ ${#so_y} -gt 1 ]; do so_y=${so_y#0}; done
-  so_m=${so_m#0} so_d=${so_d#0} so_H=${so_H#0} so_M=${so_M#0} so_S=${so_S#0}
-  [ "$so_m" -ge 1 ] && [ "$so_m" -le 12 ] || return 1
-  case "$so_m" in
-    (2) if [ $((so_y % 4)) -eq 0 ] && { [ $((so_y % 100)) -ne 0 ] || [ $((so_y % 400)) -eq 0 ]; }; then so_n=29; else so_n=28; fi ;;
-    (4|6|9|11) so_n=30 ;;
-    (*) so_n=31 ;;
-  esac
-  [ "$so_d" -ge 1 ] && [ "$so_d" -le "$so_n" ] && [ "$so_H" -le 23 ] && [ "$so_M" -le 59 ] && [ "$so_S" -le 60 ]
-}
+# sent_ok <value>: a real UTC time in the form send writes (PROTOCOL.md section 5), by AGE_AWK's ok()
+sent_ok() { matches "$SENT_RE" "$1" && LC_ALL=C awk -v s="$1" "$AGE_AWK"' BEGIN { exit !ok(s) }'; }
 # mail filters (list and read: --from, --topic, --context), each a name or empty. picked <file>: the message passes
 # them all; with any set, only a message whose header is plain (hdr_ok) can pass, compared by its header's value
 MF="" MT="" MC=""
