@@ -7448,6 +7448,54 @@ if [ -n "$SSH" ]; then
     env HOME="$W/home-h2b" "$SH" "$CLI" doctor
   tamper_dir "sed -i.bak 's|^key: .*|key: |' mailbox/agents/h2.md && rm -f mailbox/agents/h2.md.bak"
 else sk "doctor tells a retired name apart by key (no ssh-keygen -Y)"; fi
+# protocol conformance: need_store rejects 0 and leading zeros; verify & trust <name> enforce need_store while trust --relax works without a valid store; hdr_ok rejects CR inside header lines
+as hp1 setup --store "$T/pstore" --adapter dir --name hp1 >/dev/null
+as hp2 setup --store "$T/pstore" --adapter dir --name hp2 >/dev/null
+as hp1 init >/dev/null
+if [ -n "$SSH" ]; then
+  as hp1 register --kind t --about t >/dev/null 2>&1
+  as hp2 register --kind t --about t >/dev/null 2>&1
+else
+  as hp1 register --kind t --about t --no-key >/dev/null 2>&1
+  as hp2 register --kind t --about t --no-key >/dev/null 2>&1
+fi
+echo hi | as hp1 send hp2 proto-ok - >/dev/null 2>&1
+pmsg=$(basename "$(ls "$T"/pstore/mailbox/inbox/hp2/*-hp1-proto-ok.md)")
+cp "$T/pstore/mailbox/store.md" "$T/pstore.md.orig"
+for badp in 0 00 01; do
+  printf -- '---\nprotocol: %s\nrequire_signatures: false\n---\n' "$badp" > "$T/pstore/mailbox/store.md"
+  expect "need_store refuses protocol '$badp'" 1 "store\.md has no valid protocol version" as hp2 agents
+done
+printf -- '---\nprotocol: 99\nrequire_signatures: false\n---\n' > "$T/pstore/mailbox/store.md"
+expect "verify refuses a mailbox with protocol 99" 1 "this mailbox uses protocol 99" as hp2 verify "$pmsg"
+expect "trust <name> refuses a mailbox with protocol 99" 1 "this mailbox uses protocol 99" as hp2 trust hp1
+printf -- '---\nprotocol: 1\nrequire_signatures: false\n' > "$T/pstore/mailbox/store.md"
+expect "verify refuses a mailbox with an unclosed store.md" 1 "store\.md has no valid protocol version" as hp2 verify "$pmsg"
+expect "trust <name> refuses a mailbox with an unclosed store.md" 1 "store\.md has no valid protocol version" as hp2 trust hp1
+expect "trust --relax still works on an unclosed store.md" 0 "only while its store\.md requires signatures" as hp2 trust --relax
+rm -f "$T/pstore/mailbox/store.md"
+expect "verify refuses a store with no store.md" 1 "the store has no mailbox" as hp2 verify "$pmsg"
+expect "trust <name> refuses a store with no store.md" 1 "the store has no mailbox" as hp2 trust hp1
+expect "trust --relax still works when store.md is absent" 0 "only while its store\.md requires signatures" as hp2 trust --relax
+cp "$T/pstore.md.orig" "$T/pstore/mailbox/store.md"
+# CR inside a header line makes hdr_ok fail across verify, read, list --long, reply, picked, and holds; CR in body is still allowed
+crf="20260102T000001Z-hp1-crhdr.md"
+printf -- '---\nprotocol: 1\nfrom: hp1\nto: hp2\ntopic: crhdr\ncontext: general\nsent: 2026-01-02T00:00:01Z\nin_reply_to: none\nneeds: ok\r\nhold: cr#1 v1\n---\n\nhi\n' > "$T/pstore/mailbox/inbox/hp2/$crf"
+bodycrf="20260102T000002Z-hp1-crbody.md"
+printf -- '---\nprotocol: 1\nfrom: hp1\nto: hp2\ntopic: crbody\ncontext: general\nsent: 2026-01-02T00:00:02Z\nin_reply_to: none\nneeds: none\n---\n\nhi\r\nthere\r\n' > "$T/pstore/mailbox/inbox/hp2/$bodycrf"
+if [ -n "$SSH" ]; then
+  ssh-keygen -Y sign -q -n agent-mailbox -f "$W/home-hp1/.config/agent-mailbox/keys/hp1" < "$T/pstore/mailbox/inbox/hp2/$crf" > "$T/pstore/mailbox/inbox/hp2/$crf.sig"
+  ssh-keygen -Y sign -q -n agent-mailbox -f "$W/home-hp1/.config/agent-mailbox/keys/hp1" < "$T/pstore/mailbox/inbox/hp2/$bodycrf" > "$T/pstore/mailbox/inbox/hp2/$bodycrf.sig"
+  expect "verify rejects a signed message with CR inside a header value as bad" 6 "^bad$" as hp2 verify "$crf"
+  expect "holds treats a signed message with CR in its header as malformed" 5 "whose header isn't plain" as hp2 holds "cr#1" --version v1
+  expect "verify still accepts CR in the body when the header uses LF" 0 "^verified$" as hp2 verify "$bodycrf"
+else
+  expect "verify rejects a message with CR inside a header value as bad" 6 "^bad$" as hp2 verify "$crf"
+fi
+expect "read marks a message with CR inside a header value as [bad]" 0 "crhdr\.md \[bad\]" as hp2 read "$crf"
+expect "list --long marks a message with CR inside a header value as header not plain" 0 "crhdr\.md from \? topic \? age \? header not plain" as hp2 list --long
+expect "list --from skips a message with CR inside a header value" 3 "no mail for hp2 from hp1 on topic crhdr" as hp2 list --from hp1 --topic crhdr
+expect "reply refuses a message with CR inside a header value" 1 "header that isn't plain" sh -c "echo ans | HOME='$W/home-hp2' '$SH' '$CLI' reply '$crf' -"
 }
 section received-headers sec_received_headers
 

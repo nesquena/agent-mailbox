@@ -361,7 +361,7 @@ MF="" MT="" MC=""
 picked() { [ -n "$MF$MT$MC" ] || return 0; hdr_ok "$1" || return 1
   [ -z "$MF" ] || [ "$(field from "$1")" = "$MF" ] || return 1
   [ -z "$MT" ] || [ "$(field topic "$1")" = "$MT" ] || return 1
-  [ -z "$MC" ] || [ "$(field context "$1")" = "$MC" ]; }
+  if [ -n "$MC" ]; then pk_c=$(field context "$1"); [ "${pk_c:-general}" = "$MC" ] || return 1; fi; }
 # one_name <option> <value>: refuse an option value that isn't one name; agents' filters, register's and update's
 # --human and --env (valid_claim), and list's and read's filters all check with this, so the rule and its message are
 # the same (an agent's own name, from setup --name or --as, is checked by valid_name)
@@ -504,7 +504,7 @@ load_adapter() {
 need_store() {
   [ -f "$M/store.md" ] || die "the store has no mailbox at '$ROOT/' yet (start one with 'agent-mailbox init', if that's what you were asked to do)"
   v=$(field protocol "$M/store.md" 2>/dev/null) || die "can't read $(rel "$M/store.md")"
-  case "$v" in ''|*[!0-9]*) die "store.md has no valid protocol version" ;; esac
+  case "$v" in ''|0*|*[!0-9]*) die "store.md has no valid protocol version" ;; esac
   [ "$v" -le "$PROTOCOL" ] || die "this mailbox uses protocol $v; this client speaks $PROTOCOL (upgrade agent-mailbox)"
 }
 # a store seen requiring signatures stays strict for this reader (pinned like a key), so an edit to store.md can't
@@ -699,7 +699,8 @@ hdr_closed() { awk -v cr="$CR" 'NR == 1 { if ($0 != "---") exit 1; next } $0 == 
   index($0, cr) { exit 1 } END { exit c ? 0 : 1 }' "$1"; }
 # hdr_ok <file>: its header closes, and every line in it is a plain `key: value` (a key of lowercase letters, digits,
 # _ and -, then a colon), with no key twice: one reading, the one `field` gives
-hdr_ok() { awk 'NR == 1 { if ($0 != "---") exit 1; next } $0 == "---" { c = 1; exit }
+hdr_ok() { awk -v cr="$CR" 'NR == 1 { if ($0 != "---") exit 1; next } $0 == "---" { c = 1; exit }
+  index($0, cr) { exit 1 }
   { i = index($0, ":"); k = substr($0, 1, i - 1)
     if (k !~ /^[a-z0-9_-]+$/ || (k in seen)) exit 1; seen[k] = 1 }
   END { exit c ? 0 : 1 }' "$1"; }
@@ -1181,7 +1182,7 @@ trust)
   if [ "$1" = --relax ]; then load_adapter; rm -f "$STATE/pins/$STORE_ID/.strict" 2>/dev/null
     ! there "$STATE/pins/$STORE_ID/.strict" || die "can't remove $STATE/pins/$STORE_ID/.strict: check that the state folder can be written"
     echo "this store is strict for you only while its store.md requires signatures"; exit 0; fi
-  valid_name "$1"; load_adapter; ad_sync
+  valid_name "$1"; load_adapter; ad_sync; need_store
   record_ok "$1" || die "'$1' has no registered key"
   pub=$(reg_key "$(record "$1")"); [ -n "$pub" ] || die "'$1' has no registered key"
   [ ! -f "$M/store.md" ] || cat -- "$M/store.md" >/dev/null 2>&1 || die "can't read $(rel "$M/store.md")"
@@ -1589,7 +1590,7 @@ later)
   # (deferring mail shows the agent was awake, as reading it does: doctor counts it)
   rec_put "$STATE/run/$ME@$STORE_ID.activity" last_later "$(date +%s)" ;;
 verify)
-  for a in "$@"; do misplaced "$a"; done; [ $# -eq 1 ] || die "usage: verify <file>"; load_adapter; ad_sync
+  for a in "$@"; do misplaced "$a"; done; [ $# -eq 1 ] || die "usage: verify <file>"; load_adapter; ad_sync; need_store
   # by path, by path in the store, or by message file name in your own inbox (a name only, never a pattern)
   # (by name it's checked as mail to you, so a copy addressed to someone else reads misrouted, as in read)
   f=$1 inb=""; [ -f "$f" ] || f="$AD_DIR/$1"
