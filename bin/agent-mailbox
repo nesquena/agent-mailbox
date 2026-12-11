@@ -947,10 +947,11 @@ init)
   }
   # (an exit before store.md is written, by die or a caught signal, removes what this init made; the writes stay in this
   # shell, so a stop signal can't leave a subshell finishing them, and the trap keeps the adapter's ad_unlock. INT, TERM
-  # and HUP exit 130 from here to the end of the command, so the EXIT trap runs in shells that skip it on a fatal signal,
-  # such as dash; an adapter's ad_unlock releases its lock on that exit, as on any other)
+  # and HUP exit 130 from here to the end of the command (ignoring a second one, so it can't cut the cleanup short), so
+  # the EXIT trap runs in shells that skip it on a fatal signal, such as dash; an adapter's ad_unlock releases its lock
+  # on that exit, as on any other)
   trap 'init_undo; ad_unlock' EXIT
-  trap 'exit 130' INT TERM HUP
+  trap 'trap "" INT TERM HUP; exit 130' INT TERM HUP
   mkdir -p "$M/agents" || die "can't create $(rel "$M/agents")"
   new_keep "$M/agents/.keep"
   mkdir -p "$M/inbox" || die "can't create $(rel "$M/inbox")"
@@ -1106,7 +1107,7 @@ register|update)
   # by die or a caught signal, removes the inbox folder and .keep this run made (the writes stay in this shell, as in
   # init, and the trap keeps the adapter's ad_unlock)
   trap 'inb_undo; ad_unlock' EXIT
-  trap 'exit 130' INT TERM HUP
+  trap 'trap "" INT TERM HUP; exit 130' INT TERM HUP
   mkdir -p "$M/inbox/$ME" || die "can't create $(rel "$M/inbox/$ME")"
   [ -f "$M/inbox/$ME/.keep" ] || { new_keep "$M/inbox/$ME/.keep"; paths="$paths $ROOT/inbox/$ME/.keep"; }
   signed="" unsigned_warn=""

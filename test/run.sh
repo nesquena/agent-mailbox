@@ -7901,18 +7901,38 @@ else
     ok "dir register stopped by TERM leaves a record another register wrote meanwhile, and its inbox" ||
     no "dir register's cleanup removed another run's record or inbox (exit $rc)" "$out; $(ls -A "$T/sig-rec/mailbox/agents" "$T/sig-rec/mailbox/inbox" 2>&1)"
 fi
+# a signed register stopped right after signing its record (the record and its signature still temps) removes the temps
+if [ -n "$SSH" ]; then
+  awk '
+    /^  \(sign_file "\$ps"\) \|\| / { print; print "  kill -TERM $$"; next }
+    { print }
+  ' "$CLI" > "$T/cli-sgn"
+  chmod +x "$T/cli-sgn"
+  if [ "$(grep -c 'kill -TERM \$\$' "$T/cli-sgn")" != 1 ]; then
+    no "the CLI copy for a stop after signing has its injection in place" "$(grep -n 'kill -TERM' "$T/cli-sgn")"
+  else
+    as sgs0 setup --store "$T/sig-sgn" --adapter dir --name sgs0 >/dev/null; as sgs0 init >/dev/null
+    as sgs setup --store "$T/sig-sgn" --adapter dir --name sgs >/dev/null
+    out=$(HOME="$W/home-sgs" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+      AGENT_MAILBOX_NAME= AGENT_MAILBOX_LIB="$ROOTDIR/adapters" "$SH" "$T/cli-sgn" register --kind t --about t 2>&1); rc=$?
+    [ "$rc" = 130 ] && [ -z "$(ls -A "$T/sig-sgn/mailbox/agents" | grep '^sgs\.')" ] && [ ! -e "$T/sig-sgn/mailbox/inbox/sgs" ] &&
+      ok "dir register stopped by TERM after signing its record removes the temp record and signature" ||
+      no "dir register stopped after signing left files behind (exit $rc)" "$out; $(ls -A "$T/sig-sgn/mailbox/agents" 2>&1)"
+  fi
+fi
 # an adapter that takes its own lock in ad_open and traps stop signals itself still has that lock released (by its
 # ad_unlock, on the EXIT trap) when init is stopped during ad_commit
 mkdir -p "$T/lib-lk"
 sed -e 's/^ad_open() {$/ad_dir_open() {/' -e "s|^ad_unlock() { :; }\$|ad_unlock() { rm -f '$T/lk.lock'; }|" \
   -e 's/^ad_commit() { :; }$/ad_commit() { kill -TERM $$; }/' "$ROOTDIR/adapters/dir.sh" > "$T/lib-lk/lk.sh"
 printf '%s\n' "ad_open() { ad_dir_open; : > '$T/lk.lock'; trap 'ad_unlock; exit 131' INT TERM HUP; }" >> "$T/lib-lk/lk.sh"
-if [ "$(grep -c "^ad_dir_open() {\$\|^ad_unlock() { rm -f \|^ad_commit() { kill -TERM" "$T/lib-lk/lk.sh")" != 3 ]; then
+if ! grep -q '^ad_dir_open() {$' "$T/lib-lk/lk.sh" || ! grep -q '^ad_unlock() { rm -f ' "$T/lib-lk/lk.sh" ||
+   ! grep -q '^ad_commit() { kill -TERM' "$T/lib-lk/lk.sh"; then
   no "the lk.sh test adapter has its three changes in place" "$(grep -n '^ad_' "$T/lib-lk/lk.sh")"
 else
   ( export AGENT_MAILBOX_LIB="$T/lib-lk"; as lk1 setup --store "$T/lk-store" --adapter lk --name lk1 ) >/dev/null
   out=$(export AGENT_MAILBOX_LIB="$T/lib-lk"; as lk1 init 2>&1); rc=$?
-  [ "$rc" != 0 ] && [ -f "$T/lk-store/mailbox/store.md" ] && [ ! -e "$T/lk.lock" ] &&
+  [ "$rc" = 130 ] && [ -f "$T/lk-store/mailbox/store.md" ] && [ ! -e "$T/lk.lock" ] &&
     ok "init stopped during ad_commit still releases a custom adapter's own lock" ||
     no "init stopped during ad_commit left a custom adapter's lock (exit $rc)" "$out; $(ls -A "$T" | grep lk 2>&1)"
 fi
