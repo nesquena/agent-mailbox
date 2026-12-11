@@ -7983,7 +7983,7 @@ expect "a later release from the same sender clears an odd-sent hold" 0 "s#1 rel
 # out-of-range sent: timestamps (month 13, day 32, non-leap Feb 29, hour 25) are treated as unparseable, never counting
 # as a release (neither standalone nor over an existing hold) or pinning a hold ahead of valid dates; a valid leap-day
 # timestamp still passes
-echo h | as k3 send k1 hm13 - --hold "m13#1 v1" >/dev/null
+SGSENT=2026-12-01T00:00:00Z sg k3 20261201T000000Z-k3-hm13.md hm13 "hold: m13#1 v1"
 SGSENT="2026-13-01T00:00:00Z" sg k3 "20261201T000001Z-k3-rm13.md" "rm13" "release: m13#1 v1"
 expect "a signed release with out-of-range month (2026-13-01) doesn't release an existing hold" 5 \
   "m13#1 is held by k3 at v1" as k1 holds "m13#1" --version v1
