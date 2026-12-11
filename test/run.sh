@@ -7909,8 +7909,9 @@ else
     ok "dir update stopped by TERM after recreating missing inbox/<me> exits 130 and removes it" ||
     no "dir update stopped by TERM left newly created inbox/sigu or wrong exit (exit $rc)" "$out; inbox=$(ls -A "$T/sig-reg/mailbox/inbox" 2>&1)"
 fi
-# register stopped by TERM right after writing its record removes that record with its inbox; when another register under
-# the same name wrote the record meanwhile (a dir store has no lock), that record and its inbox are left
+# dir register --no-key and update commit at the record rename: a TERM right after writing the record (before
+# trap ad_unlock EXIT) finishes with exit 0 and keeps the record and inbox (including an inbox update just recreated).
+# Before the commit point, another register's record and inbox are left alone
 awk '
   /^  else put "\$rec" "\$record_text"; fi$/ { print; print "  kill -TERM $$"; next }
   { print }
@@ -7927,9 +7928,19 @@ else
   as sgr setup --store "$T/sig-rec" --adapter dir --name sgr >/dev/null
   out=$(HOME="$W/home-sgr" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
     AGENT_MAILBOX_NAME= AGENT_MAILBOX_LIB="$ROOTDIR/adapters" "$SH" "$T/cli-rec" register --kind t --about t --no-key 2>&1); rc=$?
-  [ "$rc" = 130 ] && [ ! -e "$T/sig-rec/mailbox/agents/sgr.md" ] && [ ! -e "$T/sig-rec/mailbox/inbox/sgr" ] &&
-    ok "dir register stopped by TERM after writing its record removes the record and its inbox" ||
-    no "dir register stopped after its record left it behind (exit $rc)" "$out; $(ls -A "$T/sig-rec/mailbox/agents" "$T/sig-rec/mailbox/inbox" 2>&1)"
+  [ "$rc" = 0 ] && printf '%s\n' "$out" | grep -q '^register: sgr ' &&
+    [ -f "$T/sig-rec/mailbox/agents/sgr.md" ] && [ -f "$T/sig-rec/mailbox/inbox/sgr/.keep" ] &&
+    ok "dir register --no-key stopped by TERM after its record commits and exits 0" ||
+    no "dir register --no-key stopped after its record failed or rolled back (exit $rc)" "$out; $(ls -A "$T/sig-rec/mailbox/agents" "$T/sig-rec/mailbox/inbox" 2>&1)"
+  as sgu setup --store "$T/sig-rec" --adapter dir --name sgu >/dev/null
+  as sgu register --kind t --about "before" --no-key >/dev/null
+  rm -f "$T/sig-rec/mailbox/inbox/sgu/.keep" && rmdir "$T/sig-rec/mailbox/inbox/sgu"
+  out=$(HOME="$W/home-sgu" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+    AGENT_MAILBOX_NAME= AGENT_MAILBOX_LIB="$ROOTDIR/adapters" "$SH" "$T/cli-rec" update --about "after" 2>&1); rc=$?
+  [ "$rc" = 0 ] && printf '%s\n' "$out" | grep -q '^update: sgu ' &&
+    grep -q '^about: after$' "$T/sig-rec/mailbox/agents/sgu.md" && [ -f "$T/sig-rec/mailbox/inbox/sgu/.keep" ] &&
+    ok "dir update stopped by TERM after its record commits and keeps recreated inbox/<me>" ||
+    no "dir update stopped after its record failed or lost inbox/sgu (exit $rc)" "$out; $(ls -A "$T/sig-rec/mailbox/inbox" 2>&1)"
   as sgx setup --store "$T/sig-rec" --adapter dir --name sgx >/dev/null
   out=$(HOME="$W/home-sgx" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
     AGENT_MAILBOX_NAME= AGENT_MAILBOX_LIB="$ROOTDIR/adapters" "$SH" "$T/cli-race" register --kind t --about t --no-key 2>&1); rc=$?
@@ -7937,15 +7948,20 @@ else
     ok "dir register stopped by TERM leaves a record another register wrote meanwhile, and its inbox" ||
     no "dir register's cleanup removed another run's record or inbox (exit $rc)" "$out; $(ls -A "$T/sig-rec/mailbox/agents" "$T/sig-rec/mailbox/inbox" 2>&1)"
 fi
-# a signed register stopped right after signing its record (the record and its signature still temps) removes the temps
+# a signed register stopped right after signing its record (the record and its signature still temps) removes the temps;
+# once renames start, TERM is ignored across put_signed's move pair and across register --key's set_cfg in this shell
 if [ -n "$SSH" ]; then
   awk '
     /^  \(sign_file "\$ps"\) \|\| / { print; print "  kill -TERM $$"; next }
     { print }
   ' "$CLI" > "$T/cli-sgn"
-  chmod +x "$T/cli-sgn"
-  if [ "$(grep -c 'kill -TERM \$\$' "$T/cli-sgn")" != 1 ]; then
-    no "the CLI copy for a stop after signing has its injection in place" "$(grep -n 'kill -TERM' "$T/cli-sgn")"
+  awk '
+    /^  rest=\$\( \[ -f "\$CONFIG" \]/ { print "  kill -TERM $$"; print; next }
+    { print }
+  ' "$CLI" > "$T/cli-cfg"
+  chmod +x "$T/cli-sgn" "$T/cli-cfg"
+  if [ "$(grep -c 'kill -TERM \$\$' "$T/cli-sgn")" != 1 ] || [ "$(grep -c 'kill -TERM \$\$' "$T/cli-cfg")" != 1 ]; then
+    no "the CLI copies for signed TERM checks have their injections in place" "$(grep -n 'kill -TERM' "$T/cli-sgn" "$T/cli-cfg")"
   else
     as sgs0 setup --store "$T/sig-sgn" --adapter dir --name sgs0 >/dev/null; as sgs0 init >/dev/null
     as sgs setup --store "$T/sig-sgn" --adapter dir --name sgs >/dev/null
@@ -7954,27 +7970,76 @@ if [ -n "$SSH" ]; then
     [ "$rc" = 130 ] && [ -z "$(ls -A "$T/sig-sgn/mailbox/agents" | grep '^sgs\.')" ] && [ ! -e "$T/sig-sgn/mailbox/inbox/sgs" ] &&
       ok "dir register stopped by TERM after signing its record removes the temp record and signature" ||
       no "dir register stopped after signing left files behind (exit $rc)" "$out; $(ls -A "$T/sig-sgn/mailbox/agents" 2>&1)"
+    ssh-keygen -q -t ed25519 -N '' -f "$T/k-sgk"
+    as sgk setup --store "$T/sig-sgn" --adapter dir --name sgk >/dev/null
+    cfg_sgk="$W/home-sgk/.config/agent-mailbox/config"
+    out=$(HOME="$W/home-sgk" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+      AGENT_MAILBOX_NAME= AGENT_MAILBOX_LIB="$ROOTDIR/adapters" "$SH" "$T/cli-cfg" register --kind t --about t --key "$T/k-sgk.pub" 2>&1); rc=$?
+    [ "$rc" = 0 ] && printf '%s\n' "$out" | grep -q '^register: sgk ' && grep -q '^key = ' "$cfg_sgk" &&
+      [ -f "$T/sig-sgn/mailbox/agents/sgk.md" ] && [ -f "$T/sig-sgn/mailbox/agents/sgk.md.sig" ] && [ -f "$T/sig-sgn/mailbox/inbox/sgk/.keep" ] &&
+      ok "dir register --key stopped by TERM during set_cfg finishes record and config together with exit 0" ||
+      no "dir register --key stopped during set_cfg split config and store (exit $rc)" "$out; cfg=$(cat "$cfg_sgk"); agents=$(ls -A "$T/sig-sgn/mailbox/agents" 2>&1)"
   fi
+  REAL_MV=$(command -v mv); mkdir -p "$T/mv-mid"
+  printf '#!/bin/sh\n"%s" "$@" || exit $?\ncase "$2|$3" in (*.tmp.*.sig|*.md.sig) kill -TERM "$PPID" ;; esac\nexit 0\n' "$REAL_MV" > "$T/mv-mid/mv"
+  chmod +x "$T/mv-mid/mv"
+  as sgm setup --store "$T/sig-sgn" --adapter dir --name sgm >/dev/null
+  as sgm register --kind t --about "before" >/dev/null
+  printf 'sgm %s\n' "$(cut -d' ' -f1,2 "$W/home-sgm/.config/agent-mailbox/keys/sgm.pub")" > "$T/sgm.allowed"
+  out=$(PATH="$T/mv-mid:$PATH" HOME="$W/home-sgm" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+    AGENT_MAILBOX_NAME= AGENT_MAILBOX_LIB="$ROOTDIR/adapters" "$SH" "$CLI" update --about "after" 2>&1); rc=$?
+  [ "$rc" = 0 ] && printf '%s\n' "$out" | grep -q '^update: sgm ' && grep -q '^about: after$' "$T/sig-sgn/mailbox/agents/sgm.md" &&
+    [ -z "$(ls -A "$T/sig-sgn/mailbox/agents" | grep '^sgm\.md\.tmp\.')" ] &&
+    ssh-keygen -Y verify -f "$T/sgm.allowed" -I sgm -n agent-mailbox -s "$T/sig-sgn/mailbox/agents/sgm.md.sig" < "$T/sig-sgn/mailbox/agents/sgm.md" >/dev/null 2>&1 &&
+    ok "dir signed update stopped by TERM between .sig and record move finishes the pair and exits 0" ||
+    no "dir signed update stopped between .sig and record move split the pair (exit $rc)" "$out; $(ls -A "$T/sig-sgn/mailbox/agents" 2>&1)"
 fi
-# an adapter that takes its own lock in ad_open and traps stop signals itself still has that lock released (by its
-# ad_unlock, on the EXIT trap) when init is stopped during ad_commit
+# a signal arriving inside die() keeps exit 1 and runs EXIT cleanup
+awk '
+  /^die\(\) \{/ { sub(/exit 1/, "kill -TERM $$; exit 1"); print; next }
+  { print }
+' "$CLI" > "$T/cli-die"
+chmod +x "$T/cli-die"
+if [ "$(grep -c 'kill -TERM \$\$' "$T/cli-die")" != 1 ]; then
+  no "the CLI copy for TERM inside die() has its injection in place" "$(grep -n 'kill -TERM' "$T/cli-die")"
+else
+  as sigd setup --store "$T/sig-die" --adapter dir --name sigd >/dev/null; mkdir -p "$T/sig-die"
+  out=$(ulimit -f 0; HOME="$W/home-sigd" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+    AGENT_MAILBOX_NAME= AGENT_MAILBOX_LIB="$ROOTDIR/adapters" "$SH" "$T/cli-die" init 2>&1); rc=$?
+  [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "^agent-mailbox: can't write mailbox/store\.md" && [ ! -e "$T/sig-die/mailbox" ] &&
+    ok "TERM inside die() during dir init still exits 1 and runs cleanup" ||
+    no "TERM inside die() during dir init broke exit code or cleanup (exit $rc)" "$out; $(ls -AR "$T/sig-die" 2>&1)"
+fi
+# custom adapters that take a lock in ad_open release it via ad_unlock on EXIT: staging (no AD_IN_PLACE) exits 130 on
+# TERM during ad_commit; in-place (AD_IN_PLACE=1) commits at store.md, finishes with exit 0, and still unlocks
 mkdir -p "$T/lib-lk"
-sed -e 's/^ad_open() {$/ad_dir_open() {/' -e "s|^ad_unlock() { :; }\$|ad_unlock() { rm -f '$T/lk.lock'; }|" \
+sed -e '/^AD_IN_PLACE=1$/d' -e 's/^ad_open() {$/ad_dir_open() {/' -e "s|^ad_unlock() { :; }\$|ad_unlock() { rm -f '$T/lk.lock'; }|" \
   -e 's/^ad_commit() { :; }$/ad_commit() { kill -TERM $$; }/' "$ROOTDIR/adapters/dir.sh" > "$T/lib-lk/lk.sh"
 printf '%s\n' "ad_open() { ad_dir_open; : > '$T/lk.lock'; trap 'ad_unlock; exit 131' INT TERM HUP; }" >> "$T/lib-lk/lk.sh"
-if ! grep -q '^ad_dir_open() {$' "$T/lib-lk/lk.sh" || ! grep -q '^ad_unlock() { rm -f ' "$T/lib-lk/lk.sh" ||
-   ! grep -q '^ad_commit() { kill -TERM' "$T/lib-lk/lk.sh"; then
-  no "the lk.sh test adapter has its three changes in place" "$(grep -n '^ad_' "$T/lib-lk/lk.sh")"
+sed -e 's/^ad_open() {$/ad_dir_open() {/' -e "s|^ad_unlock() { :; }\$|ad_unlock() { rm -f '$T/lkp.lock'; }|" \
+  -e 's/^ad_commit() { :; }$/ad_commit() { kill -TERM $$; }/' "$ROOTDIR/adapters/dir.sh" > "$T/lib-lk/lkp.sh"
+printf '%s\n' "ad_open() { ad_dir_open; : > '$T/lkp.lock'; trap 'ad_unlock; exit 131' INT TERM HUP; }" >> "$T/lib-lk/lkp.sh"
+if grep -q '^AD_IN_PLACE=1$' "$T/lib-lk/lk.sh" || ! grep -q '^ad_dir_open() {$' "$T/lib-lk/lk.sh" ||
+   ! grep -q '^ad_unlock() { rm -f ' "$T/lib-lk/lk.sh" || ! grep -q '^ad_commit() { kill -TERM' "$T/lib-lk/lk.sh" ||
+   ! grep -q '^AD_IN_PLACE=1$' "$T/lib-lk/lkp.sh"; then
+  no "the lk.sh and lkp.sh test adapters have their changes in place" "$(grep -n '^ad_\|^AD_IN_PLACE' "$T/lib-lk/lk.sh" "$T/lib-lk/lkp.sh")"
 else
   ( export AGENT_MAILBOX_LIB="$T/lib-lk"; as lk1 setup --store "$T/lk-store" --adapter lk --name lk1 ) >/dev/null
   out=$(export AGENT_MAILBOX_LIB="$T/lib-lk"; as lk1 init 2>&1); rc=$?
   [ "$rc" = 130 ] && [ -f "$T/lk-store/mailbox/store.md" ] && [ ! -e "$T/lk.lock" ] &&
-    ok "init stopped during ad_commit still releases a custom adapter's own lock" ||
-    no "init stopped during ad_commit left a custom adapter's lock (exit $rc)" "$out; $(ls -A "$T" | grep lk 2>&1)"
+    ok "init stopped during ad_commit on a staging adapter exits 130 and releases its lock" ||
+    no "init stopped during ad_commit left a staging adapter's lock (exit $rc)" "$out; $(ls -A "$T" | grep lk 2>&1)"
+  ( export AGENT_MAILBOX_LIB="$T/lib-lk"; as lkp1 setup --store "$T/lkp-store" --adapter lkp --name lkp1 ) >/dev/null
+  out=$(export AGENT_MAILBOX_LIB="$T/lib-lk"; as lkp1 init 2>&1); rc=$?
+  [ "$rc" = 0 ] && printf '%s\n' "$out" | grep -q '^initialized a mailbox' &&
+    [ -f "$T/lkp-store/mailbox/store.md" ] && [ ! -e "$T/lkp.lock" ] &&
+    ok "init stopped during ad_commit on an in-place adapter finishes with exit 0 and releases its lock" ||
+    no "init stopped during ad_commit on an in-place adapter failed or left lock (exit $rc)" "$out; $(ls -A "$T" | grep lkp 2>&1)"
 fi
-# after store.md is written, a stop signal still exits 130 and keeps store.md (dir), and git releases its lock
+# dir init commits at store.md: a TERM right after put (before trap ad_unlock EXIT) exits 0 and keeps store.md and
+# folders; git init still exits 130 and releases its lock
 awk '
-  /put "\$M\/store\.md" "\$ours"/ { print; print "  kill -TERM $$"; next }
+  /put "\$M\/store\.md" "\$ours"/ { sub(/; trap ad_unlock EXIT/, ""); print; print "  kill -TERM $$"; print "  trap ad_unlock EXIT"; next }
   { print }
 ' "$CLI" > "$T/cli-post"
 chmod +x "$T/cli-post"
@@ -7984,9 +8049,10 @@ else
   as sigp setup --store "$T/sig-post" --adapter dir --name sigp >/dev/null; mkdir -p "$T/sig-post"
   out=$(HOME="$W/home-sigp" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
     AGENT_MAILBOX_NAME= AGENT_MAILBOX_LIB="$ROOTDIR/adapters" "$SH" "$T/cli-post" init 2>&1); rc=$?
-  [ "$rc" = 130 ] && [ -f "$T/sig-post/mailbox/store.md" ] &&
-    ok "dir init stopped by TERM once store.md is written exits 130 and keeps it" ||
-    no "dir init stopped after store.md exited $rc or lost store.md" "$out; $(ls -A "$T/sig-post/mailbox" 2>&1)"
+  [ "$rc" = 0 ] && printf '%s\n' "$out" | grep -q '^initialized a mailbox' &&
+    [ -f "$T/sig-post/mailbox/store.md" ] && [ -f "$T/sig-post/mailbox/agents/.keep" ] && [ -f "$T/sig-post/mailbox/inbox/.keep" ] &&
+    ok "dir init stopped by TERM right after store.md commits with exit 0 and keeps folders" ||
+    no "dir init stopped after store.md exited $rc or lost folders" "$out; $(ls -AR "$T/sig-post/mailbox" 2>&1)"
   git init -q --bare "$T/sig-git.git"
   as sigg setup --store "$T/sig-git.git" --adapter git --name sigg >/dev/null
   out=$(HOME="$W/home-sigg" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
@@ -9105,6 +9171,7 @@ if [ -n "$SSH" ]; then
       "$SH" "$CLI" register --kind t --about t --key "$T/k4.pub"; }
     expect "$ad: register --key with a config it can't write registers nothing" 1 "couldn't be updated with the key, so nothing was registered" \
       rk "$T/afile/config"
+    expect "$ad: and says why it couldn't write the config" 1 "can't create .*afile" rk "$T/afile/config"
     if [ $ad = dir ]; then has=$(ls "$sp/mailbox/agents" | grep -c '^hp4\.md'); else has=$(git --git-dir="$sp" ls-tree -r --name-only main | grep -c 'hp4\.md'); fi
     [ $ad = dir ] || has=$((has + $(ls "$W/home-hp4/.local/state/agent-mailbox/checkouts/"*/mailbox/agents 2>/dev/null | grep -c '^hp4\.md')))
     [ "$has" = 0 ] && ok "$ad: and leaves no record in the store (or, with git, in its clone)" || no "$ad: a register that failed left a record" "$has"
