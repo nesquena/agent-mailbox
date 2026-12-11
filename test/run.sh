@@ -7787,14 +7787,6 @@ else
   [ "$rc" = 1 ] && [ ! -e "$T/rc-store/mailbox/agents/rc3.md" ] && [ -d "$T/rc-store/mailbox/inbox/rc3" ] && [ ! -e "$T/rc-store/mailbox/inbox/rc3/.keep" ] &&
     ok "dir register with pre-existing read-only inbox/<me> leaves no record and keeps the folder" ||
     no "dir register with pre-existing read-only inbox/<me> left wrong state (exit $rc)" "$out"
-  # (2c) register whose record write fails cleans up the inbox/<me> it just created
-  mkdir "$T/rc-store/mailbox/agents/rc4.md"
-  as rc4 setup --store "$T/rc-store" --adapter dir --name rc4 >/dev/null
-  out=$(as rc4 register --kind t --about t --no-key 2>&1); rc=$?
-  rmdir "$T/rc-store/mailbox/agents/rc4.md"
-  [ "$rc" = 1 ] && [ ! -e "$T/rc-store/mailbox/inbox/rc4" ] &&
-    ok "dir register whose record write fails leaves no newly created inbox/<me>" ||
-    no "dir register left inbox/rc4 after record failure (exit $rc)" "$out; inbox=$(ls -A "$T/rc-store/mailbox/inbox")"
   # (3a) init with pre-existing read-only inbox/: removes agents/.keep and agents/ it created, keeps inbox/
   mkdir -p "$T/ic1/mailbox/inbox"; chmod a-w "$T/ic1/mailbox/inbox"
   as ic1 setup --store "$T/ic1" --adapter dir --name ic1 >/dev/null
@@ -7833,6 +7825,26 @@ else
     ok "dir init preserves a pre-existing agents/.keep when a later step fails" ||
     no "dir init removed a pre-existing agents/.keep (exit $rc)" "$(ls -A "$T/ic4/mailbox/agents")"
 fi
+# (2c) register whose record write fails (no file may grow past 0 bytes, which stops root too) cleans up the inbox/<me>
+# it just created
+as rc4 setup --store "$T/rc4-store" --adapter dir --name rc4 >/dev/null
+as rc4 init >/dev/null
+out=$(ulimit -f 0; as rc4 register --kind t --about t --no-key 2>&1); rc=$?
+[ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "^agent-mailbox: can't write mailbox/agents/rc4\.md" &&
+  [ ! -e "$T/rc4-store/mailbox/inbox/rc4" ] && [ ! -e "$T/rc4-store/mailbox/agents/rc4.md" ] &&
+  ok "dir register whose record write fails leaves no newly created inbox/<me>" ||
+  no "dir register left inbox/rc4 after record failure (exit $rc)" "$out; inbox=$(ls -A "$T/rc4-store/mailbox/inbox" 2>&1)"
+# (2d) update on an agent whose inbox folder is missing creates it, then a later step fails: the folder update made is
+# removed and the old record stays intact
+as u1 setup --store "$T/u1-store" --adapter dir --name u1 >/dev/null
+as u1 init >/dev/null
+as u1 register --kind t --about "before" --no-key >/dev/null
+rm -f "$T/u1-store/mailbox/inbox/u1/.keep" && rmdir "$T/u1-store/mailbox/inbox/u1"
+out=$(ulimit -f 0; as u1 update --about "after" 2>&1); rc=$?
+[ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "^agent-mailbox: can't write mailbox/agents/u1\.md" &&
+  [ ! -e "$T/u1-store/mailbox/inbox/u1" ] && grep -q '^about: before$' "$T/u1-store/mailbox/agents/u1.md" &&
+  ok "dir update whose record write fails removes the missing inbox/<me> it just created" ||
+  no "dir update left newly created inbox/u1 after record failure (exit $rc)" "$out; inbox=$(ls -A "$T/u1-store/mailbox/inbox" 2>&1)"
 # init that made the mailbox folder itself and then can't write store.md (no file may grow past 0 bytes, which stops
 # root too) removes the folder with its .keep files and subfolders
 as ic5 setup --store "$T/ic5" --adapter dir --name ic5 >/dev/null; mkdir -p "$T/ic5"
@@ -7840,6 +7852,34 @@ out=$(ulimit -f 0; as ic5 init 2>&1); rc=$?
 [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "^agent-mailbox: can't write mailbox/store\.md" && [ ! -e "$T/ic5/mailbox" ] &&
   ok "dir init that made the mailbox folder removes it when store.md can't be written" ||
   no "dir init left its mailbox folder (exit $rc)" "$out; $(ls -AR "$T/ic5" 2>&1)"
+# adapters written before ad_unlock existed still work with init, register and update (no "not found" from the EXIT
+# trap), while an adapter that defines its own ad_unlock still has its definition called
+mkdir -p "$T/lib-noul"
+grep -v '^ad_unlock(' "$ROOTDIR/adapters/dir.sh" > "$T/lib-noul/olddir.sh"
+if grep -q 'ad_unlock' "$T/lib-noul/olddir.sh"; then
+  no "olddir.sh test fixture still mentions ad_unlock"
+else
+  ( export AGENT_MAILBOX_LIB="$T/lib-noul"; as noul1 setup --store "$T/noul" --adapter olddir --name noul1 ) >/dev/null
+  noul_ok=1 noul_log=""
+  for step in "init" "register --kind t --about t --no-key" "update --about t2"; do
+    # shellcheck disable=SC2086
+    ( export AGENT_MAILBOX_LIB="$T/lib-noul"; as noul1 $step ) >"$T/noul.out" 2>"$T/noul.err"; rc=$?
+    if [ "$rc" != 0 ] || [ -s "$T/noul.err" ]; then
+      noul_ok="" noul_log="$noul_log [$step: rc=$rc err=$(cat "$T/noul.err")]"
+    fi
+  done
+  [ -n "$noul_ok" ] &&
+    ok "adapter without ad_unlock succeeds on init, register and update with no trap error" ||
+    no "adapter without ad_unlock failed or printed stderr" "$noul_log"
+  # an adapter's own ad_unlock still overrides the default no-op
+  cat "$T/lib-noul/olddir.sh" > "$T/lib-noul/custul.sh"
+  printf 'ad_unlock() { : > "%s/cust-unlocked"; }\n' "$T" >> "$T/lib-noul/custul.sh"
+  ( export AGENT_MAILBOX_LIB="$T/lib-noul"; as cust1 setup --store "$T/cust" --adapter custul --name cust1 ) >/dev/null
+  ( export AGENT_MAILBOX_LIB="$T/lib-noul"; as cust1 init ) >/dev/null 2>"$T/cust.err"; rc=$?
+  [ "$rc" = 0 ] && [ ! -s "$T/cust.err" ] && [ -f "$T/cust-unlocked" ] &&
+    ok "adapter's own ad_unlock still overrides the default no-op" ||
+    no "adapter's own ad_unlock wasn't called (exit $rc)" "$(cat "$T/cust.err")"
+fi
 }
 section store-order sec_store_order
 
