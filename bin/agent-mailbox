@@ -496,6 +496,8 @@ load_adapter() {
   STORE_ID=$(printf '%s' "$STORE|$ROOT|$BRANCH" | sha)
   # (the store's id names its pins, checkout and locks in the state folder: without one, every store would share them)
   [ -n "$STORE_ID" ] || die "can't work out this store's id (is sha256sum or shasum installed?)"
+  # default no-op so adapters written before ad_unlock was added work with EXIT traps; the adapter's own definition wins
+  ad_unlock() { :; }
   # shellcheck source=/dev/null
   . "$LIB_DIR/$ADAPTER.sh"
   ad_open
@@ -1087,9 +1089,9 @@ register|update)
     [ "$cmd" = update ] && die "this store requires signatures, and this machine can't sign your record (no signing key at ${KEY:-<no key path>}, or no ssh-keygen -Y (OpenSSH 8.1+)): restore the key here, or see JOIN.md's \"Replacing your key\""
     die "this store requires signatures, and ssh-keygen -Y (OpenSSH 8.1+) isn't available here to sign your record: install OpenSSH 8.1+, or register from a machine with it"
   fi
-  # the inbox comes first, so a record and key line are never left without one; an exit before the config is updated,
-  # by die or a caught signal, removes the inbox folder and .keep this run made (the writes stay in this shell, as in
-  # init, and the trap keeps the adapter's ad_unlock)
+  # create the inbox before writing the record or updating the config, so a failed inbox step writes neither; an exit
+  # before the config is updated (by die or a caught signal) removes the inbox folder and .keep this run made (the
+  # writes stay in this shell, as in init, and the trap keeps the adapter's ad_unlock)
   trap 'inb_undo; ad_unlock' EXIT
   mkdir -p "$M/inbox/$ME" || die "can't create $(rel "$M/inbox/$ME")"
   [ -f "$M/inbox/$ME/.keep" ] || { new_keep "$M/inbox/$ME/.keep"; paths="$paths $ROOT/inbox/$ME/.keep"; }
