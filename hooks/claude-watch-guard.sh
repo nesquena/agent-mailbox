@@ -26,6 +26,9 @@ set +e +f +C +m
 (set +o pipefail) 2>/dev/null && set +o pipefail
 (set +o keyword) 2>/dev/null && set +o keyword
 (shopt -u failglob) 2>/dev/null && shopt -u failglob nullglob dotglob nocaseglob 2>/dev/null
+# the C locale for everything this runs: bracket ranges such as [a-z] in its checks match ASCII bytes only (some
+# locales' collation puts uppercase letters or other bytes inside them), and text is handled byte by byte
+LC_ALL=C; export LC_ALL
 command -v jq >/dev/null 2>&1 || exit 0
 input=$(cat)
 [ "$(printf '%s' "$input" | jq -r '.stop_hook_active // false' 2>/dev/null)" = true ] && exit 0
@@ -36,7 +39,7 @@ state="${AGENT_MAILBOX_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/agent-mailbo
 # what to check, as claude-rewake.sh reads it: each of the session's stores (session-stores/<id>, a log `watch`
 # appends to: a line per store and name, its latest config or -, retired, counting) or, before store lines, the name
 # and config `watch` recorded; as "<store id or -> <name> <config>"
-list=$(LC_ALL=C awk 'NF >= 3 && $1 ~ /^[A-Za-z0-9]+$/ && length($1) <= 64 && $2 ~ /^[a-z0-9][a-z0-9.-]*$/ && length($2) <= 63 {
+list=$(awk 'NF >= 3 && $1 ~ /^[A-Za-z0-9]+$/ && length($1) <= 64 && $2 ~ /^[a-z0-9][a-z0-9.-]*$/ && length($2) <= 63 {
     k = $1 " " $2; c = $0; sub(/^[^ ]+ [^ ]+ /, "", c); if (!(k in cf)) o[++n] = k; cf[k] = c }
   END { for (i = 1; i <= n; i++) if (cf[o[i]] != "-") print o[i] " " cf[o[i]] }' "$state/session-stores/$sid" 2>/dev/null)
 [ -n "$list" ] || list="- $(tr -d ' \n' 2>/dev/null < "$state/sessions/$sid") $(cat "$state/session-configs/$sid" 2>/dev/null)"
@@ -44,7 +47,7 @@ list=$(LC_ALL=C awk 'NF >= 3 && $1 ~ /^[A-Za-z0-9]+$/ && length($1) <= 64 && $2 
 pick() { store=${1%% *}; r=${1#* }; name=${r%% *}; conf=${r#"$name" }
   [ "$store" != - ] || store=""; dir="$state/rewake/$name/$sid${store:+@$store}"; }
 pick "$(printf '%s\n' "$list" | head -n 1)"
-printf '%s\n' "$name" | LC_ALL=C grep -Eq '^[a-z0-9][a-z0-9.-]{0,62}$' || exit 0
+printf '%s\n' "$name" | grep -Eq '^[a-z0-9][a-z0-9.-]{0,62}$' || exit 0
 # proc_started / same_start: match a pid's start time against what `watch` wrote in its pid file
 proc_started() {
   if [ -r "/proc/$1/stat" ]; then

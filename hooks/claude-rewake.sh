@@ -35,6 +35,9 @@ set +e +f +C +m
 (set +o pipefail) 2>/dev/null && set +o pipefail
 (set +o keyword) 2>/dev/null && set +o keyword
 (shopt -u failglob) 2>/dev/null && shopt -u failglob nullglob dotglob nocaseglob 2>/dev/null
+# the C locale for everything this runs: bracket ranges such as [a-z] in its checks match ASCII bytes only (some
+# locales' collation puts uppercase letters or other bytes inside them), and text is handled byte by byte
+LC_ALL=C; export LC_ALL
 input=$(cat 2>/dev/null)
 if command -v jq >/dev/null 2>&1; then sid=$(printf '%s' "$input" | jq -r '.session_id // empty' 2>/dev/null)
 else sid=$(printf '%s' "$input" | sed -n 's/.*"session_id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1); fi
@@ -52,7 +55,7 @@ else sha=$(printf '%s' "$input" | sed -n 's/.*"stop_hook_active"[[:space:]]*:[[:
 state="${AGENT_MAILBOX_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/agent-mailbox}"
 # stores: this session's stores, as "<store id> <name> <config>": session-stores/<id> is a log `watch` appends to, a
 # line per store and name, its latest config (or -, retired) counting
-stores() { LC_ALL=C awk 'NF >= 3 && $1 ~ /^[A-Za-z0-9]+$/ && length($1) <= 64 && $2 ~ /^[a-z0-9][a-z0-9.-]*$/ && length($2) <= 63 {
+stores() { awk 'NF >= 3 && $1 ~ /^[A-Za-z0-9]+$/ && length($1) <= 64 && $2 ~ /^[a-z0-9][a-z0-9.-]*$/ && length($2) <= 63 {
     k = $1 " " $2; c = $0; sub(/^[^ ]+ [^ ]+ /, "", c); if (!(k in cf)) o[++n] = k; cf[k] = c }
   END { for (i = 1; i <= n; i++) if (cf[o[i]] != "-") print o[i] " " cf[o[i]] }' "$state/session-stores/$sid" 2>/dev/null; }
 # split <line>: its store, name and config (the config is the rest of the line, as it is)
@@ -61,12 +64,12 @@ split() { store=${1%% *}; r=${1#* }; name=${r%% *}; conf=${r#"$name" }; }
 # recorded; a run for one of several stores gets its own
 store="" n=0 kid="" legacy="" commit=""
 if [ "${1:-}" = --store ]; then store=${2:-} name=${3:-} conf=${4:-} commit=${5:-} kid=1
-  printf '%s\n' "$store" | LC_ALL=C grep -Eq '^[A-Za-z0-9]{1,64}$' || exit 0
+  printf '%s\n' "$store" | grep -Eq '^[A-Za-z0-9]{1,64}$' || exit 0
 else n=$(stores | wc -l)
   if [ "$n" -ge 1 ]; then split "$(stores | head -n 1)"
   else name=$(tr -d ' \n' 2>/dev/null < "$state/sessions/$sid"); conf=$(cat "$state/session-configs/$sid" 2>/dev/null); legacy=1; fi
 fi
-printf '%s\n' "$name" | LC_ALL=C grep -Eq '^[a-z0-9][a-z0-9.-]{0,62}$' || exit 0
+printf '%s\n' "$name" | grep -Eq '^[a-z0-9][a-z0-9.-]{0,62}$' || exit 0
 # (a plugin folder whose path can't be read back comes back empty from some shells' pwd: then there's no CLI to run)
 pd=$(CDPATH= cd -P -- "$(dirname "$0")/.." && pwd -P) && [ -n "$pd" ] || exit 0
 # (claude.ai plugin uploads rename bin/ to cli/ and arrive without execute bits: fall back to cli/, and run through sh

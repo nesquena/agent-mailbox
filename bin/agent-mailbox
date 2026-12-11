@@ -69,6 +69,9 @@ set +e +f +C +m
 (set +o pipefail) 2>/dev/null && set +o pipefail
 (set +o keyword) 2>/dev/null && set +o keyword
 (shopt -u failglob) 2>/dev/null && shopt -u failglob nullglob dotglob nocaseglob 2>/dev/null
+# the C locale for everything this runs: bracket ranges such as [a-z] in its checks match ASCII bytes only (some
+# locales' collation puts uppercase letters or other bytes inside them), and text is handled byte by byte
+LC_ALL=C; export LC_ALL
 VERSION=0.1.7
 # (set only by init and watch around their adapter calls: never taken from the environment)
 AD_INIT= AD_CREATE= AD_STOP_ON_SIG=
@@ -106,12 +109,11 @@ unknown() { misplaced "$1"; die "unknown option $1"; }
 # once <option> [<why>]: an option that keeps one value is refused when it's given again, never replaced by the later
 # one. Each option loop empties $seen first
 once() { case " $seen " in (*" $1 "*) die "$1 was given twice: ${2:-it takes one value}" ;; esac; seen="$seen $1"; }
-# matches <ERE> <value>: the whole value, on one line, matches in the C locale (so bracket ranges match ASCII bytes
-# rather than locale collation order). printf, not echo: dash's echo reads backslash escapes (a `\c` would cut the
-# value short), and a line break or carriage return never passes
+# matches <ERE> <value>: the whole value, on one line, matches. printf, not echo: dash's echo reads backslash escapes
+# (a `\c` would cut the value short), and a line break or carriage return never passes
 NL='
 ' CR=$(printf '\r') TAB=$(printf '\t')
-matches() { case "$2" in (*"$NL"*|*"$CR"*) return 1 ;; esac; printf '%s\n' "$2" | LC_ALL=C grep -Eq -- "$1"; }
+matches() { case "$2" in (*"$NL"*|*"$CR"*) return 1 ;; esac; printf '%s\n' "$2" | grep -Eq -- "$1"; }
 # phys <folder>: its physical path. hops <file>: the physical path of the file as named, then of each link it leads to
 # (at most 40), one per line (plain readlink is on Linux, macOS, BSD); each hop's folders that are links are followed
 # too, so a file under a linked folder shows where that link sits and where it leads. real <file>: the
@@ -262,7 +264,7 @@ ME="${AS:-${AGENT_MAILBOX_NAME:-$(session_name || true)}}"; ME="${ME:-$(cfg name
 KEY="${AGENT_MAILBOX_KEY:-$(cfg key)}"; [ -n "$KEY" ] || [ -z "$ME" ] || [ -z "$CONFIG_HOME" ] || KEY="$CONFIG_HOME/keys/$ME"
 
 # --- helpers -------------------------------------------------------------------------------------------------------
-one_line() { case "$2" in (*"$NL"*|*"$CR"*) die "$1 can't hold a line break" ;; esac; }
+one_line() { [ "$(printf '%s' "$2" | tr -d '\r\n')" = "$2" ] || die "$1 can't hold a line break"; }
 one_line "the state folder (from AGENT_MAILBOX_STATE, XDG_STATE_HOME or HOME)" "$STATE"
 valid_name() { one_line name "$1"; matches "$NAME_RE" "$1" || die "'$1' isn't a valid name (lowercase a-z, 0-9, '.', '-'; up to 63)"; }
 need_me() { [ -n "$ME" ] || die "no agent name: run setup --name, set AGENT_MAILBOX_NAME, or pass --as"; valid_name "$ME"; }
@@ -571,7 +573,7 @@ inbox_files() { inbox_ok "$1"; [ -d "$M/inbox/$1" ] || return 0
   # this second look, as find's listing is used, isn't seen)
   listable "$M/inbox/$1"
   [ -n "$il" ] || return 0
-  printf '%s\n' "$il" | LC_ALL=C sort | while IFS= read -r p; do basename "$p" | LC_ALL=C grep -Eq "$MSG_RE" && printf '%s\n' "$p"; done
+  printf '%s\n' "$il" | sort | while IFS= read -r p; do basename "$p" | grep -Eq "$MSG_RE" && printf '%s\n' "$p"; done
   return 0; }
 # no_link <path> [<verb>]: refuse to write (or read) at or under <path> when any part of it below the store's own
 # folder is a symlink, so a link a writer plants in a shared store can't redirect writes or reads outside it
@@ -701,11 +703,11 @@ EOF_LINKS
 # hdr_closed <file>: its front-matter opens on line 1 with `---` and closes with `---`, with LF line endings
 # (no CR in the header). Unlike hdr_ok (for messages), it allows unmanaged or duplicate header lines, which update
 # keeps or drops itself
-hdr_closed() { LC_ALL=C awk -v cr="$CR" 'NR == 1 { if ($0 != "---") exit 1; next } $0 == "---" { c = 1; exit }
+hdr_closed() { awk -v cr="$CR" 'NR == 1 { if ($0 != "---") exit 1; next } $0 == "---" { c = 1; exit }
   index($0, cr) { exit 1 } END { exit c ? 0 : 1 }' "$1"; }
 # hdr_ok <file>: its header closes, has no carriage return, and every line in it is a plain `key: value` (a key of
 # lowercase letters, digits, _ and -, then a colon), with no key twice: one reading, the one `field` gives
-hdr_ok() { LC_ALL=C awk -v cr="$CR" 'NR == 1 { if ($0 != "---") exit 1; next } $0 == "---" { c = 1; exit }
+hdr_ok() { awk -v cr="$CR" 'NR == 1 { if ($0 != "---") exit 1; next } $0 == "---" { c = 1; exit }
   index($0, cr) { exit 1 }
   { i = index($0, ":"); k = substr($0, 1, i - 1)
     if (k !~ /^[a-z0-9_-]+$/ || (k in seen)) exit 1; seen[k] = 1 }
@@ -1651,7 +1653,7 @@ holds)
       case "$p" in (*.md) ;; (*) continue ;; esac
       case "${p#"$hd/"}" in (*/*) continue ;; esac
       # (a name that isn't plain never counts, so it's passed over before anything names it in a message)
-      basename "$p" | LC_ALL=C grep -Eq '^[A-Za-z0-9._-]+\.md$' || continue
+      basename "$p" | grep -Eq '^[A-Za-z0-9._-]+\.md$' || continue
       # a listed version it can't read stops holds, like a history it can't read
       # (as in read, a copy that can't be written stops holds; only a version with no .sig reads unsigned)
       # (an adapter without history lists - as the ref: then there's no "as of" to say, and a message gone since the
@@ -1766,7 +1768,7 @@ watch)
   # it would be recorded nowhere, and with one naming another store (an env override that disagrees with the config)
   # the line would lead the hook to that other store. Say so before anything is recorded. (Without such lines, --also
   # records as a plain watch does: the hook's own re-arm of a session recorded before store lines is one)
-  if [ -n "$SESSION" ] && [ -n "$also" ] && SS_K="$STORE_ID $ME" LC_ALL=C awk 'NF >= 3 && $1 ~ /^[A-Za-z0-9]+$/ &&
+  if [ -n "$SESSION" ] && [ -n "$also" ] && SS_K="$STORE_ID $ME" awk 'NF >= 3 && $1 ~ /^[A-Za-z0-9]+$/ &&
       length($1) <= 64 && $2 ~ /^[a-z0-9][a-z0-9.-]*$/ && length($2) <= 63 { k = $1 " " $2; c = $0
       sub(/^[^ ]+ [^ ]+ /, "", c); cf[k] = c } END { for (k in cf) if (cf[k] != "-" && k != ENVIRON["SS_K"]) exit 0; exit 1 }' \
       "$STATE/session-stores/$SESSION" 2>/dev/null; then
@@ -1982,7 +1984,7 @@ doctor)
         command -v agent-mailbox >/dev/null 2>&1 || { cli=$(CDPATH= cd -P -- "$(dirname -- "$0")" && pwd -P) &&
           cli="${cli%/}/$(basename -- "$0")" || cli=$0; [ -x "$cli" ] || cli_sh="sh "; }
         if [ -s "$ss" ]; then sc=$c; else sc=$(cat "$STATE/session-configs/$SESSION" 2>/dev/null); fi
-        ns=$(LC_ALL=C awk 'NF >= 3 && $1 ~ /^[A-Za-z0-9]+$/ && length($1) <= 64 && $2 ~ /^[a-z0-9][a-z0-9.-]*$/ && length($2) <= 63 { k = $1 " " $2; c = $0; sub(/^[^ ]+ [^ ]+ /, "", c); cf[k] = c }
+        ns=$(awk 'NF >= 3 && $1 ~ /^[A-Za-z0-9]+$/ && length($1) <= 64 && $2 ~ /^[a-z0-9][a-z0-9.-]*$/ && length($2) <= 63 { k = $1 " " $2; c = $0; sub(/^[^ ]+ [^ ]+ /, "", c); cf[k] = c }
           END { for (k in cf) if (cf[k] != "-") n++; print n + 0 }' "$ss" 2>/dev/null)
         also=""; [ "${ns:-0}" -lt 2 ] || also=" --also"
         printf "warn no watcher for %s is running on this store, though this session ran watch for it: new mail won't wake the session; run watch again, as a background command: %s%s --as %s watch 120 0%s\n" \
