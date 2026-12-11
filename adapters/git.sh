@@ -240,7 +240,7 @@ ad_fetch_branch() {
   if [ "${1:-}" = --no-gc ]; then fb_gc=1; shift; fi
   fb_dst=$1; shift
   fb_lb=$( ( LC_ALL=C && export LC_ALL && ad_git ls-remote origin "refs/heads/$BRANCH" ) 2>&1 ) || { printf '%s\n' "$fb_lb"; return 1; }
-  fb_want=$(printf '%s\n' "$fb_lb" | awk -F'\t' -v r="refs/heads/$BRANCH" \
+  fb_want=$(printf '%s\n' "$fb_lb" | LC_ALL=C awk -F'\t' -v r="refs/heads/$BRANCH" \
     '$2 == r && $1 ~ /^[0-9a-f]+$/ && length($1) >= 40 { print $1; f = 1; exit } END { exit f ? 0 : 2 }') || return 2
   fb_prev=$(ad_ref_oid "$fb_dst") || fb_prev=""
   fb_got="" fb_want2="" fb_try=0
@@ -604,7 +604,7 @@ ad_restamp() { ms=""
   ar_h=$(ad_head_oid) || return 1
   # (a line at a time, so a path the store chose is never expanded as a pattern)
   while IFS= read -r f; do m=${f%.sig}
-    printf '%s\n' "$m" | grep -Eq "^${rr:+$rr/}inbox/[a-z0-9][a-z0-9.-]{0,62}/[0-9]{8}T[0-9]{6}Z-[A-Za-z0-9._-]+\\.md\$" || return 1
+    printf '%s\n' "$m" | LC_ALL=C grep -Eq "^${rr:+$rr/}inbox/[a-z0-9][a-z0-9.-]{0,62}/[0-9]{8}T[0-9]{6}Z-[A-Za-z0-9._-]+\\.md\$" || return 1
     [ "$(ad_git diff-tree --root -r --no-commit-id --name-status "$c" -- "$m" | cut -f1)" = A ] || return 1
     # (and the store has a message of that name: a conflict git reports at a path the store lacks, as a reply quoting a
     # message it consumes, against an edit to that message, is no name taken)
@@ -958,7 +958,7 @@ ad_commit() {
 # only the exact name counts
 ad_ls_branch() {
   lb=$(ad_git ls-remote origin "refs/heads/$BRANCH") || return
-  printf '%s\n' "$lb" | awk -F'\t' -v r="refs/heads/$BRANCH" \
+  printf '%s\n' "$lb" | LC_ALL=C awk -F'\t' -v r="refs/heads/$BRANCH" \
     '$2 == r && $1 ~ /^[0-9a-f]+$/ && length($1) >= 40 { print $1; f = 1; exit } END { exit f ? 0 : 2 }'
 }
 
@@ -1022,7 +1022,7 @@ ad_history() {
   { printf '%s\n' "$AD_ROWS"; echo =
     printf '%s\n' "$AD_ROWS" | awk -F'\t' '{ if ($3 == "?") print $1 ":" $2; print $1 ":" $2 ".sig" }' |
       ad_git cat-file --batch-check='%(objecttype) %(objectname)' 2>/dev/null; } |
-    awk -F'\t' '
+    LC_ALL=C awk -F'\t' '
       !s { if ($0 == "=") s = 1; else r[++m] = $0; next }
       pending { pending = 0; if (f[3] == "") next
                 b = ($0 ~ /^blob [0-9a-f]+$/) ? substr($0, 6) : "-"
