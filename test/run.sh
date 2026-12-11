@@ -7282,6 +7282,43 @@ else
     ok "an unwritable rewake/<name> folder doesn't change the hook's outcome" ||
     no "an unwritable rewake/<name> folder changed the hook's outcome (exit $rc)" "$out"
 fi
+# later: a marked message does not wake the hook (Stop or SessionStart), new mail still wakes, and --undo restores wake
+rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid
+for f in $(as rw list 2>/dev/null | sed 's#.*/##'); do as rw consume "$f" >/dev/null 2>&1; done
+rm -f "$RS/rewake/rw/r-lat"*/woke "$RS/rewake/rw/r-lat"*/last "$RS/rewake/rw/r-lat"*/declined
+HOME="$W/home-rw" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION=r-lat "$SH" "$CLI" watch 1 1 >/dev/null 2>&1 || :
+HOME="$W/home-rw" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION=r-lat2 "$SH" "$CLI" watch 1 1 >/dev/null 2>&1 || :
+echo hi | as rx send rw rw-lat1 - >/dev/null 2>&1
+lat1=$(as rw list | sed 's#.*/##')
+# first, wake session r-lat for lat1 (putting it in r-lat's woke list), then mark it later
+r=$(RWMAX=15 time_cap 45 rewake r-lat 2>&1); rc=$?
+[ "$rc" = 2 ] && printf '%s\n' "$r" | grep -q "1 new message" &&
+  ok "claude-rewake.sh wakes r-lat before later marks it" ||
+  no "claude-rewake.sh didn't wake r-lat before later (exit $rc)" "$r"
+expect "later marks a message" 0 "$lat1" as rw later "$lat1"
+# a fresh session (r-lat2, empty woke) must not wake for the later-marked message on Stop or SessionStart
+r=$(RWMAX=3 time_cap 30 rewake r-lat2 2>&1); rc=$?
+[ "$rc" = 2 ] && printf '%s\n' "$r" | grep -q "daily limit with no new mail" && ! printf '%s\n' "$r" | grep -q "new mail for" &&
+  ok "claude-rewake.sh does not report a message marked for later (Stop)" ||
+  no "claude-rewake.sh reported a later-marked message on Stop (exit $rc)" "$r"
+r=$(RWMAX=3 time_cap 30 rewakess '{"session_id":"r-lat2","hook_event_name":"SessionStart","source":"startup"}' 2>&1); rc=$?
+[ "$rc" = 2 ] && printf '%s\n' "$r" | grep -q "daily limit with no new mail" && ! printf '%s\n' "$r" | grep -q "new mail for" &&
+  ok "claude-rewake.sh does not report a message marked for later (SessionStart)" ||
+  no "claude-rewake.sh reported a later-marked message on SessionStart (exit $rc)" "$r"
+echo hi | as rx send rw rw-lat2 - >/dev/null 2>&1
+r=$(RWMAX=15 time_cap 45 rewake r-lat2 2>&1); rc=$?
+[ "$rc" = 2 ] && printf '%s\n' "$r" | grep -q "1 new message" &&
+  ok "new mail still wakes claude-rewake.sh with 1 new message while another is marked later" ||
+  no "new mail didn't wake cleanly alongside a later-marked message (exit $rc)" "$r"
+lat2=$(as rw list | grep rw-lat2 | sed 's#.*/##')
+as rw consume "$lat2" >/dev/null 2>&1
+# --undo in r-lat clears both the later mark and r-lat's woke entry, so r-lat's next hook start wakes again
+expect "later --undo clears the mark" 0 "$lat1" env HOME="$W/home-rw" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION=r-lat "$SH" "$CLI" later --undo "$lat1"
+r=$(RWMAX=15 time_cap 45 rewake r-lat 2>&1); rc=$?
+[ "$rc" = 2 ] && printf '%s\n' "$r" | grep -q "1 new message" &&
+  ok "later --undo restores the wake in claude-rewake.sh" ||
+  no "later --undo didn't restore wake in claude-rewake.sh (exit $rc)" "$r"
+as rw consume "$lat1" >/dev/null 2>&1
 # (at the end, every hook and watcher the section left running is stopped, with what it started, by the pid its pid file
 # holds: their command lines name the plugin, not this run's folder, so the exit cleanup wouldn't find them, and one
 # still running holds the run's output open until its 60 s limit)
@@ -9655,7 +9692,8 @@ if [ -n "$p5" ] && hfor "$p5" pid 10 && [ "$(hval last_ok)" = - ]; then
   has "a watcher stuck in its first poll has a record, and doctor says it may be stuck" "^warn it started 3[0-9] min ago, more than 3 polls ago: the watcher may be stuck"
 else no "a watcher stuck in its first poll left no record" "$(ls -l "$R"; cat "$H" 2>&1)"; fi
 rm -f "$T/hangf"; kill_tree "$j5"; wait "$j5" 2>/dev/null
-# stage 3: mail a watcher reported, still waiting 10 minutes later, with nothing read, consumed or sent here since.
+# stage 3: mail a watcher reported, still waiting 10 minutes later, with nothing read, consumed, sent or deferred here
+# since.
 # aged <seconds>: the record's report is made that old; idle: this name's activity, as if it last acted long ago
 aged() { sed "s/^last_mail [0-9]*/last_mail $(( $(date +%s) - $1 ))/" "$H" > "$T/h" && mv "$T/h" "$H"; }
 idle() { printf 'last_read 1\n' > "$A"; }
@@ -9666,7 +9704,7 @@ out=$(as lh1 watch 1 10 2>&1); rc=$?
 aged 590
 lacks "mail reported under 10 minutes ago doesn't warn yet" "may not have woken"
 aged 700
-has "mail reported over 10 minutes ago, unread and still waiting, warns" "^warn mail for lh1 was reported 11 min ago and nothing has read, consumed or sent mail here since; 1 of those messages is still waiting: the agent may not have woken"
+has "mail reported over 10 minutes ago, unread and still waiting, warns" "^warn mail for lh1 was reported 11 min ago and nothing has read, consumed, sent or deferred mail here since; 1 of those messages is still waiting: the agent may not have woken"
 # (a watcher started since, holding that mail back as a harness's does once it has woken the agent for it, keeps the
 # report: the record's other lines carry over)
 as lh1 watch --except "$m1" 1 1 >/dev/null 2>&1
@@ -9693,7 +9731,7 @@ has "(mail reported again, and unread here, warns again)" "^warn .*; 1 of those 
 as lh1b setup --store "$T/store" --adapter dir --name lh1 >/dev/null
 as lh1b consume "$m2" >/dev/null 2>&1
 lacks "mail consumed elsewhere doesn't warn, even with other mail held here" "may not have woken"
-# where read, consume and send can't record when they ran, doctor says it can't tell, rather than warn
+# where read, consume, send and later can't record when they ran, doctor says it can't tell, rather than warn
 echo m4 | as lh2 send lh1 m4 - >/dev/null 2>&1; m4=$(ls "$T/store/mailbox/inbox/lh1" | grep 'm4\.md$')
 as lh1 watch --except "$m1" 1 10 >/dev/null 2>&1; aged 700; idle
 if [ "$(id -u)" = 0 ]; then sk "doctor with a run/ folder that can't be written (root writes anyway)"

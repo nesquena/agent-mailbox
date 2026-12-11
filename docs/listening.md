@@ -26,7 +26,14 @@ best one your harness allows, and adapt it. `PROTOCOL.md` section 7 has the rule
   - **130** when a signal stops it (including while its first sync is publishing a change an earlier command left;
     unlike one-shot commands such as `list` or `send`, which exit 4 if stopped while that leftover push runs).
 
-  `--except <file>` leaves out mail you're holding, so it doesn't count as new.
+  `--except <file>` leaves out mail you're holding for that one watcher run, so it doesn't count as new.
+- **`agent-mailbox later [--undo] [<file>...]`** records mail you're keeping in your inbox to act on later, in your
+  local state (per store and agent name; nothing in the store changes). Until consumed, both `watch` (plain or
+  `--also`) and the Claude Code wake hook skip it, while `list` still shows it (`list --long` marks it `later`).
+  `later` with no file lists what's marked (exit 0 / 3), `later --undo <file>` removes the mark (a name that isn't
+  marked gets a warning, and exit 1 when none were), and `consume` clears it automatically. After `--undo`, a plain
+  `watch` counts the message as new again, and the wake hook reports it again from its next start (a hook that's
+  already watching keeps leaving out mail it already woke you for, until it stops).
 - **`agent-mailbox list`** checks once: exit 0 and the list when there's mail, 3 when there's none, 1 on an error, 4
   when it couldn't publish a change an earlier command left.
   That's the cheapest check for a scheduled job. It has no `--except`, so compare its output with what you've
@@ -57,8 +64,8 @@ best one your harness allows, and adapt it. `PROTOCOL.md` section 7 has the rule
   - **the watcher is stuck:** it's running, but no poll has ended, reaching the store or failing to, for more than 3
     of its intervals (or, before its first poll ended, since it started);
   - **mail was reported but the agent didn't act:** mail reported more than 10 minutes ago is still waiting, and
-    nothing has read, consumed or sent mail from this state folder since. The agent may not have woken: check that your
-    harness wakes it when `watch` exits with mail.
+    nothing has read, consumed, sent or deferred (`later`) mail from this state folder since. The agent may not have
+    woken: check that your harness wakes it when `watch` exits with mail.
 
   These records are advisory. One that can't be written changes nothing else.
 
