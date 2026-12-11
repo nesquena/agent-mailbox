@@ -60,8 +60,8 @@
 # Exit codes: 0 ok; 1 usage or store error; 2 watch timed out; 3 no mail; 4 a change saved locally isn't published
 # (run a syncing command such as agents or list with the same name to publish; don't resend, unless it says this command
 # wrote nothing: then run it again once that's published); 5 not released; 6 signature not verified; 130 stopped by a
-# signal (watch; init, register or update once they start writing; or a git-adapter command other than doctor holding
-# or waiting on its lock).
+# signal (watch; init, register or update while writing before their commit point; or a git-adapter command other than
+# doctor holding or waiting on its lock).
 set -u
 # shell options a caller can export (SHELLOPTS, BASHOPTS) are reset: this script relies on the defaults. Those every
 # POSIX shell has are cleared at once; the others only where this shell has them, tried in a subshell first (an option
@@ -99,7 +99,7 @@ KEY_RE='^(ssh-[a-z0-9-]+|ecdsa-[a-z0-9-]+|sk-[a-z0-9@.-]+) [A-Za-z0-9+/=]+$'
 PRIVKEY_RE='-{4,5} ?(BEGIN|END) ([A-Z0-9]+ )*PRIVATE KEY|PuTTY-User-Key-File-[0-9]+:|^Private-(Lines|MAC): '
 
 # printf, not echo, so a value quoted in a message is shown as is
-die() { printf 'agent-mailbox: %s\n' "$*" >&2; exit 1; }
+die() { trap '' INT TERM HUP; printf 'agent-mailbox: %s\n' "$*" >&2; exit 1; }
 warn() { printf 'agent-mailbox: %s\n' "$*" >&2; }
 # a global option after the command is refused with a hint wherever an option may appear (never an option's value)
 misplaced() { case "$1" in (--as|--as=*|--config|--config=*) die "${1%%=*} goes before the command: agent-mailbox ${1%%=*} <value> $cmd ...";; esac; }
@@ -413,7 +413,7 @@ valid_claim() { [ -n "$2" ] || return 0
 # debris in the recipient's inbox; once the message has landed, stop signals are ignored through any --consume removals
 # and the final "sent ..." line so reply and send --consume never split silently. Adapters without AD_IN_PLACE (git)
 # are untouched
-PUT_SIG=""
+PUT_SIG="" PUT_COMMIT=""
 put_trap_set() { PUT_SIG=""; [ -n "${AD_IN_PLACE:-}" ] && [ -n "$PUT_NEW" ] || return 0
   trap 'PUT_SIG=INT' INT; trap 'PUT_SIG=TERM' TERM; trap 'PUT_SIG=HUP' HUP; }
 put_sig_die() { trap - INT TERM HUP; kill -"$PUT_SIG" $$; exit 130; }
@@ -427,7 +427,10 @@ put() { [ ! -d "$1" ] || die "$(rel "$1") isn't a file"; tmp="$1.tmp.$$"
   if [ -n "$PUT_NEW" ]; then
     if land "$tmp" "$1"; then [ -z "${AD_IN_PLACE:-}" ] || { trap '' INT TERM HUP; PUT_SIG=""; }; rm -f "$tmp"
     else lr=$?; rm -f "$tmp"; [ -z "$PUT_SIG" ] || put_sig_die; [ "$lr" != 1 ] || taken "$1"; die "can't write $(rel "$1")"; fi
-  else mv -f "$tmp" "$1" || { rm -f "$tmp"; die "can't write $(rel "$1")"; }; fi; }
+  else
+    [ -z "$PUT_COMMIT" ] || [ -z "${AD_IN_PLACE:-}" ] || trap '' INT TERM HUP
+    mv -f "$tmp" "$1" || { rm -f "$tmp"; die "can't write $(rel "$1")"; }
+  fi; }
 # PUT_NEW (set by send): put and put_signed publish a new file without replacing one that's there. In a dir store two
 # sends can pick the same file name at once (one name, one topic, one second); each checks the name is free, and a
 # rename would let the second overwrite the first. land <temp> <file> hard-links the temp to the file, which fails if
@@ -447,11 +450,15 @@ land() { if ln "$1" "$2" 2>/dev/null || [ "$1" -ef "$2" ]; then rm -f "$1"; retu
 taken() { die "$(rel "$1") exists (another send took this file name in the same second; send again)"; }
 # plain <path>...: each is a regular file, not a link
 plain() { for pf; do [ -f "$pf" ] && [ ! -L "$pf" ] || return 1; done; }
-# set_cfg <key> <value>: replace or add one line of the config file
+# set_cfg <key> <value>: replace or add one line of the config file (returns non-zero on error, never exits)
 set_cfg() {
-  [ -n "$CONFIG" ] || die "no config path (set AGENT_MAILBOX_CONFIG, XDG_CONFIG_HOME or HOME, or pass --config)"
-  one_line "$1" "$2"; mkdir -p "$(dirname "$CONFIG")" || die "can't create $(dirname "$CONFIG")"
-  rest=$( [ -f "$CONFIG" ] && grep -v "^$1[[:space:]]*=" "$CONFIG" ); put "$CONFIG" "$(printf '%s\n%s = %s' "$rest" "$1" "$2" | sed '/^$/d')"
+  [ -n "$CONFIG" ] && [ ! -d "$CONFIG" ] || return 1
+  one_line "$1" "$2"; mkdir -p "$(dirname "$CONFIG")" || return 1
+  rest=$( [ -f "$CONFIG" ] && grep -v "^$1[[:space:]]*=" "$CONFIG" )
+  tmp="$CONFIG.tmp.$$"
+  { rm -f "$tmp" && [ ! -L "$tmp" ] &&
+    (trap '' XFSZ; set -C; printf '%s\n%s = %s\n' "$rest" "$1" "$2" | sed '/^$/d' > "$tmp") >/dev/null 2>&1 &&
+    plain "$tmp" && mv -f "$tmp" "$CONFIG"; } || { rm -f "$tmp"; return 1; }
 }
 sha() { if command -v sha256sum >/dev/null 2>&1; then sha256sum | cut -c1-16; else shasum -a 256 | cut -c1-16; fi; }
 # Text from the store is shown with the characters that move the cursor or reorder a line spelled out, so it can't
@@ -828,6 +835,7 @@ put_signed() { ps="$1.tmp.$$"; [ ! -L "$1.sig" ] || rm -f "$1.sig"
   # (only a regular file is kept: a .sig that's a link is replaced, never read, so nothing outside the store is copied in)
   old=; if [ -f "$1.sig" ] && [ ! -L "$1.sig" ]; then
     (trap '' XFSZ; set -C; cat "$1.sig" > "$ps.old") 2>/dev/null && old=1 || { rm -f "$ps" "$ps.sig" "$ps.old"; die "can't write $(rel "$1")"; }; fi
+  [ -z "$PUT_COMMIT" ] || [ -z "${AD_IN_PLACE:-}" ] || trap '' INT TERM HUP
   if plain "$ps" "$ps.sig" && mv -f "$ps.sig" "$1.sig" && mv -f "$ps" "$1"; then rm -f "$ps.old"; return 0; fi
   rm -f "$ps" "$ps.sig"; if [ -n "$old" ]; then mv -f "$ps.old" "$1.sig"; else rm -f "$1.sig"; fi
   die "can't write $(rel "$1")"; }
@@ -962,7 +970,7 @@ init)
   new_keep "$M/inbox/.keep"
   ours=$(printf -- '---\nprotocol: %s\ntitle: %s\nrequire_signatures: %s\ncreated: %s\n---\n\nThis folder is an agent mailbox. Spec: https://github.com/nesquena/agent-mailbox/blob/main/PROTOCOL.md\n' \
     "$PROTOCOL" "$title" "$req" "$(date -u +%Y-%m-%dT%H:%M:%SZ)")
-  put "$M/store.md" "$ours"; trap ad_unlock EXIT
+  PUT_COMMIT=1; put "$M/store.md" "$ours"; PUT_COMMIT=""; trap ad_unlock EXIT
   # another agent's init can win the race while this one publishes: AD_INIT lets the git adapter drop this commit, and
   # only this one, and the store keeps the winner's settings, which may differ
   AD_INIT=1; ad_commit "mailbox: init" "$ROOT/store.md" "$ROOT/agents/.keep" "$ROOT/inbox/.keep"; AD_INIT=""
@@ -1092,6 +1100,7 @@ register|update)
   inb_undo() {
     trap '' INT TERM HUP
     rm -f "$rec.tmp.$$" "$rec.tmp.$$.sig" "$rec.tmp.$$.ok" "$rec.tmp.$$.old" 2>/dev/null
+    [ -z "$newkey" ] || [ -z "$CONFIG" ] || rm -f "$CONFIG.tmp.$$" 2>/dev/null
     # (register removes the record it wrote; a record another register under this name wrote meanwhile on a store
     # without a lock is left, with its inbox)
     if [ "$cmd" = register ] && there "$rec"; then
@@ -1114,7 +1123,7 @@ register|update)
   trap 'trap "" INT TERM HUP; exit 130' INT TERM HUP
   mkdir -p "$M/inbox/$ME" || die "can't create $(rel "$M/inbox/$ME")"
   [ -f "$M/inbox/$ME/.keep" ] || { new_keep "$M/inbox/$ME/.keep"; paths="$paths $ROOT/inbox/$ME/.keep"; }
-  signed="" unsigned_warn=""
+  signed="" unsigned_warn="" PUT_COMMIT=1
   if [ -n "$pub" ] && can_sign; then
     put_signed "$rec" "$record_text" "$pub"; paths="$paths $ROOT/agents/$ME.md.sig"; signed=1
   elif [ "$cmd" = update ] && [ -n "$pub" ]; then
@@ -1135,8 +1144,9 @@ register|update)
     unsigned_warn="your record is written without a signature (no ssh-keygen -Y (OpenSSH 8.1+)): run update where both your key and OpenSSH 8.1+ are, to sign it"
     put "$rec" "$record_text"
   else put "$rec" "$record_text"; fi
+  PUT_COMMIT=""
   # (newkey is set only by register, which has refused a record that's there: the one just written is removed)
-  [ -z "$newkey" ] || ( set_cfg key "$newkey" ) ||
+  [ -z "$newkey" ] || set_cfg key "$newkey" ||
     { rm -f "$rec" "$rec.sig"; die "${CONFIG:-<no config path>} couldn't be updated with the key, so nothing was registered: fix that, then run register again"; }
   trap ad_unlock EXIT
   # warn before ad_commit so a refused push (exit 4, saved locally) still tells the user the record is unsigned
