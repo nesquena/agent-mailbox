@@ -24,7 +24,8 @@ sed script, not text. When sourced, it sets `AD_HISTORY`: `full` when `ad_histor
 consumed and removed ones included (git), or `current` when it lists only the files there now (dir). Unset counts as
 `current`, and `holds` then warns on stderr that a consumed or deleted hold or release isn't seen, though its verdict
 and exit code stay the same. It may also set `AD_IN_PLACE=1` when writes into `AD_DIR` land directly in the store
-rather than waiting for `ad_commit` (dir), so error messages after partial writes say accurately what was published. It defines:
+rather than waiting for `ad_commit` (dir), so error messages after partial writes and stop-signal commit points know
+writes are already live. It defines:
 
 | Function | Must |
 |---|---|
@@ -42,6 +43,11 @@ a rename, or for a new message a hard link, so that where the file system suppor
 message another send published. Reads go through
 `AD_DIR` too, so an adapter for a remote service (a database, an HTTP API, an MCP server) can mirror the mailbox to a
 local cache directory and translate `ad_commit` into its own writes.
+
+While `init`, `register` and `update` are writing, the CLI replaces the shell's `EXIT` and `INT`/`TERM`/`HUP` traps
+with its own cleanup and commit-point traps, and restores `EXIT` to `ad_unlock` once writing is done. Any adapter that
+holds a lock must release it in `ad_unlock` rather than relying on its own `EXIT` or signal trap staying installed
+through those commands.
 
 **Limits.** The contract is file-shaped, which fits stores you can mirror. A service with millions of messages would
 want a query interface instead (list an inbox, fetch one message) rather than a full mirror. That's a protocol
