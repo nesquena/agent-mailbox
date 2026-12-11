@@ -3981,6 +3981,28 @@ EOF
   # push.gpgSign=true (from gs3, whose clone is clean even if gs2's rebase failed above)
   expect "send ignores push.gpgSign=true" 0 "sent mailbox/inbox/gs2/" asg gs3 "$T/push.cfg" send gs2 gs-push "$T/m"
   expect "and the message reached gs2" 0 "-gs3-gs-push\.md$" as gs2 list
+  # log.showSignature=true in HOME's .gitconfig must not run gpg or inject signature lines into rewind subjects
+  git init -q --bare "$T/s3.git"; git --git-dir="$T/s3.git" symbolic-ref HEAD refs/heads/main
+  as gs4 setup --store "$T/s3.git" --name gs4 >/dev/null
+  as gs4 init >/dev/null; as gs4 register --kind t --about t --no-key >/dev/null 2>&1
+  as gs4 list >/dev/null 2>&1 || :
+  pre_tip=$(git --git-dir="$T/s3.git" rev-parse refs/heads/main)
+  pre_tree=$(git --git-dir="$T/s3.git" rev-parse "${pre_tip}^{tree}")
+  sc=$(printf 'tree %s\nparent %s\nauthor human <human@example.invalid> 1700000000 +0000\ncommitter human <human@example.invalid> 1700000000 +0000\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n fake\n -----END PGP SIGNATURE-----\n\nsigned-rewind-subject\n' \
+    "$pre_tree" "$pre_tip" | git --git-dir="$T/s3.git" hash-object -t commit -w --stdin)
+  git --git-dir="$T/s3.git" update-ref refs/heads/main "$sc"
+  printf '#!/bin/sh\n: > "%s/gpg-called"\necho "gpg: Signature made Thu Jan 1" >&2\nexit 0\n' "$T" > "$T/fakegpg"
+  chmod +x "$T/fakegpg"
+  printf '[log]\n\tshowSignature = true\n[gpg]\n\tprogram = %s/fakegpg\n' "$T" > "$W/home-gs4/.gitconfig"
+  rm -f "$T/gpg-called"
+  as gs4 list >/dev/null 2>&1 || :
+  git --git-dir="$T/s3.git" update-ref refs/heads/main "$pre_tip"
+  out=$(as gs4 list 2>&1); rc=$?
+  [ "$rc" = 3 ] &&
+    printf '%s\n' "$out" | grep -q "the store's branch was rewound; 1 commit(s) the store's branch no longer has were dropped from this copy, not republished (signed-rewind-subject)" &&
+    ! printf '%s\n' "$out" | grep -q "Signature made" && [ ! -e "$T/gpg-called" ] &&
+    ok "rewind warning ignores log.showSignature=true and keeps only the commit subject" ||
+    no "rewind warning leaked signature output under log.showSignature=true (exit $rc)" "$out"
   }
   section git-user-signing sec_git_user_signing git
 
@@ -8377,6 +8399,14 @@ echo h | as u2 send u1 h-18 - --hold "item#18 v1" >/dev/null; mv "$T/store.git" 
 expect "holds won't decide while the store can't be reached" 1 "can't update from the store" as u1 holds "item#18" --version v1
 mv "$T/store.away" "$T/store.git"
 expect "and decides again once it can" 5 "item#18 is held by u2" as u1 holds "item#18" --version v1
+# 14. a hold only in the store's root commit (a re-created or squashed store), read by a fresh reader whose git config
+# hides the root commit's diff: the hold still counts against a release planted after it with an older sent time
+(cd "$T/plant" && git pull -q --rebase origin main 2>/dev/null && mkdir -p mailbox/inbox/u3 &&
+  printf -- '---\nprotocol: 1\nfrom: u2\nto: u3\ntopic: h20\ncontext: general\nsent: 2999-01-01T00:00:23Z\nin_reply_to: none\nneeds: none\nhold: item#20 v1\n---\n\nheld\n' > mailbox/inbox/u3/29990101T000023Z-u2-h20.md &&
+  git add -A && git commit -qm h20 && git reset -q --soft "$(git commit-tree "HEAD^{tree}" -m root)" && git push -q -f origin HEAD:main)
+pl sh -c "printf -- '---\nprotocol: 1\nfrom: u2\nto: u3\ntopic: r20\ncontext: general\nsent: 2999-01-01T00:00:22Z\nin_reply_to: none\nneeds: none\nrelease: item#20 v1\n---\n\nok\n' > mailbox/inbox/u3/29990101T000022Z-u2-r20.md"
+as u3 setup --store "$T/store.git" --name u3 >/dev/null; printf '[log]\n\tshowRoot = false\n' >> "$W/home-u3/.gitconfig"
+expect "a hold only in the root commit still counts, whatever the reader's git config" 5 "item#20 is held by u2" as u3 holds "item#20" --version v1
 }
 section holds-rules sec_holds_rules git
 
