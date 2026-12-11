@@ -948,8 +948,8 @@ init)
     [ -n "$had_m" ] || rmdir "$M" 2>/dev/null || :
   }
   # (an exit before store.md is written, by die or a caught signal, removes what this init made; the writes stay in this
-  # shell, so a stop signal can't leave a subshell finishing them, INT/TERM/HUP are trapped so dash/ash run the EXIT trap
-  # on adapters without ad_sig_trap, and the trap keeps the adapter's ad_unlock)
+  # shell, so a stop signal can't leave a subshell finishing them; INT/TERM/HUP are trapped because a shell killed by an
+  # untrapped signal skips its EXIT trap; and the trap keeps the adapter's ad_unlock)
   trap 'init_undo; ad_unlock' EXIT
   trap 'exit 130' INT TERM HUP
   mkdir -p "$M/agents" || die "can't create $(rel "$M/agents")"
