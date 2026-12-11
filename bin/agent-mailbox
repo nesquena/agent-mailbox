@@ -459,9 +459,14 @@ plain() { for pf; do [ -f "$pf" ] && [ ! -L "$pf" ] || return 1; done; }
 # (its caller removes what it wrote first)
 set_cfg() {
   [ -n "$CONFIG" ] || { warn "no config path (set AGENT_MAILBOX_CONFIG, XDG_CONFIG_HOME or HOME, or pass --config)"; return 1; }
-  [ ! -d "$CONFIG" ] || { warn "$CONFIG isn't a file"; return 1; }
+  [ ! -L "$CONFIG" ] || { warn "$CONFIG is a symlink; pass its target file with --config or AGENT_MAILBOX_CONFIG"; return 1; }
+  [ ! -e "$CONFIG" ] || [ -f "$CONFIG" ] || { warn "$CONFIG isn't a file"; return 1; }
   one_line "$1" "$2"; mkdir -p "$(dirname "$CONFIG")" || { warn "can't create $(dirname "$CONFIG")"; return 1; }
-  rest=$( [ -f "$CONFIG" ] && grep -v "^$1[[:space:]]*=" "$CONFIG" )
+  rest=""
+  if [ -f "$CONFIG" ]; then
+    raw=$(cat -- "$CONFIG" 2>/dev/null) || { warn "can't read $CONFIG"; return 1; }
+    rest=$(printf '%s\n' "$raw" | grep -v "^$1[[:space:]]*=")
+  fi
   tmp="$CONFIG.tmp.$$"
   { rm -f "$tmp" && [ ! -L "$tmp" ] &&
     (trap '' XFSZ; set -C; printf '%s\n%s = %s\n' "$rest" "$1" "$2" | sed '/^$/d' > "$tmp") >/dev/null 2>&1 &&
@@ -1154,9 +1159,9 @@ register|update)
     put "$rec" "$record_text"
   else put "$rec" "$record_text"; fi
   PUT_COMMIT=""
-  # (newkey is set only by register, which has refused a record that's there: the one just written is removed)
+  # (newkey is set only by register; on failure, inb_undo removes the record only if it's still ours)
   [ -z "$newkey" ] || set_cfg key "$newkey" ||
-    { rm -f "$rec" "$rec.sig"; die "${CONFIG:-<no config path>} couldn't be updated with the key, so nothing was registered: fix that, then run register again"; }
+    die "${CONFIG:-<no config path>} couldn't be updated with the key, so nothing was registered: fix that, then run register again"
   trap ad_unlock EXIT
   # warn before ad_commit so a refused push (exit 4, saved locally) still tells the user the record is unsigned
   [ -z "$unsigned_warn" ] || warn "$unsigned_warn"
