@@ -7290,7 +7290,7 @@ r=$(RWMAX=15 time_cap 45 rewake r-lat2 2>&1); rc=$?
   no "new mail didn't wake cleanly alongside a later-marked message (exit $rc)" "$r"
 lat2=$(as rw list | grep rw-lat2 | sed 's#.*/##')
 as rw consume "$lat2" >/dev/null 2>&1
-# --undo in r-lat clears both the later mark and r-lat's woke entry so r-lat wakes again
+# --undo in r-lat clears both the later mark and r-lat's woke entry, so r-lat's next hook start wakes again
 expect "later --undo clears the mark" 0 "$lat1" env HOME="$W/home-rw" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION=r-lat "$SH" "$CLI" later --undo "$lat1"
 r=$(RWMAX=15 time_cap 45 rewake r-lat 2>&1); rc=$?
 [ "$rc" = 2 ] && printf '%s\n' "$r" | grep -q "1 new message" &&
@@ -9673,7 +9673,7 @@ out=$(as lh1 watch 1 10 2>&1); rc=$?
 aged 590
 lacks "mail reported under 10 minutes ago doesn't warn yet" "may not have woken"
 aged 700
-has "mail reported over 10 minutes ago, unread and still waiting, warns" "^warn mail for lh1 was reported 11 min ago and nothing has read, consumed or sent mail here since; 1 of those messages is still waiting: the agent may not have woken"
+has "mail reported over 10 minutes ago, unread and still waiting, warns" "^warn mail for lh1 was reported 11 min ago and nothing has read, consumed, sent or deferred mail here since; 1 of those messages is still waiting: the agent may not have woken"
 # (a watcher started since, holding that mail back as a harness's does once it has woken the agent for it, keeps the
 # report: the record's other lines carry over)
 as lh1 watch --except "$m1" 1 1 >/dev/null 2>&1

@@ -606,8 +606,12 @@ msg_name_soft() { msg_name_raw "$1"; matches "$MSG_RE" "$MSG_NAME" || return 1; 
 # local `later` marks: one message file name per line under $STATE/later/$STORE_ID/$ME. Never touches the store;
 # `watch` (and the wake hook through `watch`) skips marked names, `list --long` marks them, `consume` (and
 # `send --consume` / `reply`) removes them, and `list`/`later` drop stale marks for files no longer in the inbox.
+# A marks file that can't be read is left alone: `later` stops, `list` and consume skip pruning, and `watch` skips
+# nothing. ceiling: there's no lock, so two writes at once under one name (two `later` calls, or one and a prune)
+# can lose a mark, the last rename winning: the message then wakes the watcher once more. A lock in run/, as the git
+# adapter takes, is the upgrade
 later_file() { printf '%s/later/%s/%s\n' "$STATE" "$STORE_ID" "$ME"; }
-later_read() { lf=$(later_file); [ -f "$lf" ] && [ ! -L "$lf" ] || return 0
+later_read() { lf=$(later_file); [ -f "$lf" ] && [ ! -L "$lf" ] || return 0; [ -r "$lf" ] || return 1
   while IFS= read -r lr_b || [ -n "$lr_b" ]; do matches "$MSG_RE" "$lr_b" && printf '%s\n' "$lr_b"; done < "$lf"; }
 later_write() { lf=$(later_file); lw_c=$(printf '%s\n' "$1" | sed '/^$/d' | LC_ALL=C sort -u)
   if [ -z "$lw_c" ]; then [ ! -e "$lf" ] && [ ! -L "$lf" ] || rm -f "$lf" 2>/dev/null || return 1; return 0; fi
@@ -616,13 +620,13 @@ later_write() { lf=$(later_file); lw_c=$(printf '%s\n' "$1" | sed '/^$/d' | LC_A
   ( trap '' XFSZ; set -C; rm -f "$lw_t" && printf '%s\n' "$lw_c" > "$lw_t" && mv -f "$lw_t" "$lf" ) >/dev/null 2>&1 ||
     { rm -f "$lw_t" 2>/dev/null; return 1; }; }
 later_prune() { lf=$(later_file); [ -f "$lf" ] && [ ! -L "$lf" ] || return 0
-  lp_cur=$(later_read); [ -n "$lp_cur" ] || { rm -f "$lf" 2>/dev/null || :; return 0; }
+  lp_cur=$(later_read) || return 0; [ -n "$lp_cur" ] || { rm -f "$lf" 2>/dev/null || :; return 0; }
   lp_inb=$(printf '%s\n' "$1" | sed 's#.*/##')
   lp_keep=$(printf '%s\n' "$lp_cur" | while IFS= read -r lp_b; do
     [ -n "$lp_b" ] && printf '%s\n' "$lp_inb" | grep -qxF -- "$lp_b" && printf '%s\n' "$lp_b"; done)
   [ "$lp_keep" = "$lp_cur" ] || later_write "$lp_keep" || :; }
 later_drop() { lf=$(later_file); [ -f "$lf" ] && [ ! -L "$lf" ] || return 0
-  ld_cur=$(later_read); [ -n "$ld_cur" ] || { rm -f "$lf" 2>/dev/null || :; return 0; }
+  ld_cur=$(later_read) || return 0; [ -n "$ld_cur" ] || { rm -f "$lf" 2>/dev/null || :; return 0; }
   ld_rm=" $* "
   ld_keep=$(printf '%s\n' "$ld_cur" | while IFS= read -r ld_b; do
     case "$ld_rm" in (*" $ld_b "*) ;; (*) printf '%s\n' "$ld_b" ;; esac; done)
@@ -1500,7 +1504,8 @@ later)
   if [ $# -eq 0 ]; then
     mail=$(inbox_files "$ME") || exit 1
     later_prune "$mail"
-    lat=$(later_read | tr '\n' ' ')
+    lr=$(later_read) || die "can't read $(later_file)"
+    lat=$(printf '%s\n' "$lr" | tr '\n' ' ')
     out=$(printf '%s\n' "$mail" | while IFS= read -r p; do [ -n "$p" ] || continue
       case " $lat " in (*" ${p##*/} "*) rel "$p" ;; esac; done)
     [ -n "$out" ] || { echo "no mail marked for later for $ME"; exit 3; }
@@ -1512,7 +1517,7 @@ later)
     case " $uc " in (*" $b "*) ;; (*) uc="${uc:+$uc }$b" ;; esac
   done
   if [ -n "$undo" ]; then
-    cur=$(later_read)
+    cur=$(later_read) || die "can't read $(later_file)"
     keep=$(printf '%s\n' "$cur" | while IFS= read -r lb; do [ -n "$lb" ] || continue
       case " $uc " in (*" $lb "*) ;; (*) printf '%s\n' "$lb" ;; esac; done)
     later_write "$keep" || die "can't write $(later_file)"
@@ -1529,11 +1534,13 @@ later)
   else
     inbox_ok "$ME"
     for b in $uc; do [ -f "$M/inbox/$ME/$b" ] && [ ! -L "$M/inbox/$ME/$b" ] || die "not in your inbox: $b"; done
-    cur=$(later_read)
+    cur=$(later_read) || die "can't read $(later_file)"
     add=$(for b in $uc; do printf '%s\n' "$b"; done)
     later_write "${cur:+$cur$NL}$add" || die "can't write $(later_file)"
     for b in $uc; do echo "marked for later: $b"; done
-  fi ;;
+  fi
+  # (deferring mail shows the agent was awake, as reading it does: doctor counts it)
+  rec_put "$STATE/run/$ME@$STORE_ID.activity" last_later "$(date +%s)" ;;
 verify)
   for a in "$@"; do misplaced "$a"; done; [ $# -eq 1 ] || die "usage: verify <file>"; load_adapter; ad_sync
   # by path, by path in the store, or by message file name in your own inbox (a name only, never a pattern)
@@ -1950,14 +1957,14 @@ doctor)
       if matches '^[0-9]{1,10}$' "$hp"; then echo "info the watcher's health record names pid $hp, which isn't this store's running watcher, so it's stale"
       else echo "info the watcher's health record doesn't name a pid, so it's stale"; fi
     fi
-    # mail a watcher reported that still waits 10 minutes later, with nothing read, consumed or sent here since (any of
-    # them shows the agent was awake), may mean the agent didn't wake. It's judged on the mail that was reported, so mail
-    # consumed elsewhere, or held back after an earlier read, doesn't count; and on the report's time, not the
-    # watcher's interval: once mail is reported, waking the agent is the harness's part. Where read, consume and send
-    # can't record when they ran, doctor says it can't tell, rather than warn
+    # mail a watcher reported that still waits 10 minutes later, with nothing read, consumed, sent or deferred here
+    # since (any of them shows the agent was awake), may mean the agent didn't wake. It's judged on the mail that was
+    # reported, so mail consumed elsewhere, or held back after an earlier read, doesn't count; and on the report's time,
+    # not the watcher's interval: once mail is reported, waking the agent is the harness's part. Where read, consume and
+    # send can't record when they ran, doctor says it can't tell, rather than warn
     if [ -n "$lm" ] && [ -n "$sok" ] && [ $(( $(date +%s) - lm )) -gt 600 ]; then
       af="$STATE/run/$ME@$STORE_ID.activity"; la=0
-      for k in last_read last_consume last_send; do if t=$(rec_time "$af" $k) && [ "$t" -gt "$la" ]; then la=$t; fi; done
+      for k in last_read last_consume last_send last_later; do if t=$(rec_time "$af" $k) && [ "$t" -gt "$la" ]; then la=$t; fi; done
       if [ "$la" -lt "$lm" ]; then
         mf=" $(rec_get "$hf" mail_files) "
         # (as for the sync above, another command working in the copy is waited for only a few seconds: then nothing
@@ -1967,7 +1974,7 @@ doctor)
           case "$mf" in (*" ${p##*/} "*) echo x ;; esac; done | grep -c . )
         if matches '^[0-9]+$' "$n" && [ "$n" -gt 0 ]; then
           if [ ! -d "$af" ] && [ -w "$STATE/run" ] && { [ ! -e "$af" ] || [ -w "$af" ]; }; then
-            echo "warn mail for $ME was reported $(ago "$lm") ago and nothing has read, consumed or sent mail here since; $n of those messages $([ "$n" = 1 ] && echo is || echo are) still waiting: the agent may not have woken (check that its harness wakes it when watch reports mail; see docs/listening.md)"
+            echo "warn mail for $ME was reported $(ago "$lm") ago and nothing has read, consumed, sent or deferred mail here since; $n of those messages $([ "$n" = 1 ] && echo is || echo are) still waiting: the agent may not have woken (check that its harness wakes it when watch reports mail; see docs/listening.md)"
           else echo "warn mail for $ME was reported $(ago "$lm") ago and is still waiting, but whether it was read can't be told here: read, consume and send can't record when they ran ($af can't be written)"; fi
         fi
       fi

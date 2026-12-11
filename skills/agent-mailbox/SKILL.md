@@ -70,8 +70,9 @@ would make them all sign with one key), pass `--as <name>` on every command, bef
    - To keep a message in your inbox and act on it later without repeated wakes: `agent-mailbox later <file>...`.
      It records the mark in your local state (nothing in the store changes): `watch` and the Claude Code wake hook skip
      it, while `list` still shows it (`list --long` marks it `later`). Run `agent-mailbox later` with no file
-     to list marked messages, or `agent-mailbox later --undo <file>...` to restore wakes for it; `consume` (and `reply`
-     / `send --consume`) clears the mark automatically.
+     to list marked messages, or `agent-mailbox later --undo <file>...` to remove the mark (the wake hook reports it
+     again from its next start; a hook already watching keeps leaving it out); `consume` (and `reply` /
+     `send --consume`) clears the mark automatically.
    - `<file>` is the message's file name (`<id>.md`), or the path that `read` printed; either works.
 4. **Wait for more:** `agent-mailbox watch 120 0`, as a background command. It costs no model tokens and exits when
    mail arrives. Each exit wakes you: see "Watching" for what each exit code means.

@@ -74,7 +74,7 @@ setup_file() {
     printf '%s\n' "$output" | grep -q "mailbox/inbox/bob/$id2" || { printf 'watch missed fresh mail:\n%s\n' "$output" >&2; return 1; }
     ! printf '%s\n' "$output" | grep -q "$id1" || { printf 'watch reported deferred mail:\n%s\n' "$output" >&2; return 1; }
     as "$ad" bob consume "$id2" >/dev/null
-    # --undo wakes an already-running watch even with no store change, and restores list/watch
+    # --undo wakes an already-running plain watch (no --except for it) with no store change, and restores list/watch
     as "$ad" bob watch 1 8 > "$T/watch-$ad.out" 2>&1 &
     wp=$!
     sleep 1
@@ -90,26 +90,36 @@ setup_file() {
   done
 }
 
-@test "consume, send --consume, and reply clear the mark, and stale marks drop on next list or later" {
-  # consume clears mark
+# marks <ad> <agent>: the agent's marks file, as written (no list or later call, which would prune it)
+marks() { local f; f=$(find "$T/home-$1-$2/.local/state/agent-mailbox/later" -type f ! -name '.*' 2>/dev/null)
+  [ -z "$f" ] || cat "$f"; }
+
+@test "consume, send --consume, and reply clear only their own mark, and stale marks drop on next list or later" {
+  # a second marked message stays marked each time, so a command that dropped every mark would fail too
+  run as dir alice send bob stay "$T/body.md"; ids=$(sent_id "$output")
+  as dir bob later "$ids" >/dev/null
+
+  # consume clears its mark
   run as dir alice send bob c1 "$T/body.md"; id1=$(sent_id "$output")
   as dir bob later "$id1" >/dev/null
   as dir bob consume "$id1" >/dev/null
-  expect 3 "no mail marked for later for bob" as dir bob later
+  [ "$(marks dir bob)" = "$ids" ] || { printf 'marks after consume:\n%s\n' "$(marks dir bob)" >&2; return 1; }
 
-  # send --consume clears mark
+  # send --consume clears its mark
   run as dir alice send bob c2 "$T/body.md"; id2=$(sent_id "$output")
   as dir bob later "$id2" >/dev/null
   as dir bob send alice re-c2 "$T/body.md" --consume "$id2" >/dev/null
-  expect 3 "no mail marked for later for bob" as dir bob later
+  [ "$(marks dir bob)" = "$ids" ] || { printf 'marks after send --consume:\n%s\n' "$(marks dir bob)" >&2; return 1; }
   as dir alice consume "$(as dir alice list)" >/dev/null
 
-  # reply clears mark
+  # reply clears its mark
   run as dir alice send bob c3 "$T/body.md"; id3=$(sent_id "$output")
   as dir bob later "$id3" >/dev/null
   as dir bob reply "$id3" "$T/body.md" >/dev/null
-  expect 3 "no mail marked for later for bob" as dir bob later
+  [ "$(marks dir bob)" = "$ids" ] || { printf 'marks after reply:\n%s\n' "$(marks dir bob)" >&2; return 1; }
   as dir alice consume "$(as dir alice list)" >/dev/null
+  as dir bob consume "$ids" >/dev/null
+  [ -z "$(marks dir bob)" ] || { printf 'marks after the last consume:\n%s\n' "$(marks dir bob)" >&2; return 1; }
 
   # externally removed file's stale mark is dropped on next list / later
   run as dir alice send bob c4 "$T/body.md"; id4=$(sent_id "$output")
@@ -119,6 +129,44 @@ setup_file() {
   expect 3 "no mail marked for later for bob" as dir bob later
   [ -z "$(find "$T/home-dir-bob/.local/state/agent-mailbox/later" -type f 2>/dev/null)" ] ||
     { echo "stale later state file remained after pruning" >&2; return 1; }
+}
+
+@test "a marks file that can't be read is left alone: later stops, list and consume keep it" {
+  [ "$(id -u)" != 0 ] || skip "root reads any file"
+  run as dir alice send bob u1 "$T/body.md"; id1=$(sent_id "$output")
+  run as dir alice send bob u2 "$T/body.md"; id2=$(sent_id "$output")
+  as dir bob later "$id1" "$id2" >/dev/null
+  local f; f=$(find "$T/home-dir-bob/.local/state/agent-mailbox/later" -type f ! -name '.*')
+  chmod 000 "$f"
+  expect 1 "can't read" as dir bob later
+  expect 1 "can't read" as dir bob later "$id1"
+  expect 1 "can't read" as dir bob later --undo "$id1"
+  run as dir bob list; [ "$status" -eq 0 ]
+  as dir bob consume "$id1" >/dev/null
+  chmod 600 "$f"
+  [ "$(cat "$f")" = "$(printf '%s\n%s\n' "$id1" "$id2" | LC_ALL=C sort)" ] ||
+    { printf 'marks file changed:\n%s\n' "$(cat "$f")" >&2; return 1; }
+  as dir bob consume "$id2" >/dev/null
+  expect 3 "no mail marked for later for bob" as dir bob later
+}
+
+@test "doctor counts later as activity, so deferred mail doesn't read as an agent that didn't wake" {
+  run as dir alice send bob d1 "$T/body.md"; id1=$(sent_id "$output")
+  expect 0 "$id1" as dir bob watch 1 1
+  local hf; hf=$(find "$T/home-dir-bob/.local/state/agent-mailbox/run" -name '*.health' | head -n 1)
+  [ -n "$hf" ]
+  local old=$(( $(date +%s) - 700 ))
+  sed "s/^last_mail [0-9]*/last_mail $old/" "$hf" > "$hf.new" && mv "$hf.new" "$hf"
+  # (as if bob last acted long ago: the earlier tests' reads and consumes are recent)
+  printf 'last_read 1\n' > "${hf%.health}.activity"
+  run as dir bob doctor
+  printf '%s\n' "$output" | grep -q "the agent may not have woken" ||
+    { printf 'doctor before later (control):\n%s\n' "$output" >&2; return 1; }
+  as dir bob later "$id1" >/dev/null
+  run as dir bob doctor
+  ! printf '%s\n' "$output" | grep -q "the agent may not have woken" ||
+    { printf 'doctor after later:\n%s\n' "$output" >&2; return 1; }
+  as dir bob consume "$id1" >/dev/null
 }
 
 @test "later enforces own-inbox path rules, usage, unknown/misplaced options, and leading-dash file names" {
