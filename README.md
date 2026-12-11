@@ -78,7 +78,7 @@ Messages never go here; they live in the store you choose. One copy of the CLI c
 | Command | What it does |
 |---|---|
 | `agent-mailbox read` | Print your mail, oldest first, each with its signature status (`[verified: from <name>]` names the signer). Exit 3 if there's none. |
-| `agent-mailbox read <file>...` / `read --from <name>` | Print only the messages named (by file name, or the path `list` printed), or only mail whose header has that `from`. `--topic <t>` and `--context <c>` filter the same way, and filters combine. They go by the header as written, unverified: the status `read` prints says who signed each one. Exit 3 if nothing matches, 1 if a file named isn't in your inbox. |
+| `agent-mailbox read <file>...` / `read --from <name>` | Print only the messages named (by file name, or the path `list` printed), or only mail whose header has that `from`. `--topic <t>` and `--context <c>` filter the same way (`--context general` also matches mail with an empty or missing `context`), and filters combine. They go by the header as written, unverified: the status `read` prints says who signed each one. Exit 3 if nothing matches, 1 if a file named isn't in your inbox. |
 | `agent-mailbox send <to> <topic> <body.md\|-> [--needs "..."] [--context <c>]` | Send a message. |
 | `agent-mailbox reply <file> <body.md\|->` | Answer a message in your inbox: it goes to the message's sender, on its topic and context, and the message is consumed in the same step (`--keep` leaves it). Takes `--needs`, `--context`, `--hold` and `--release` as `send` does. |
 | `agent-mailbox consume <file>...` | Mark mail as read (it's removed from your inbox; history keeps it). |

@@ -9701,12 +9701,15 @@ i=0; while i_p=$(cut -d' ' -f1 "$R/wa1.pid" 2>/dev/null); { [ -z "$i_p" ] || [ "
 p8=$(cut -d' ' -f1 "$R/wa1.pid" 2>/dev/null)
 stopw "$p8"; gone "$j8"
 doc=$(as wa1 doctor 2>&1)
+# (exclude the still-running first watcher's own live health-record temp, which rec_put creates on every 1 s poll)
+pid8=$(cat "$R/wa1.pid" 2>/dev/null); atpid8=$(cat "$R/wa1@$sid.pid" 2>/dev/null)
+tmp8=$(find "$R" -name '*.tmp.*' ! -name ".wa1@$sid.health.tmp.$p7" 2>/dev/null)
 [ -n "$p7" ] && [ -n "$p8" ] && [ "$p8" != "$p7" ] &&
-  [ "$(cat "$R/wa1.pid" 2>/dev/null)" = "$l7" ] && [ "$(cat "$R/wa1@$sid.pid" 2>/dev/null)" = "$l7" ] &&
-  [ -z "$(find "$R" -name '*.tmp.*' 2>/dev/null)" ] &&
+  [ "$pid8" = "$l7" ] && [ "$atpid8" = "$l7" ] &&
+  [ -z "$tmp8" ] &&
   printf '%s\n' "$doc" | grep -qF "info a watcher for wa1 is running on this store (pid $p7)" &&
   ok "stopping a second watcher by TERM while the first runs restores both pid files and doctor reports the first" ||
-  no "stopping a second watcher by TERM while the first runs didn't restore the first" "p7=[$p7] p8=[$p8] pid=[$(cat "$R/wa1.pid" 2>&1)] doc=[$doc]"
+  no "stopping a second watcher by TERM while the first runs didn't restore the first" "p7=[$p7] p8=[$p8] l7=[$l7] pid=[$pid8] atpid=[$atpid8] tmp=[$tmp8] doc=[$doc]"
 # same when stopped by INT (run watch in the foreground — and with perl restoring SIG_DFL when available — so `&` in a
 # non-interactive shell doesn't leave INT ignored; re-seed W1's pid files only if the TERM check above failed and left
 # them missing, so INT is still tested on its own)
@@ -9724,12 +9727,14 @@ fi
 kill "$j9" 2>/dev/null; wait "$j9" 2>/dev/null; ended="$ended $j9 "
 p9=$(cat "$T/p9" 2>/dev/null)
 doc=$(as wa1 doctor 2>&1)
+pid9=$(cat "$R/wa1.pid" 2>/dev/null); atpid9=$(cat "$R/wa1@$sid.pid" 2>/dev/null)
+tmp9=$(find "$R" -name '*.tmp.*' ! -name ".wa1@$sid.health.tmp.$p7" 2>/dev/null)
 [ "$rc9" = 130 ] && [ -n "$p9" ] && [ "$p9" != "$p7" ] &&
-  [ "$(cat "$R/wa1.pid" 2>/dev/null)" = "$l7" ] && [ "$(cat "$R/wa1@$sid.pid" 2>/dev/null)" = "$l7" ] &&
-  [ -z "$(find "$R" -name '*.tmp.*' 2>/dev/null)" ] &&
+  [ "$pid9" = "$l7" ] && [ "$atpid9" = "$l7" ] &&
+  [ -z "$tmp9" ] &&
   printf '%s\n' "$doc" | grep -qF "info a watcher for wa1 is running on this store (pid $p7)" &&
   ok "stopping a second watcher by INT while the first runs restores both pid files and doctor reports the first" ||
-  no "stopping a second watcher by INT while the first runs didn't restore the first (exit $rc9)" "p7=[$p7] p9=[$p9] pid=[$(cat "$R/wa1.pid" 2>&1)] doc=[$doc]"
+  no "stopping a second watcher by INT while the first runs didn't restore the first (exit $rc9)" "p7=[$p7] p9=[$p9] l7=[$l7] pid=[$pid9] atpid=[$atpid9] tmp=[$tmp9] doc=[$doc]"
 # if a third watcher takes over before the second exits, the second's exit leaves the third untouched
 [ -s "$R/wa1.pid" ] || { printf '%s\n' "$l7" > "$R/wa1.pid"; printf '%s\n' "$l7" > "$R/wa1@$sid.pid"; }
 as wa1 watch 1 60 >/dev/null 2>&1 & j10=$!
@@ -9759,12 +9764,14 @@ rm -f "$R"/wa1*.pid; as wa1 watch 1 60 --except "$m_wr" >/dev/null 2>&1 & j12=$!
 l12=$(cat "$R/wa1.pid" 2>/dev/null)
 out=$(as wa1 watch 1 60 2>&1); rc=$?
 doc=$(as wa1 doctor 2>&1)
+pid12=$(cat "$R/wa1.pid" 2>/dev/null); atpid12=$(cat "$R/wa1@$sid.pid" 2>/dev/null)
+tmp12=$(find "$R" -name '*.tmp.*' ! -name ".wa1@$sid.health.tmp.$p12" 2>/dev/null)
 [ "$rc" = 0 ] && [ -n "$p12" ] &&
-  [ "$(cat "$R/wa1.pid" 2>/dev/null)" = "$l12" ] && [ "$(cat "$R/wa1@$sid.pid" 2>/dev/null)" = "$l12" ] &&
-  [ -z "$(find "$R" -name '*.tmp.*' 2>/dev/null)" ] &&
+  [ "$pid12" = "$l12" ] && [ "$atpid12" = "$l12" ] &&
+  [ -z "$tmp12" ] &&
   printf '%s\n' "$doc" | grep -qF "info a watcher for wa1 is running on this store (pid $p12)" &&
   ok "a second watcher exiting on mail while the first runs restores both pid files and doctor reports the first" ||
-  no "a second watcher exiting on mail didn't restore the first (exit $rc)" "pid=[$(cat "$R/wa1.pid" 2>&1)] doc=[$doc]"
+  no "a second watcher exiting on mail didn't restore the first (exit $rc)" "p12=[$p12] l12=[$l12] pid=[$pid12] atpid=[$atpid12] tmp=[$tmp12] doc=[$doc]"
 stopw "$p12"; gone "$j12"
 as wa1 consume "$m_wr" >/dev/null 2>&1
 for j in "$j1" "$j2" "$j3" "$j4" "$j5" "$j6" "$j7" "$j8" "$j9" "$j10" "$j11" "$j12"; do case $ended in (*" $j "*) ;; (*) kill -TERM $(tree "$j") 2>/dev/null ;; esac; done
@@ -10731,7 +10738,7 @@ else
   expect "and register" 1 "^agent-mailbox: can't read mailbox/agents/ub\.md, ub's record" as ub register --kind t --about t
   out=$(as ub doctor 2>&1)
   printf '%s\n' "$out" | grep -q "^FAIL ub is registered and active: its record (mailbox/agents/ub\.md) can't be read" &&
-    ! printf '%s\n' "$out" | grep -q "^agent-mailbox: \|run register" &&
+    ! printf '%s\n' "$out" | grep -Eq '^agent-mailbox: |run register' &&
     ok "doctor says once that your record can't be read" || no "doctor didn't say once that your record can't be read" "$out"
   chmod 644 "$A/ub.md"
   [ "$(cksum < "$A/ub.md")" = "$ck" ] && ok "and the record is left as it was" || no "an update that couldn't read the record changed it" "$(cat "$A/ub.md")"
@@ -10785,13 +10792,13 @@ chmod -R u+rwX "$T/store" 2>/dev/null
 mkdir "$A/zz.md"
 out=$(as uc agents --names 2>"$T/az.err"); rc=$?; err=$(cat "$T/az.err")
 [ "$rc" = 0 ] && printf '%s\n' "$out" | grep -qx ua && printf '%s\n' "$out" | grep -qx ub &&
-  ! printf '%s\n' "$out" | grep -q "zz\|skipping" &&
+  ! printf '%s\n' "$out" | grep -Eq 'zz|skipping' &&
   printf '%s\n' "$err" | grep -qx "agent-mailbox: skipping mailbox/agents/zz.md (isn't a file)" &&
   ok "agents --names skips a folder at agents/zz.md with a warning, listing the rest" ||
   no "agents --names didn't skip folder at agents/zz.md cleanly (exit $rc)" "out:$NL$out${NL}err:$NL$err"
 out=$(as uc agents 2>"$T/az.err"); rc=$?; err=$(cat "$T/az.err")
 [ "$rc" = 0 ] && printf '%s\n' "$out" | grep -q "^NAME " && printf '%s\n' "$out" | grep -q "^ua " &&
-  ! printf '%s\n' "$out" | grep -q "^zz \|skipping" &&
+  ! printf '%s\n' "$out" | grep -Eq '^zz |skipping' &&
   printf '%s\n' "$err" | grep -qx "agent-mailbox: skipping mailbox/agents/zz.md (isn't a file)" &&
   ok "and agents does the same for the table" ||
   no "agents didn't skip folder at agents/zz.md cleanly (exit $rc)" "out:$NL$out${NL}err:$NL$err"
@@ -10825,7 +10832,7 @@ rm -f "$A/zz.md"
 mv "$A/ub.md" "$A/ub.kept"; mkdir "$A/ub.md"
 out=$(as ub doctor 2>&1); rc=$?
 [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "^FAIL ub is registered and active: mailbox/agents/ub\.md isn't a file\$" &&
-  ! printf '%s\n' "$out" | grep -q "^agent-mailbox: \|run register" &&
+  ! printf '%s\n' "$out" | grep -Eq '^agent-mailbox: |run register' &&
   ok "doctor says when your own record path isn't a file" ||
   no "doctor didn't say your own record path isn't a file (exit $rc)" "$out"
 rmdir "$A/ub.md"; mv "$A/ub.kept" "$A/ub.md"
@@ -10974,7 +10981,7 @@ subj=$(git --git-dir="$T/gs.git" log -1 --format=%s main)
 mkdir -p "$T/shim"; printf '%s\n' '#!/bin/sh' 'for a; do case $a in (*/inbox/ub/*-ua-m1.md) rm -f "$a" "$a.sig" ;; esac; done' \
   'exec /bin/cat "$@"' > "$T/shim/cat"; chmod +x "$T/shim/cat"
 out=$(PATH="$T/shim:$PATH"; export PATH; as ua sent 2>&1); rc=$?
-[ "$rc" = 0 ] && printf '%s\n' "$out" | grep -q -- "-ua-h1\.md to ub" && ! printf '%s\n' "$out" | grep -q -- "-ua-m1\.md\|can't read" &&
+[ "$rc" = 0 ] && printf '%s\n' "$out" | grep -q -- "-ua-h1\.md to ub" && ! printf '%s\n' "$out" | grep -Eq -- "-ua-m1\.md|can't read" &&
   ok "sent passes over a message consumed while it lists, and lists the rest" || no "sent stopped on, or listed, a message consumed while it listed (exit $rc)" "$out"
 # a message consumed between holds' peek and its copy (here a stand-in find that removes one right after listing it)
 # is passed over, as read does: with no history there's no version to read, and before, holds stopped, blaming the store

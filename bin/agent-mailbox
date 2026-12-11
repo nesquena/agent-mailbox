@@ -40,7 +40,8 @@
 #                                       every message in full, or just the files named (in your inbox), with its
 #                                       signature status (exit 0 / 3; 1 when a file named isn't in your inbox). On
 #                                       list and read, --from, --topic and --context keep only mail whose header has
-#                                       that value: unverified headers, so only read's status says who signed it
+#                                       that value (--context general also matches an empty or missing context):
+#                                       unverified headers, so only read's status says who signed it
 #   consume [--] <file>...              remove messages you've acted on (the read receipt)
 #   later [--undo] [--] [<file>...]     mark messages in your inbox to act on later (kept in local state only; watch
 #                                       and the wake hook skip them, list --long marks them, consume clears them);
@@ -699,8 +700,8 @@ EOF_LINKS
 # keeps or drops itself
 hdr_closed() { awk -v cr="$CR" 'NR == 1 { if ($0 != "---") exit 1; next } $0 == "---" { c = 1; exit }
   index($0, cr) { exit 1 } END { exit c ? 0 : 1 }' "$1"; }
-# hdr_ok <file>: its header closes, and every line in it is a plain `key: value` (a key of lowercase letters, digits,
-# _ and -, then a colon), with no key twice: one reading, the one `field` gives
+# hdr_ok <file>: its header closes, has no carriage return, and every line in it is a plain `key: value` (a key of
+# lowercase letters, digits, _ and -, then a colon), with no key twice: one reading, the one `field` gives
 hdr_ok() { awk -v cr="$CR" 'NR == 1 { if ($0 != "---") exit 1; next } $0 == "---" { c = 1; exit }
   index($0, cr) { exit 1 }
   { i = index($0, ":"); k = substr($0, 1, i - 1)
@@ -1187,11 +1188,10 @@ trust)
   valid_name "$1"; load_adapter; ad_sync; need_store
   record_ok "$1" || die "'$1' has no registered key"
   pub=$(reg_key "$(record "$1")"); [ -n "$pub" ] || die "'$1' has no registered key"
-  [ ! -f "$M/store.md" ] || cat -- "$M/store.md" >/dev/null 2>&1 || die "can't read $(rel "$M/store.md")"
   keep_pin "$STATE/pins/$STORE_ID/$1" "$(printf '%s\n' "$pub" | sha)" "$1's key"
   fp=$(fpnote "$pub")
   # in a strict store, what the old key signed stops counting; elsewhere it reads bad, and its holds still count
-  if [ -f "$M/store.md" ] && require_sigs; then
+  if require_sigs; then
     echo "pinned $1's current key${fp:+ ($fp)}; mail $1 signed with an earlier key (holds included) no longer counts"
   else
     echo "pinned $1's current key${fp:+ ($fp)}; mail $1 signed with an earlier key now reads bad, and its holds still count, since this store doesn't require signatures"
