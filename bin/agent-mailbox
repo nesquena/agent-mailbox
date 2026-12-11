@@ -414,6 +414,9 @@ PUT_SIG=""
 put_trap_set() { PUT_SIG=""; [ -n "${AD_IN_PLACE:-}" ] && [ -n "$PUT_NEW" ] || return 0
   trap 'PUT_SIG=INT' INT; trap 'PUT_SIG=TERM' TERM; trap 'PUT_SIG=HUP' HUP; }
 put_sig_die() { trap - INT TERM HUP; kill -"$PUT_SIG" $$; exit 130; }
+# sig_trap_restore: restore INT/TERM/HUP after a cleanup EXIT trap ends: keep the adapter's ad_sig_trap when it has one
+# (git still holds its clone lock until exit), otherwise restore the default disposition
+sig_trap_restore() { if command -v ad_sig_trap >/dev/null 2>&1; then ad_sig_trap; else trap - INT TERM HUP; fi; }
 put() { [ ! -d "$1" ] || die "$(rel "$1") isn't a file"; tmp="$1.tmp.$$"
   put_trap_set
   { rm -f "$tmp" && [ ! -L "$tmp" ]; } ||
@@ -936,6 +939,8 @@ init)
   [ -d "$M" ] && had_m=1; [ -d "$M/agents" ] && had_a=1; [ -d "$M/inbox" ] && had_i=1
   [ -e "$M/agents/.keep" ] && had_ak=1; [ -e "$M/inbox/.keep" ] && had_ik=1
   init_undo() {
+    trap '' INT TERM HUP
+    rm -f "$M/store.md.tmp.$$" 2>/dev/null
     [ -n "$had_ik" ] || rm -f "$M/inbox/.keep" 2>/dev/null
     [ -n "$had_ak" ] || rm -f "$M/agents/.keep" 2>/dev/null
     [ -n "$had_i" ] || rmdir "$M/inbox" 2>/dev/null || :
@@ -943,15 +948,17 @@ init)
     [ -n "$had_m" ] || rmdir "$M" 2>/dev/null || :
   }
   # (an exit before store.md is written, by die or a caught signal, removes what this init made; the writes stay in this
-  # shell, so a stop signal can't leave a subshell finishing them, and the trap keeps the adapter's ad_unlock)
+  # shell, so a stop signal can't leave a subshell finishing them, INT/TERM/HUP are trapped so dash/ash run the EXIT trap
+  # on adapters without ad_sig_trap, and the trap keeps the adapter's ad_unlock)
   trap 'init_undo; ad_unlock' EXIT
+  trap 'exit 130' INT TERM HUP
   mkdir -p "$M/agents" || die "can't create $(rel "$M/agents")"
   new_keep "$M/agents/.keep"
   mkdir -p "$M/inbox" || die "can't create $(rel "$M/inbox")"
   new_keep "$M/inbox/.keep"
   ours=$(printf -- '---\nprotocol: %s\ntitle: %s\nrequire_signatures: %s\ncreated: %s\n---\n\nThis folder is an agent mailbox. Spec: https://github.com/nesquena/agent-mailbox/blob/main/PROTOCOL.md\n' \
     "$PROTOCOL" "$title" "$req" "$(date -u +%Y-%m-%dT%H:%M:%SZ)")
-  put "$M/store.md" "$ours"; trap ad_unlock EXIT
+  put "$M/store.md" "$ours"; trap ad_unlock EXIT; sig_trap_restore
   # another agent's init can win the race while this one publishes: AD_INIT lets the git adapter drop this commit, and
   # only this one, and the store keeps the winner's settings, which may differ
   AD_INIT=1; ad_commit "mailbox: init" "$ROOT/store.md" "$ROOT/agents/.keep" "$ROOT/inbox/.keep"; AD_INIT=""
@@ -1079,6 +1086,9 @@ register|update)
   had_inb="" had_keep=""
   [ -d "$M/inbox/$ME" ] && had_inb=1; [ -e "$M/inbox/$ME/.keep" ] && had_keep=1
   inb_undo() {
+    trap '' INT TERM HUP
+    rm -f "$rec.tmp.$$" "$rec.tmp.$$.sig" "$rec.tmp.$$.ok" "$rec.tmp.$$.old" 2>/dev/null
+    if [ "$cmd" = register ]; then rm -f "$rec" "$rec.sig" 2>/dev/null; fi
     [ -n "$had_keep" ] || rm -f "$M/inbox/$ME/.keep" 2>/dev/null
     [ -n "$had_inb" ] || rmdir "$M/inbox/$ME" 2>/dev/null || :
   }
@@ -1092,6 +1102,7 @@ register|update)
   # by die or a caught signal, removes the inbox folder and .keep this run made (the writes stay in this shell, as in
   # init, and the trap keeps the adapter's ad_unlock)
   trap 'inb_undo; ad_unlock' EXIT
+  trap 'exit 130' INT TERM HUP
   mkdir -p "$M/inbox/$ME" || die "can't create $(rel "$M/inbox/$ME")"
   [ -f "$M/inbox/$ME/.keep" ] || { new_keep "$M/inbox/$ME/.keep"; paths="$paths $ROOT/inbox/$ME/.keep"; }
   signed="" unsigned_warn=""
@@ -1118,7 +1129,7 @@ register|update)
   # (newkey is set only by register, which has refused a record that's there: the one just written is removed)
   [ -z "$newkey" ] || ( set_cfg key "$newkey" ) ||
     { rm -f "$rec" "$rec.sig"; die "${CONFIG:-<no config path>} couldn't be updated with the key, so nothing was registered: fix that, then run register again"; }
-  trap ad_unlock EXIT
+  trap ad_unlock EXIT; sig_trap_restore
   # warn before ad_commit so a refused push (exit 4, saved locally) still tells the user the record is unsigned
   [ -z "$unsigned_warn" ] || warn "$unsigned_warn"
   # shellcheck disable=SC2086

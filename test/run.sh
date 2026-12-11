@@ -7840,6 +7840,64 @@ out=$(ulimit -f 0; as ic5 init 2>&1); rc=$?
 [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "^agent-mailbox: can't write mailbox/store\.md" && [ ! -e "$T/ic5/mailbox" ] &&
   ok "dir init that made the mailbox folder removes it when store.md can't be written" ||
   no "dir init left its mailbox folder (exit $rc)" "$out; $(ls -AR "$T/ic5" 2>&1)"
+# dir init, register and update stopped by TERM after creating folders/.keep (before store.md or the record/config is
+# finished) still run their EXIT cleanup under dash/ash, and restore the signal trap once that span ends
+awk '
+  /new_keep "\$M\/inbox\/\.keep"/ { print; print "  kill -TERM $$"; next }
+  /new_keep "\$M\/inbox\/\$ME\/\.keep"/ { print; print "  kill -TERM $$"; next }
+  { print }
+' "$CLI" > "$T/cli-sig"
+chmod +x "$T/cli-sig"
+if [ "$(grep -c 'kill -TERM \$\$' "$T/cli-sig")" != 2 ]; then
+  no "the CLI copy for dir TERM cleanup has both injections in place" "$(grep -n 'kill -TERM' "$T/cli-sig")"
+else
+  as sigi setup --store "$T/sig-init" --adapter dir --name sigi >/dev/null; mkdir -p "$T/sig-init"
+  out=$(HOME="$W/home-sigi" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+    AGENT_MAILBOX_NAME= AGENT_MAILBOX_LIB="$ROOTDIR/adapters" "$SH" "$T/cli-sig" init 2>&1); rc=$?
+  [ "$rc" = 130 ] && [ ! -e "$T/sig-init/mailbox" ] &&
+    ok "dir init stopped by TERM before store.md exits 130 and removes what it made" ||
+    no "dir init stopped by TERM left folders or wrong exit (exit $rc)" "$out; $(ls -AR "$T/sig-init" 2>&1)"
+  as sigr0 setup --store "$T/sig-reg" --adapter dir --name sigr0 >/dev/null; as sigr0 init >/dev/null
+  as sigr setup --store "$T/sig-reg" --adapter dir --name sigr >/dev/null
+  out=$(HOME="$W/home-sigr" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+    AGENT_MAILBOX_NAME= AGENT_MAILBOX_LIB="$ROOTDIR/adapters" "$SH" "$T/cli-sig" register --kind t --about t --no-key 2>&1); rc=$?
+  [ "$rc" = 130 ] && [ ! -e "$T/sig-reg/mailbox/inbox/sigr" ] && [ ! -e "$T/sig-reg/mailbox/agents/sigr.md" ] &&
+    ok "dir register stopped by TERM before record write exits 130 and removes newly created inbox/<me>" ||
+    no "dir register stopped by TERM left partial state or wrong exit (exit $rc)" "$out; inbox=$(ls -A "$T/sig-reg/mailbox/inbox" 2>&1)"
+  as sigu setup --store "$T/sig-reg" --adapter dir --name sigu >/dev/null
+  as sigu register --kind t --about "before" --no-key >/dev/null
+  rm -f "$T/sig-reg/mailbox/inbox/sigu/.keep" && rmdir "$T/sig-reg/mailbox/inbox/sigu"
+  out=$(HOME="$W/home-sigu" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+    AGENT_MAILBOX_NAME= AGENT_MAILBOX_LIB="$ROOTDIR/adapters" "$SH" "$T/cli-sig" update --about "after" 2>&1); rc=$?
+  [ "$rc" = 130 ] && [ ! -e "$T/sig-reg/mailbox/inbox/sigu" ] && grep -q '^about: before$' "$T/sig-reg/mailbox/agents/sigu.md" &&
+    ok "dir update stopped by TERM after recreating missing inbox/<me> exits 130 and removes it" ||
+    no "dir update stopped by TERM left newly created inbox/sigu or wrong exit (exit $rc)" "$out; inbox=$(ls -A "$T/sig-reg/mailbox/inbox" 2>&1)"
+fi
+# after store.md is written and the cleanup trap ends, dir restores default TERM handling (exit 143, keeping store.md)
+# while git keeps ad_sig_trap (exit 130, releasing its lock)
+awk '
+  /put "\$M\/store\.md" "\$ours"/ { print; print "  kill -TERM $$"; next }
+  { print }
+' "$CLI" > "$T/cli-post"
+chmod +x "$T/cli-post"
+if [ "$(grep -c 'kill -TERM \$\$' "$T/cli-post")" != 1 ]; then
+  no "the CLI copy for post-cleanup TERM has its injection in place" "$(grep -n 'kill -TERM' "$T/cli-post")"
+else
+  as sigp setup --store "$T/sig-post" --adapter dir --name sigp >/dev/null; mkdir -p "$T/sig-post"
+  out=$(HOME="$W/home-sigp" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+    AGENT_MAILBOX_NAME= AGENT_MAILBOX_LIB="$ROOTDIR/adapters" "$SH" "$T/cli-post" init 2>&1); rc=$?
+  [ "$rc" = 143 ] && [ -f "$T/sig-post/mailbox/store.md" ] &&
+    ok "dir init restores default TERM handling once store.md is written" ||
+    no "dir init didn't restore default TERM handling after store.md (exit $rc)" "$out; $(ls -A "$T/sig-post/mailbox" 2>&1)"
+  git init -q --bare "$T/sig-git.git"
+  as sigg setup --store "$T/sig-git.git" --adapter git --name sigg >/dev/null
+  out=$(HOME="$W/home-sigg" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+    AGENT_MAILBOX_NAME= AGENT_MAILBOX_LIB="$ROOTDIR/adapters" "$SH" "$T/cli-post" init 2>&1); rc=$?
+  locks=$(find "$W/home-sigg/.local/state/agent-mailbox/locks" -name lock 2>/dev/null)
+  [ "$rc" = 130 ] && [ -z "$locks" ] &&
+    ok "git init keeps ad_sig_trap after store.md is written and releases its lock on TERM" ||
+    no "git init lost ad_sig_trap or left lock after store.md (exit $rc)" "locks=[$locks] out=[$out]"
+fi
 }
 section store-order sec_store_order
 
