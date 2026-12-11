@@ -9171,6 +9171,7 @@ if [ -n "$SSH" ]; then
       "$SH" "$CLI" register --kind t --about t --key "$T/k4.pub"; }
     expect "$ad: register --key with a config it can't write registers nothing" 1 "couldn't be updated with the key, so nothing was registered" \
       rk "$T/afile/config"
+    expect "$ad: and says why it couldn't write the config" 1 "can't create .*afile" rk "$T/afile/config"
     if [ $ad = dir ]; then has=$(ls "$sp/mailbox/agents" | grep -c '^hp4\.md'); else has=$(git --git-dir="$sp" ls-tree -r --name-only main | grep -c 'hp4\.md'); fi
     [ $ad = dir ] || has=$((has + $(ls "$W/home-hp4/.local/state/agent-mailbox/checkouts/"*/mailbox/agents 2>/dev/null | grep -c '^hp4\.md')))
     [ "$has" = 0 ] && ok "$ad: and leaves no record in the store (or, with git, in its clone)" || no "$ad: a register that failed left a record" "$has"

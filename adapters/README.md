@@ -46,7 +46,9 @@ local cache directory and translate `ad_commit` into its own writes.
 While `init`, `register` and `update` are writing, the CLI replaces the shell's `EXIT` and `INT`/`TERM`/`HUP` traps
 with its own cleanup and commit-point traps, restoring `EXIT` to `ad_unlock` once writing is done. Any adapter that
 holds a lock must release it in `ad_unlock` rather than relying on its own traps staying installed through those
-commands.
+commands. On an adapter that sets `AD_IN_PLACE`, they ignore `INT`, `TERM` and `HUP` from their last rename to the end,
+`ad_commit` included (as `send` does once its message lands), so an in-place `ad_commit` should not wait on anything
+slow.
 
 **Limits.** The contract is file-shaped, which fits stores you can mirror. A service with millions of messages would
 want a query interface instead (list an inbox, fetch one message) rather than a full mirror. That's a protocol

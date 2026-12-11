@@ -412,7 +412,9 @@ valid_claim() { [ -n "$2" ] || return 0
 # (PUT_NEW) so an interrupted send removes its temp files and any .sig it landed before the message itself, leaving no
 # debris in the recipient's inbox; once the message has landed, stop signals are ignored through any --consume removals
 # and the final "sent ..." line so reply and send --consume never split silently. Adapters without AD_IN_PLACE (git)
-# are untouched
+# are untouched. PUT_COMMIT (set by init, register and update around their last write): on AD_IN_PLACE, put and
+# put_signed ignore INT/TERM/HUP from just before the final rename (after signing, which can prompt) to the end of the
+# command, so a stop there can't undo or split a change that's in place
 PUT_SIG="" PUT_COMMIT=""
 put_trap_set() { PUT_SIG=""; [ -n "${AD_IN_PLACE:-}" ] && [ -n "$PUT_NEW" ] || return 0
   trap 'PUT_SIG=INT' INT; trap 'PUT_SIG=TERM' TERM; trap 'PUT_SIG=HUP' HUP; }
@@ -450,15 +452,17 @@ land() { if ln "$1" "$2" 2>/dev/null || [ "$1" -ef "$2" ]; then rm -f "$1"; retu
 taken() { die "$(rel "$1") exists (another send took this file name in the same second; send again)"; }
 # plain <path>...: each is a regular file, not a link
 plain() { for pf; do [ -f "$pf" ] && [ ! -L "$pf" ] || return 1; done; }
-# set_cfg <key> <value>: replace or add one line of the config file (returns non-zero on error, never exits)
+# set_cfg <key> <value>: replace or add one line of the config file; on a failed write it says why and returns non-zero
+# (its caller removes what it wrote first)
 set_cfg() {
-  [ -n "$CONFIG" ] && [ ! -d "$CONFIG" ] || return 1
-  one_line "$1" "$2"; mkdir -p "$(dirname "$CONFIG")" || return 1
+  [ -n "$CONFIG" ] || { warn "no config path (set AGENT_MAILBOX_CONFIG, XDG_CONFIG_HOME or HOME, or pass --config)"; return 1; }
+  [ ! -d "$CONFIG" ] || { warn "$CONFIG isn't a file"; return 1; }
+  one_line "$1" "$2"; mkdir -p "$(dirname "$CONFIG")" || { warn "can't create $(dirname "$CONFIG")"; return 1; }
   rest=$( [ -f "$CONFIG" ] && grep -v "^$1[[:space:]]*=" "$CONFIG" )
   tmp="$CONFIG.tmp.$$"
   { rm -f "$tmp" && [ ! -L "$tmp" ] &&
     (trap '' XFSZ; set -C; printf '%s\n%s = %s\n' "$rest" "$1" "$2" | sed '/^$/d' > "$tmp") >/dev/null 2>&1 &&
-    plain "$tmp" && mv -f "$tmp" "$CONFIG"; } || { rm -f "$tmp"; return 1; }
+    plain "$tmp" && mv -f "$tmp" "$CONFIG"; } || { rm -f "$tmp"; warn "can't write $CONFIG"; return 1; }
 }
 sha() { if command -v sha256sum >/dev/null 2>&1; then sha256sum | cut -c1-16; else shasum -a 256 | cut -c1-16; fi; }
 # Text from the store is shown with the characters that move the cursor or reorder a line spelled out, so it can't
@@ -959,9 +963,10 @@ init)
   }
   # (an exit before store.md is written, by die or a caught signal, removes what this init made; the writes stay in this
   # shell, so a stop signal can't leave a subshell finishing them, and the trap keeps the adapter's ad_unlock. INT, TERM
-  # and HUP exit 130 from here to the end of the command (ignoring a second one, so it can't cut the cleanup short), so
-  # the EXIT trap runs in shells that skip it on a fatal signal, such as dash; an adapter's ad_unlock releases its lock
-  # on that exit, as on any other)
+  # and HUP exit 130 until store.md's rename on an AD_IN_PLACE adapter (dir), and to the end of the command on others
+  # (ignoring a second one, so it can't cut the cleanup short), so the EXIT trap runs in shells that skip it on a fatal
+  # signal, such as dash; an adapter's ad_unlock releases its lock on that exit, as on any other. From that rename on
+  # (PUT_COMMIT), stop signals are ignored and init finishes)
   trap 'init_undo; ad_unlock' EXIT
   trap 'trap "" INT TERM HUP; exit 130' INT TERM HUP
   mkdir -p "$M/agents" || die "can't create $(rel "$M/agents")"
@@ -1118,7 +1123,8 @@ register|update)
   fi
   # create the inbox before writing the record or updating the config, so a failed inbox step writes neither; an exit
   # before the config is updated (by die or a caught signal) removes the inbox folder and .keep this run made (the
-  # writes stay in this shell, as in init, and the trap keeps the adapter's ad_unlock)
+  # writes stay in this shell, as in init, and the trap keeps the adapter's ad_unlock). On an AD_IN_PLACE adapter (dir),
+  # stop signals are ignored from the record's rename on (PUT_COMMIT), through register --key's config write)
   trap 'inb_undo; ad_unlock' EXIT
   trap 'trap "" INT TERM HUP; exit 130' INT TERM HUP
   mkdir -p "$M/inbox/$ME" || die "can't create $(rel "$M/inbox/$ME")"
