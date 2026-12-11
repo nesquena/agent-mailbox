@@ -3981,6 +3981,28 @@ EOF
   # push.gpgSign=true (from gs3, whose clone is clean even if gs2's rebase failed above)
   expect "send ignores push.gpgSign=true" 0 "sent mailbox/inbox/gs2/" asg gs3 "$T/push.cfg" send gs2 gs-push "$T/m"
   expect "and the message reached gs2" 0 "-gs3-gs-push\.md$" as gs2 list
+  # log.showSignature=true in HOME's .gitconfig must not run gpg or inject signature lines into rewind subjects
+  git init -q --bare "$T/s3.git"; git --git-dir="$T/s3.git" symbolic-ref HEAD refs/heads/main
+  as gs4 setup --store "$T/s3.git" --name gs4 >/dev/null
+  as gs4 init >/dev/null; as gs4 register --kind t --about t --no-key >/dev/null 2>&1
+  as gs4 list >/dev/null 2>&1 || :
+  pre_tip=$(git --git-dir="$T/s3.git" rev-parse refs/heads/main)
+  pre_tree=$(git --git-dir="$T/s3.git" rev-parse "${pre_tip}^{tree}")
+  sc=$(printf 'tree %s\nparent %s\nauthor human <human@example.invalid> 1700000000 +0000\ncommitter human <human@example.invalid> 1700000000 +0000\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n fake\n -----END PGP SIGNATURE-----\n\nsigned-rewind-subject\n' \
+    "$pre_tree" "$pre_tip" | git --git-dir="$T/s3.git" hash-object -t commit -w --stdin)
+  git --git-dir="$T/s3.git" update-ref refs/heads/main "$sc"
+  printf '#!/bin/sh\n: > "%s/gpg-called"\necho "gpg: Signature made Thu Jan 1" >&2\nexit 0\n' "$T" > "$T/fakegpg"
+  chmod +x "$T/fakegpg"
+  printf '[log]\n\tshowSignature = true\n[gpg]\n\tprogram = %s/fakegpg\n' "$T" > "$W/home-gs4/.gitconfig"
+  rm -f "$T/gpg-called"
+  as gs4 list >/dev/null 2>&1 || :
+  git --git-dir="$T/s3.git" update-ref refs/heads/main "$pre_tip"
+  out=$(as gs4 list 2>&1); rc=$?
+  [ "$rc" = 3 ] &&
+    printf '%s\n' "$out" | grep -q "the store's branch was rewound; 1 commit(s) the store's branch no longer has were dropped from this copy, not republished (signed-rewind-subject)" &&
+    ! printf '%s\n' "$out" | grep -q "Signature made" && [ ! -e "$T/gpg-called" ] &&
+    ok "rewind warning ignores log.showSignature=true and keeps only the commit subject" ||
+    no "rewind warning leaked signature output under log.showSignature=true (exit $rc)" "$out"
   }
   section git-user-signing sec_git_user_signing git
 
