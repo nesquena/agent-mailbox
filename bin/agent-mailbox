@@ -30,8 +30,9 @@
 #                                       answer a message in your inbox: send to its sender, on its topic and context,
 #                                       and consume it in the same change (--keep: leave it in your inbox)
 #   list [--long] [--from <name>] [--topic <t>] [--context <c>]
-#                                       your inbox, oldest first (exit 0: some, 3: none); --long adds each message's
-#                                       from, topic, age and needs, and stale past 24 h, from its header (unverified)
+#                                       your inbox, oldest first (exit 0: some, 3: none); messages marked with `later`
+#                                       show "(later)" (`later` in --long); --long adds each message's from, topic, age
+#                                       and needs, and stale past 24 h, from its header (unverified)
 #   sent [<to>]                         your mail still waiting in recipients' inboxes (not yet consumed), oldest first,
 #                                       with its age and needs, and stale past 24 h (exit 0 / 3); it goes by file
 #                                       names and from: headers, not signatures
@@ -41,6 +42,9 @@
 #                                       list and read, --from, --topic and --context keep only mail whose header has
 #                                       that value: unverified headers, so only read's status says who signed it
 #   consume [--] <file>...              remove messages you've acted on (the read receipt)
+#   later [--undo] [--] [<file>...]     mark messages in your inbox to act on later (kept in local state only; watch
+#                                       and the wake hook skip them, list marks them, consume clears them); with no
+#                                       file, list marked messages (exit 0 / 3); --undo removes the mark
 #   verify <file>                       check one message's signature, and its routing when it sits in an inbox;
 #                                       a bare file name is looked up in your inbox (exit 0: verified, 6: not)
 #   holds [<item>] [--version <v>]      each sender's latest hold or release in mail to you; with an item and
@@ -599,6 +603,30 @@ msg_name() {
 # msg_name_soft <arg>: like msg_name, for read/watch --except: whitespace or a path outside your inbox stops the
 # command, while a non-message name returns 1. Sets MSG_NAME.
 msg_name_soft() { msg_name_raw "$1"; matches "$MSG_RE" "$MSG_NAME" || return 1; msg_in_inbox "$1"; }
+# local `later` marks: one message file name per line under $STATE/later/$STORE_ID/$ME. Never touches the store;
+# `watch` (and the wake hook through `watch`) skips marked names, `list` marks them, `consume` (and `send --consume` /
+# `reply`) removes them, and `list`/`later` drop stale marks for files no longer in the inbox.
+later_file() { printf '%s/later/%s/%s\n' "$STATE" "$STORE_ID" "$ME"; }
+later_read() { lf=$(later_file); [ -f "$lf" ] && [ ! -L "$lf" ] || return 0
+  while IFS= read -r lr_b || [ -n "$lr_b" ]; do matches "$MSG_RE" "$lr_b" && printf '%s\n' "$lr_b"; done < "$lf"; }
+later_write() { lf=$(later_file); lw_c=$(printf '%s\n' "$1" | sed '/^$/d' | LC_ALL=C sort -u)
+  if [ -z "$lw_c" ]; then [ ! -e "$lf" ] && [ ! -L "$lf" ] || rm -f "$lf" 2>/dev/null || return 1; return 0; fi
+  lw_d=${lf%/*}; lw_t="$lw_d/.${lf##*/}.tmp.$$"
+  mkdir -p "$lw_d" 2>/dev/null || return 1
+  ( trap '' XFSZ; set -C; rm -f "$lw_t" && printf '%s\n' "$lw_c" > "$lw_t" && mv -f "$lw_t" "$lf" ) >/dev/null 2>&1 ||
+    { rm -f "$lw_t" 2>/dev/null; return 1; }; }
+later_prune() { lf=$(later_file); [ -f "$lf" ] && [ ! -L "$lf" ] || return 0
+  lp_cur=$(later_read); [ -n "$lp_cur" ] || { rm -f "$lf" 2>/dev/null || :; return 0; }
+  lp_inb=$(printf '%s\n' "$1" | sed 's#.*/##')
+  lp_keep=$(printf '%s\n' "$lp_cur" | while IFS= read -r lp_b; do
+    [ -n "$lp_b" ] && printf '%s\n' "$lp_inb" | grep -qxF -- "$lp_b" && printf '%s\n' "$lp_b"; done)
+  [ "$lp_keep" = "$lp_cur" ] || later_write "$lp_keep" || :; }
+later_drop() { lf=$(later_file); [ -f "$lf" ] && [ ! -L "$lf" ] || return 0
+  ld_cur=$(later_read); [ -n "$ld_cur" ] || { rm -f "$lf" 2>/dev/null || :; return 0; }
+  ld_rm=" $* "
+  ld_keep=$(printf '%s\n' "$ld_cur" | while IFS= read -r ld_b; do
+    case "$ld_rm" in (*" $ld_b "*) ;; (*) printf '%s\n' "$ld_b" ;; esac; done)
+  [ "$ld_keep" = "$ld_cur" ] || later_write "$ld_keep" || :; }
 rel() { if [ -n "${AD_DIR:-}" ]; then case $1 in ("$AD_DIR"/*) printf '%s\n' "${1#"$AD_DIR"/}"; return ;; esac; fi; printf '%s\n' "$1"; }
 # secret_file <file>: the file as named, or any link on the way to it, is in ~/.ssh (this HOME's, or the account's own
 # when HOME is elsewhere) or this CLI's config or state folder, or is (or is under) where a link kept in ~/.ssh or the
@@ -1263,6 +1291,8 @@ send)
   done
   # shellcheck disable=SC2086
   ad_commit "mail(to-$to): $topic" $paths
+  # shellcheck disable=SC2086
+  [ -z "$consume" ] || later_drop $consume
   # (a send, a reply included, shows the agent is awake, as a read does: for doctor's "may not have woken")
   rec_put "$STATE/run/$ME@$STORE_ID.activity" last_send "$(date +%s)"
   echo "sent $(rel "$f")" ;;
@@ -1275,7 +1305,12 @@ list)
   done
   need_me; load_adapter; ad_sync; need_store
   mail=$(inbox_files "$ME") || exit 1
-  [ -n "$long$MF$MT$MC" ] || { [ -n "$mail" ] || no_mail; printf '%s\n' "$mail" | while IFS= read -r p; do rel "$p"; done | clean; exit; }
+  later_prune "$mail"
+  lat=$(later_read | tr '\n' ' ')
+  [ -n "$long$MF$MT$MC" ] || { [ -n "$mail" ] || no_mail
+    printf '%s\n' "$mail" | while IFS= read -r p; do
+      case " $lat " in (*" ${p##*/} "*) printf '%s (later)\n' "$(rel "$p")" ;; (*) rel "$p" ;; esac
+    done | clean; exit; }
   # a filter and --long read each message once, into a private copy, as read does, and go by that copy alone, so a
   # message consumed or changed in the store meanwhile can't give a row of values it never held. One consumed since
   # the listing is left out; one still there that can't be read stops list, saying so (it's never left out, or shown
@@ -1292,7 +1327,8 @@ list)
     copy_in "$rt/m" "$(rel "$p")" cat -- "$p" ||
       { ! there "$p" || die "can't read $(rel "$p") (consume it to list the rest)"; continue; }
     picked "$rt/m" || continue
-    if [ -z "$long" ]; then rel "$p"
+    if [ -z "$long" ]; then
+      case " $lat " in (*" ${p##*/} "*) printf '%s (later)\n' "$(rel "$p")" ;; (*) rel "$p" ;; esac
     elif hdr_ok "$rt/m"; then s=$(field sent "$rt/m"); matches "$SENT_RE" "$s" || s="?"
       fr=$(field from "$rt/m"); tp=$(field topic "$rt/m"); mk=ok
       if matches "$NAME_RE" "$fr"; then names_sender "${p##*/}" "$fr" "$tp" || mk=mismatch; else fr=""; fi
@@ -1303,9 +1339,10 @@ list)
   rm -rf "$rt"
   [ -n "$rows" ] || no_mail "$(filter_note)"
   [ -n "$long" ] || { printf '%s\n' "$rows" | clean; exit; }
-  printf '%s\n' "$rows" | LC_ALL=C awk -v now="$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$AGE_AWK"'
+  printf '%s\n' "$rows" | LAT=" $lat " LC_ALL=C awk -v now="$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$AGE_AWK"'
     { r[NR % 6] = $0 } NR % 6 == 0 { st = age(r[4], now)
-      print r[1] " from " (r[2] == "" ? "?" : r[2]) " topic " (r[3] == "" ? "?" : r[3]) " age " AGE (st ? " stale" : "") \
+      b = r[1]; sub(/.*\//, "", b); lt = index(ENVIRON["LAT"], " " b " ") > 0
+      print r[1] " from " (r[2] == "" ? "?" : r[2]) " topic " (r[3] == "" ? "?" : r[3]) " age " AGE (st ? " stale" : "") (lt ? " later" : "") \
         (r[0] == "bad" ? " header not plain (see read)" : r[0] == "mismatch" ? " name mismatch (see read)" : "") \
         (r[5] != "" && r[5] != "none" ? " needs: " r[5] : "") }' | clean ;;
 sent)
@@ -1446,8 +1483,61 @@ consume)
   done
   # shellcheck disable=SC2086
   ad_commit "mail(to-$ME): consumed $(for b in $uc; do printf '%s ' "${b%.md}"; done)" $paths
+  # shellcheck disable=SC2086
+  later_drop $uc
   rec_put "$STATE/run/$ME@$STORE_ID.activity" last_consume "$(date +%s)"
   echo "consumed" ;;
+later)
+  undo="" e="" seen="" na=$#
+  for a in "$@"; do
+    if [ -z "$e" ]; then
+      case "$a" in
+        (--undo) once "$a"; undo=1; continue ;;
+        (--) e=1; continue ;;
+        (-*) matches "$MSG_RE" "$a" || unknown "$a" ;;
+      esac
+    fi
+    set -- "$@" "$a"
+  done; shift "$na"
+  [ -z "$undo" ] || [ $# -ge 1 ] || die "usage: later [--undo] [--] [<file>...]"
+  need_me; load_adapter; ad_sync; need_store
+  if [ $# -eq 0 ]; then
+    mail=$(inbox_files "$ME") || exit 1
+    later_prune "$mail"
+    lat=$(later_read | tr '\n' ' ')
+    out=$(printf '%s\n' "$mail" | while IFS= read -r p; do [ -n "$p" ] || continue
+      case " $lat " in (*" ${p##*/} "*) rel "$p" ;; esac; done)
+    [ -n "$out" ] || { echo "no mail marked for later for $ME"; exit 3; }
+    printf '%s\n' "$out" | clean; exit 0
+  fi
+  uc=""
+  for a in "$@"; do
+    msg_name "$a" "an inbox's .keep isn't a message"; b=$MSG_NAME
+    case " $uc " in (*" $b "*) ;; (*) uc="${uc:+$uc }$b" ;; esac
+  done
+  if [ -n "$undo" ]; then
+    cur=$(later_read)
+    keep=$(printf '%s\n' "$cur" | while IFS= read -r lb; do [ -n "$lb" ] || continue
+      case " $uc " in (*" $lb "*) ;; (*) printf '%s\n' "$lb" ;; esac; done)
+    later_write "$keep" || die "can't write $(later_file)"
+    if [ -n "$SESSION" ]; then
+      for wf in "$STATE/rewake/$ME/$SESSION@$STORE_ID/woke" "$STATE/rewake/$ME/$SESSION/woke"; do
+        [ -f "$wf" ] && [ ! -L "$wf" ] || continue
+        wt="$wf.tmp.$$"
+        ( trap '' XFSZ; set -C; rm -f "$wt" && while IFS= read -r wb || [ -n "$wb" ]; do [ -n "$wb" ] || continue
+            case " $uc " in (*" $wb "*) ;; (*) printf '%s\n' "$wb" ;; esac
+          done < "$wf" > "$wt" && mv -f "$wt" "$wf" ) >/dev/null 2>&1 || rm -f "$wt" 2>/dev/null
+      done
+    fi
+    for b in $uc; do echo "unmarked $b"; done
+  else
+    inbox_ok "$ME"
+    for b in $uc; do [ -f "$M/inbox/$ME/$b" ] && [ ! -L "$M/inbox/$ME/$b" ] || die "not in your inbox: $b"; done
+    cur=$(later_read)
+    add=$(for b in $uc; do printf '%s\n' "$b"; done)
+    later_write "${cur:+$cur$NL}$add" || die "can't write $(later_file)"
+    for b in $uc; do echo "marked for later: $b"; done
+  fi ;;
 verify)
   for a in "$@"; do misplaced "$a"; done; [ $# -eq 1 ] || die "usage: verify <file>"; load_adapter; ad_sync
   # by path, by path in the store, or by message file name in your own inbox (a name only, never a pattern)
@@ -1702,11 +1792,13 @@ watch)
   # be reached for a moment, a dir store's peek can't tell it from an empty inbox, and the poll's token needn't change
   # when it goes. It's a look at the folder here, so it costs no more than the poll)
   check() { files=$(ad_peek "$ROOT/inbox/$ME") || return 1
+            lat=$(later_read | tr '\n' ' ')
             printf '%s\n' "$files" | while IFS= read -r p; do
               b=$(basename "$p"); matches "$MSG_RE" "$b" || continue
-              case " $except " in (*" $b "*) ;; (*) echo "$p" ;; esac; done; }
+              case " $except $lat " in (*" $b "*) ;; (*) echo "$p" ;; esac; done; }
   polled=0
   inbox_ok "$ME"; last=$(ad_poll "$ROOT/inbox/$ME" 2>/dev/null) && [ -n "$last" ] && polled=1 || last=""
+  llat=$(later_read)
   if mail=$(check); then polled=1 lo=$(date +%s); else last="" mail=""; fi
   hput
   [ -z "$mail" ] || { seen_mail; echo "mail for $ME:"; printf '%s\n' "$mail" | clean; exit 0; }
@@ -1719,10 +1811,11 @@ watch)
       fails=$((fails+1)) fail_why="can't reach the store" le="$(date +%s) can't reach the store"; hput
       [ "$fails" -lt 10 ] && continue; die "watch: $fail_why ($fails tries in a row)"
     fi
-    [ "$now" != "$last" ] || { fails=0 lo=$(date +%s); hput; continue; }
+    nlat=$(later_read)
+    [ "$now" != "$last" ] || [ "$nlat" != "$llat" ] || { fails=0 lo=$(date +%s); hput; continue; }
     if ! mail=$(check); then fails=$((fails+1)) fail_why="can't read the store" le="$(date +%s) can't read the store"; hput
       [ "$fails" -lt 10 ] && continue; die "watch: $fail_why ($fails tries in a row)"; fi
-    polled=1 fails=0 last=$now lo=$(date +%s); hput
+    polled=1 fails=0 last=$now llat=$nlat lo=$(date +%s); hput
     [ -n "$mail" ] && { seen_mail; echo "mail for $ME:"; printf '%s\n' "$mail" | clean; exit 0; }
   done
   [ "$polled" -eq 0 ] && [ "$fails" -gt 0 ] && die "watch: $fail_why ($fails tries in a row)"

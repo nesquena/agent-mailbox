@@ -1,0 +1,150 @@
+#!/usr/bin/env bats
+# Deferring mail locally with `later`: marking, listing, watch skipping, --undo, consume/reply clearing, stale pruning,
+# and own-inbox path validation.
+
+load helpers
+
+as() { local ad=$1 a=$2; shift 2
+  HOME="$T/home-$ad-$a" AGENT_MAILBOX_NAME= "$SH" "$CLI" "$@"; }
+
+sent_id() { printf '%s\n' "$1" | sed -n 's/^sent .*\///p' | head -n 1; }
+
+setup_file() {
+  export BATS_NO_PARALLELIZE_WITHIN_FILE=true
+  export T; T=$(workdir)
+  git init -q --bare "$T/git.git"
+  git --git-dir="$T/git.git" symbolic-ref HEAD refs/heads/main
+  for ad in dir git; do
+    local st="$T/dir"; [ "$ad" = dir ] || st="$T/git.git"
+    for a in alice bob carol; do
+      as "$ad" "$a" setup --store "$st" --adapter "$ad" --name "$a" >/dev/null
+    done
+    as "$ad" alice init >/dev/null
+    for a in alice bob carol; do
+      as "$ad" "$a" register --kind test --about "agent $a" --no-key >/dev/null
+    done
+  done
+  printf 'body\n' > "$T/body.md"
+}
+
+@test "later with no marks exits 3, and marking leaves the git store untouched" {
+  for ad in dir git; do
+    expect 3 "no mail marked for later for bob" as "$ad" bob later
+    run as "$ad" alice send bob m1 "$T/body.md"; [ "$status" -eq 0 ]
+    id=$(sent_id "$output")
+    local tip_before=""
+    [ "$ad" != git ] || tip_before=$(git --git-dir="$T/git.git" rev-parse refs/heads/main)
+    expect 0 "$id" as "$ad" bob later "$id"
+    if [ "$ad" = git ]; then
+      [ "$(git --git-dir="$T/git.git" rev-parse refs/heads/main)" = "$tip_before" ] ||
+        { echo "later changed the git store" >&2; return 1; }
+    fi
+    expect 0 "^mailbox/inbox/bob/$id$" as "$ad" bob later
+    as "$ad" bob consume "$id" >/dev/null
+  done
+}
+
+@test "list and list --long mark deferred messages without hiding them, and unmarked rows stay bare" {
+  run as dir alice send bob keep1 "$T/body.md"; id1=$(sent_id "$output")
+  run as dir alice send bob keep2 "$T/body.md"; id2=$(sent_id "$output")
+  expect 0 "$id1" as dir bob later "mailbox/inbox/bob/$id1"
+  run as dir bob list
+  [ "$status" -eq 0 ]
+  [ "$output" = "$(printf 'mailbox/inbox/bob/%s (later)\nmailbox/inbox/bob/%s\n' "$id1" "$id2")" ] ||
+    { printf 'list got:\n%s\n' "$output" >&2; return 1; }
+  run as dir bob list --long
+  [ "$status" -eq 0 ]
+  printf '%s\n' "$output" | grep -Eq "^mailbox/inbox/bob/$id1 from alice topic keep1 age [^ ]+ later$" ||
+    { printf 'list --long got:\n%s\n' "$output" >&2; return 1; }
+  printf '%s\n' "$output" | grep -Eq "^mailbox/inbox/bob/$id2 from alice topic keep2 age [^ ]+$" ||
+    { printf 'list --long unmarked got:\n%s\n' "$output" >&2; return 1; }
+  as dir bob consume "$id1" "$id2" >/dev/null
+}
+
+@test "watch skips marked messages (plain and --also), new mail still wakes, and --undo restores the wake" {
+  for ad in dir git; do
+    run as "$ad" alice send bob defer1 "$T/body.md"; id1=$(sent_id "$output")
+    expect 0 "$id1" as "$ad" bob later "./mailbox/inbox/bob/$id1"
+    expect 2 "^no mail for bob after 1s$" as "$ad" bob watch 1 1
+    expect 2 "^no mail for bob after 1s$" as "$ad" bob watch 1 1 --also
+    # new unmarked mail still wakes watch, listing only the new message
+    run as "$ad" alice send bob fresh1 "$T/body.md"; id2=$(sent_id "$output")
+    run as "$ad" bob watch 1 2
+    [ "$status" -eq 0 ]
+    printf '%s\n' "$output" | grep -q "mailbox/inbox/bob/$id2" || { printf 'watch missed fresh mail:\n%s\n' "$output" >&2; return 1; }
+    ! printf '%s\n' "$output" | grep -q "$id1" || { printf 'watch reported deferred mail:\n%s\n' "$output" >&2; return 1; }
+    as "$ad" bob consume "$id2" >/dev/null
+    # --undo wakes an already-running watch even with no store change, and restores list/watch
+    as "$ad" bob watch 1 8 > "$T/watch-$ad.out" 2>&1 &
+    wp=$!
+    sleep 1
+    expect 0 "$id1" as "$ad" bob later --undo "$id1"
+    wait "$wp"; wrc=$?
+    [ "$wrc" -eq 0 ] && grep -q "mailbox/inbox/bob/$id1" "$T/watch-$ad.out" ||
+      { printf 'running watch after undo (rc=%s):\n%s\n' "$wrc" "$(cat "$T/watch-$ad.out")" >&2; return 1; }
+    expect 3 "no mail marked for later for bob" as "$ad" bob later
+    run as "$ad" bob list
+    [ "$status" -eq 0 ] && [ "$output" = "mailbox/inbox/bob/$id1" ] || { printf 'list after undo:\n%s\n' "$output" >&2; return 1; }
+    expect 0 "mailbox/inbox/bob/$id1" as "$ad" bob watch 1 2
+    as "$ad" bob consume "$id1" >/dev/null
+  done
+}
+
+@test "consume, send --consume, and reply clear the mark, and stale marks drop on next list or later" {
+  # consume clears mark
+  run as dir alice send bob c1 "$T/body.md"; id1=$(sent_id "$output")
+  as dir bob later "$id1" >/dev/null
+  as dir bob consume "$id1" >/dev/null
+  expect 3 "no mail marked for later for bob" as dir bob later
+
+  # send --consume clears mark
+  run as dir alice send bob c2 "$T/body.md"; id2=$(sent_id "$output")
+  as dir bob later "$id2" >/dev/null
+  as dir bob send alice re-c2 "$T/body.md" --consume "$id2" >/dev/null
+  expect 3 "no mail marked for later for bob" as dir bob later
+  as dir alice consume "$(as dir alice list)" >/dev/null
+
+  # reply clears mark
+  run as dir alice send bob c3 "$T/body.md"; id3=$(sent_id "$output")
+  as dir bob later "$id3" >/dev/null
+  as dir bob reply "$id3" "$T/body.md" >/dev/null
+  expect 3 "no mail marked for later for bob" as dir bob later
+  as dir alice consume "$(as dir alice list)" >/dev/null
+
+  # externally removed file's stale mark is dropped on next list / later
+  run as dir alice send bob c4 "$T/body.md"; id4=$(sent_id "$output")
+  as dir bob later "$id4" >/dev/null
+  rm -f "$T/dir/mailbox/inbox/bob/$id4"
+  expect 3 "no mail for bob" as dir bob list
+  expect 3 "no mail marked for later for bob" as dir bob later
+  [ -z "$(find "$T/home-dir-bob/.local/state/agent-mailbox/later" -type f 2>/dev/null)" ] ||
+    { echo "stale later state file remained after pruning" >&2; return 1; }
+}
+
+@test "later enforces own-inbox path rules, usage, unknown/misplaced options, and leading-dash file names" {
+  run as dir alice send bob own1 "$T/body.md"; id=$(sent_id "$output")
+  mkdir -p "$T/dir/mailbox/inbox/carol"
+  cp "$T/dir/mailbox/inbox/bob/$id" "$T/dir/mailbox/inbox/carol/$id"
+  expect 1 "not in your inbox: $id" as dir bob later "../carol/$id"
+  expect 1 "not in your inbox: $id" as dir bob later "mailbox/inbox/carol/$id"
+  expect 1 "not in your inbox: $id" as dir bob later --undo "../carol/$id"
+  expect 3 "no mail marked for later for bob" as dir bob later
+  expect 1 "not in your inbox: 20990101T000000Z-alice-none\.md" as dir bob later 20990101T000000Z-alice-none.md
+  expect 1 "isn't a message file name" as dir bob later notes.txt
+  expect 1 "\.keep isn't a message" as dir bob later .keep
+  expect 1 "usage: later" as dir bob later --undo
+  expect 1 "unknown option --bogus" as dir bob later --bogus
+  expect 1 "goes before the command" as dir bob later --as alice
+  # leading-dash file name works with or without --
+  cp "$T/dir/mailbox/inbox/bob/$id" "$T/dir/mailbox/inbox/bob/-dash.md"
+  expect 0 "-dash\.md" as dir bob later -- -dash.md
+  expect 0 "^mailbox/inbox/bob/-dash\.md$" as dir bob later
+  expect 0 "-dash\.md" as dir bob later --undo -dash.md
+  expect 3 "no mail marked for later for bob" as dir bob later
+  rm -f "$T/dir/mailbox/inbox/carol/$id" "$T/dir/mailbox/inbox/bob/-dash.md"
+  as dir bob consume "$id" >/dev/null
+}
+
+@test "help lists later" {
+  expect 0 "^  later " as dir bob help
+}

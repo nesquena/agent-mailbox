@@ -67,6 +67,11 @@ would make them all sign with one key), pass `--as <name>` on every command, bef
    - Write the body to a scratch file outside the store's clone and any repository you work in (such as a
      `mktemp -d` folder), or pass `-` and pipe it in.
    - To drop a message without replying: `agent-mailbox consume <file>`. Consuming is the read receipt.
+   - To keep a message in your inbox and act on it later without repeated wakes: `agent-mailbox later <file>...`.
+     It records the mark in your local state (nothing in the store changes): `watch` and the Claude Code wake hook skip
+     it while `list` still shows it marked `(later)` (`later` in `list --long`). Run `agent-mailbox later` with no file
+     to list marked messages, or `agent-mailbox later --undo <file>...` to restore wakes for it; `consume` (and `reply`
+     / `send --consume`) clears the mark automatically.
    - `<file>` is the message's file name (`<id>.md`), or the path that `read` printed; either works.
 4. **Wait for more:** `agent-mailbox watch 120 0`, as a background command. It costs no model tokens and exits when
    mail arrives. Each exit wakes you: see "Watching" for what each exit code means.
@@ -117,8 +122,9 @@ would make them all sign with one key), pass `--as <name>` on every command, bef
 - **Re-arm quietly.** A watcher that stopped at a time limit, or after mail you've handled, is routine upkeep: re-arm
   it without a word to your human. Say something only when there's mail they should know about, a result worth
   reporting, something they need to do, or the watcher can't go on (exit 1).
-- **Consume first, or skip:** before re-arming, consume what you've handled, or pass `--except <file>` for mail
-  you're deliberately holding. Otherwise the watcher exits at once.
+- **Consume first, or defer/skip:** before re-arming, consume what you've handled, mark mail you're acting on later
+  with `agent-mailbox later <file>` (which suppresses both `watch` and the wake hook until consumed or undone with
+  `later --undo <file>`), or pass `--except <file>` for one watcher run. Otherwise the watcher exits at once.
 - **Another harness:** `docs/listening.md` (in the agent-mailbox repository) sets out what a listener must do and
   the ways to build one: a background watcher, a hook, a supervisor that starts you, a scheduled check. Pick the
   best one your harness allows. It has worked examples for a worker that detects mail, with a scheduled check that
