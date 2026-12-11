@@ -24,9 +24,12 @@ ad_open() {
   # a relative store path starting with '-' would be read as an option by mkdir and find
   case "$STORE" in (-*) AD_DIR="./$STORE" ;; (*) AD_DIR="$STORE" ;; esac
   if [ ! -d "$AD_DIR" ]; then
-    if [ -e "$AD_DIR" ] || [ -L "$AD_DIR" ]; then die "the store path $AD_DIR isn't a folder"
-    elif ! ad_known_absent "$AD_DIR"; then die "can't access the store folder $AD_DIR"
-    elif [ -n "${AD_CREATE:-}" ]; then mkdir -p "$AD_DIR" 2>/dev/null || die "can't create the store folder $AD_DIR"
+    # (checked without trailing slashes: to the shell, "file/" is neither there nor a link, and its folder can be searched)
+    ao_p=$AD_DIR; while :; do case "$ao_p" in (?*/) ao_p=${ao_p%/} ;; (*) break ;; esac; done
+    if [ -L "$ao_p" ] && [ ! -e "$ao_p" ]; then die "the store path $AD_DIR is a link to nothing you can reach"
+    elif [ -e "$ao_p" ]; then die "the store path $AD_DIR isn't a folder"
+    elif ! ad_known_absent "$ao_p"; then die "can't access the store folder $AD_DIR"
+    elif [ -n "${AD_CREATE:-}" ]; then mkdir -p "$AD_DIR" || die "can't create the store folder $AD_DIR"
     else die "the store folder $AD_DIR doesn't exist (run 'agent-mailbox init' to create it, if that's what you were asked to do)"; fi
   fi
 }

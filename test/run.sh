@@ -9809,6 +9809,15 @@ out=$(as vwfile init 2>&1); rc=$?
 [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "isn't a folder" && ! printf '%s\n' "$out" | grep -q "mkdir:" &&
   ok "dir init says a file at the store path isn't a folder without raw mkdir output" ||
   no "dir init misreported a file at the store path (exit $rc)" "$out"
+# and so does a store path written with a trailing slash (to the shell, "file/" is neither there nor a link)
+as vwfile2 setup --store "$T/store-file/" --adapter dir --name vwfile2 >/dev/null
+expect "dir list says a file at a store path with a trailing slash isn't a folder" 1 "store path .*store-file/ isn't a folder" as vwfile2 list
+# a dangling link at the store path, and a store under one: neither is called missing
+ln -s "$T/nowhere-ad" "$T/store-dl"
+as vwdl setup --store "$T/store-dl" --adapter dir --name vwdl >/dev/null
+expect "dir list says a dangling link at the store path leads nowhere" 1 "store path .*store-dl is a link to nothing you can reach" as vwdl list
+as vwdl2 setup --store "$T/store-dl/x" --adapter dir --name vwdl2 >/dev/null
+expect "dir list says a store under a dangling link can't be reached" 1 "can't access the store folder .*store-dl/x" as vwdl2 list
 # ad_open on a store inside an unsearchable parent, and ad_show on an unsearchable folder
 mkdir -p "$T/adshow/sub/adir" "$T/noparent/store"
 printf 'hello\n' > "$T/adshow/sub/present.md"
@@ -9831,6 +9840,13 @@ else
   [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "can't access the store folder" && ! printf '%s\n' "$out" | grep -q "doesn't exist" &&
     ok "dir ad_open reports an unsearchable parent folder as inaccessible, not absent" ||
     no "dir ad_open misreported an unsearchable parent folder (exit $rc)" "$out"
+  # init keeps mkdir's own reason when it can't create the store folder
+  mkdir -p "$T/rostore"; chmod 555 "$T/rostore"
+  as vwro setup --store "$T/rostore/new" --adapter dir --name vwro >/dev/null
+  out=$(as vwro init 2>&1); rc=$?
+  chmod 755 "$T/rostore"
+  [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "mkdir: " && printf '%s\n' "$out" | grep -q "can't create the store folder" &&
+    ok "dir init says why it can't create the store folder" || no "dir init hid why it couldn't create the store folder (exit $rc)" "$out"
   chmod 000 "$T/adshow/sub"
   run_dir_show "sub/present.md"; r_pres=$?
   run_dir_show "sub/missing.md"; r_miss=$?
