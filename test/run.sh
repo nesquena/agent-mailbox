@@ -9131,9 +9131,12 @@ if [ -n "$highloc" ]; then
   ff=$(printf '\377')
   expect "send refuses a high-byte --hold item under LC_ALL=$highloc" 1 "a hold or release is" \
     sh -c "printf 'hi\n' | LC_ALL='$highloc' HOME='$W/home-la' XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= '$SH' '$CLI' send la ok - --hold 'a${ff} v1'"
-  expect "consume refuses a high-byte message name under LC_ALL=$highloc" 1 "isn't a message file name" \
-    env LC_ALL="$highloc" HOME="$W/home-la" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
-    "$SH" "$CLI" consume "${ff}.md"
+  # (matched in C: the message quotes the 0xFF byte, which grep in a UTF-8 locale won't match through)
+  out=$(env LC_ALL="$highloc" HOME="$W/home-la" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+    "$SH" "$CLI" consume "${ff}.md" 2>&1); rc=$?
+  [ "$rc" = 1 ] && printf '%s\n' "$out" | LC_ALL=C grep -q "isn't a message file name" &&
+    ok "consume refuses a high-byte message name under LC_ALL=$highloc" ||
+    no "consume refuses a high-byte message name under LC_ALL=$highloc (exit $rc)" "$out"
   if ( printf -- '---\nprotocol: 1\nfrom: la\nto: la\ntopic: x\ncontext: general\nsent: 2026-01-01T00:00:00Z\nin_reply_to: none\nneeds: none\nhold: loc#1 v1\n---\n\nhi\n' \
     > "$W/loc-store/mailbox/inbox/la/${ff}.md" ) 2>/dev/null; then
     expect "list ignores a high-byte inbox file under LC_ALL=$highloc" 3 "no mail for la" \
