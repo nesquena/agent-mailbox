@@ -5624,6 +5624,25 @@ expect "setup refuses a bad branch" 1 "bad branch name 'a//b'" as wb setup --sto
 expect "an empty --branch still means the default" 0 "^wrote " as wb2 setup --store "$T/store" --adapter dir --branch "" --name wb2
 expect "which is main" 0 "^branch: *main\$" as wb2 whoami
 expect "setup takes a good one" 0 "^wrote " as wb setup --store "$T/store" --adapter dir --branch team/inbox --name wb
+for r in ../evil /abs .git/sub a/.Git/b -bad a//b a/..; do
+  expect "setup refuses bad root '$r'" 1 "root must be a relative path" as wr setup --store "$T/store" --adapter dir --root "$r" --name wr
+done
+[ ! -e "$W/home-wr/.config/agent-mailbox/config" ] && ok "setup writes no config on bad root" || no "setup wrote a config with a bad root"
+expect "an empty --root still means the default" 0 "^wrote " as wr2 setup --store "$T/store" --adapter dir --root "" --name wr2
+expect "which is mailbox" 0 "^root: *mailbox\$" as wr2 whoami
+expect "setup takes a valid root" 0 "^wrote " as wr setup --store "$T/store" --adapter dir --root team/mail --name wr
+expect "and keeps existing config when a later bad --root is refused" 1 "root must be a relative path" as wr setup --root ../bad
+expect "still team/mail" 0 "^root: *team/mail\$" as wr whoami
+for a in ../bad GIT a/b; do
+  expect "setup refuses invalid adapter name '$a'" 1 "bad adapter name" as wa setup --store "$T/store" --adapter "$a" --name wa
+done
+expect "setup refuses unknown adapter 'bogus'" 1 "no adapter 'bogus'" as wa setup --store "$T/store" --adapter bogus --name wa
+[ ! -e "$W/home-wa/.config/agent-mailbox/config" ] && ok "setup writes no config on bad adapter" || no "setup wrote a config with a bad adapter"
+expect "an empty --adapter still means the default" 0 "^wrote " as wa2 setup --store "$T/store" --adapter "" --name wa2
+expect "which is git" 0 "^adapter: *git\$" as wa2 whoami
+expect "setup takes a valid adapter" 0 "^wrote " as wa setup --store "$T/store" --adapter dir --name wa
+expect "and keeps existing config when a later bad --adapter is refused" 1 "no adapter 'bogus'" as wa setup --adapter bogus
+expect "still dir" 0 "^adapter: *dir\$" as wa whoami
 if [ -n "$SSH" ]; then
   ssh-keygen -q -t ed25519 -N '' -f "$T/own" -C own
   as w2 setup --store "$T/store" --adapter dir --name w2 >/dev/null
@@ -8032,7 +8051,8 @@ else no "an --except value starting with - is a file name (exit $rc)" "$out"; fi
 expect "trust refuses a misplaced --as" 1 "goes before the command" as o1 trust o2 --as o2
 expect "an error quotes a value as given" 1 "v1.cZ" as o1 send o2 h - --hold 'p#1 v1\cZ'
 # a mailbox folder starting with '-' is refused (find and basename would read it as an option)
-as o3 setup --store "$T/store-dash" --adapter dir --root -mb --name o3 >/dev/null
+as o3 setup --store "$T/store-dash" --adapter dir --name o3 >/dev/null
+printf 'root = -mb\n' >> "$W/home-o3/.config/agent-mailbox/config"
 expect "a root part starting with - is refused" 1 "root must be" as o3 init
 expect "and doctor says why" 1 "FAIL the mailbox folder \(root\) is valid" as o3 doctor
 expect "a root part named .git is refused" 1 "root must be" env HOME="$W/home-o3" AGENT_MAILBOX_ROOT=x/.git "$SH" "$CLI" init
