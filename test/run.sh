@@ -10698,7 +10698,7 @@ else
   expect "and register" 1 "^agent-mailbox: can't read mailbox/agents/ub\.md, ub's record" as ub register --kind t --about t
   out=$(as ub doctor 2>&1)
   printf '%s\n' "$out" | grep -q "^FAIL ub is registered and active: its record (mailbox/agents/ub\.md) can't be read" &&
-    ! printf '%s\n' "$out" | grep -q "^agent-mailbox: \|run register" &&
+    ! printf '%s\n' "$out" | grep -Eq '^agent-mailbox: |run register' &&
     ok "doctor says once that your record can't be read" || no "doctor didn't say once that your record can't be read" "$out"
   chmod 644 "$A/ub.md"
   [ "$(cksum < "$A/ub.md")" = "$ck" ] && ok "and the record is left as it was" || no "an update that couldn't read the record changed it" "$(cat "$A/ub.md")"
@@ -10752,13 +10752,13 @@ chmod -R u+rwX "$T/store" 2>/dev/null
 mkdir "$A/zz.md"
 out=$(as uc agents --names 2>"$T/az.err"); rc=$?; err=$(cat "$T/az.err")
 [ "$rc" = 0 ] && printf '%s\n' "$out" | grep -qx ua && printf '%s\n' "$out" | grep -qx ub &&
-  ! printf '%s\n' "$out" | grep -q "zz\|skipping" &&
+  ! printf '%s\n' "$out" | grep -Eq 'zz|skipping' &&
   printf '%s\n' "$err" | grep -qx "agent-mailbox: skipping mailbox/agents/zz.md (isn't a file)" &&
   ok "agents --names skips a folder at agents/zz.md with a warning, listing the rest" ||
   no "agents --names didn't skip folder at agents/zz.md cleanly (exit $rc)" "out:$NL$out${NL}err:$NL$err"
 out=$(as uc agents 2>"$T/az.err"); rc=$?; err=$(cat "$T/az.err")
 [ "$rc" = 0 ] && printf '%s\n' "$out" | grep -q "^NAME " && printf '%s\n' "$out" | grep -q "^ua " &&
-  ! printf '%s\n' "$out" | grep -q "^zz \|skipping" &&
+  ! printf '%s\n' "$out" | grep -Eq '^zz |skipping' &&
   printf '%s\n' "$err" | grep -qx "agent-mailbox: skipping mailbox/agents/zz.md (isn't a file)" &&
   ok "and agents does the same for the table" ||
   no "agents didn't skip folder at agents/zz.md cleanly (exit $rc)" "out:$NL$out${NL}err:$NL$err"
@@ -10792,7 +10792,7 @@ rm -f "$A/zz.md"
 mv "$A/ub.md" "$A/ub.kept"; mkdir "$A/ub.md"
 out=$(as ub doctor 2>&1); rc=$?
 [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "^FAIL ub is registered and active: mailbox/agents/ub\.md isn't a file\$" &&
-  ! printf '%s\n' "$out" | grep -q "^agent-mailbox: \|run register" &&
+  ! printf '%s\n' "$out" | grep -Eq '^agent-mailbox: |run register' &&
   ok "doctor says when your own record path isn't a file" ||
   no "doctor didn't say your own record path isn't a file (exit $rc)" "$out"
 rmdir "$A/ub.md"; mv "$A/ub.kept" "$A/ub.md"
@@ -10941,7 +10941,7 @@ subj=$(git --git-dir="$T/gs.git" log -1 --format=%s main)
 mkdir -p "$T/shim"; printf '%s\n' '#!/bin/sh' 'for a; do case $a in (*/inbox/ub/*-ua-m1.md) rm -f "$a" "$a.sig" ;; esac; done' \
   'exec /bin/cat "$@"' > "$T/shim/cat"; chmod +x "$T/shim/cat"
 out=$(PATH="$T/shim:$PATH"; export PATH; as ua sent 2>&1); rc=$?
-[ "$rc" = 0 ] && printf '%s\n' "$out" | grep -q -- "-ua-h1\.md to ub" && ! printf '%s\n' "$out" | grep -q -- "-ua-m1\.md\|can't read" &&
+[ "$rc" = 0 ] && printf '%s\n' "$out" | grep -q -- "-ua-h1\.md to ub" && ! printf '%s\n' "$out" | grep -Eq -- "-ua-m1\.md|can't read" &&
   ok "sent passes over a message consumed while it lists, and lists the rest" || no "sent stopped on, or listed, a message consumed while it listed (exit $rc)" "$out"
 # a message consumed between holds' peek and its copy (here a stand-in find that removes one right after listing it)
 # is passed over, as read does: with no history there's no version to read, and before, holds stopped, blaming the store
