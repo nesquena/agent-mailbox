@@ -9290,6 +9290,65 @@ if command -v dash >/dev/null 2>&1; then
 else
   sk "the CLI and wake hook under dash with BASH_VERSION in the environment (no dash)"
 fi
+# bracket ranges ([a-z], [A-Za-z]) must match ASCII only, whatever the caller's locale (collation order in locales
+# such as en_US.ISO8859-1 or en_US.US-ASCII puts uppercase letters (BSD grep) or high bytes (BSD and GNU grep) inside
+# [a-z]); each kind of test runs under the first installed locale that shows its bug
+upperloc="" highloc=""
+for cand in en_US.ISO8859-1 en_US.iso88591 en_US.US-ASCII en_US.UTF-8; do
+  [ -z "$upperloc" ] && printf 'B\n' | LC_ALL="$cand" grep -Eq '^[a-z]+$' 2>/dev/null && upperloc=$cand
+  [ -z "$highloc" ] && printf '\377.md\n' | LC_ALL="$cand" grep -Eq '^[A-Za-z0-9._-]+\.md$' 2>/dev/null && highloc=$cand
+done
+if [ -n "$upperloc$highloc" ]; then
+  as la setup --store "$W/loc-store" --adapter dir --name la >/dev/null
+  as la init >/dev/null
+  as la register --kind t --about t --no-key >/dev/null
+fi
+if [ -n "$upperloc" ]; then
+  expect "setup --name refuses uppercase 'Ab' under LC_ALL=$upperloc" 1 "isn't a valid name" \
+    env LC_ALL="$upperloc" HOME="$W/home-lb" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+    "$SH" "$CLI" setup --store "$W/loc-store" --adapter dir --name Ab
+  expect "send refuses uppercase topic 'Ab' under LC_ALL=$upperloc" 1 "topic must be a valid name" \
+    sh -c "printf 'hi\n' | LC_ALL='$upperloc' HOME='$W/home-la' XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= '$SH' '$CLI' send la Ab -"
+  expect "send refuses uppercase --context 'Ab' under LC_ALL=$upperloc" 1 "context must be a valid name" \
+    sh -c "printf 'hi\n' | LC_ALL='$upperloc' HOME='$W/home-la' XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= '$SH' '$CLI' send la ok - --context Ab"
+else
+  sk "uppercase in bracket ranges (no installed locale where grep [a-z] matches B)"
+fi
+if [ -n "$highloc" ]; then
+  ff=$(printf '\377')
+  expect "send refuses a high-byte --hold item under LC_ALL=$highloc" 1 "a hold or release is" \
+    sh -c "printf 'hi\n' | LC_ALL='$highloc' HOME='$W/home-la' XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= '$SH' '$CLI' send la ok - --hold 'a${ff} v1'"
+  # (matched in C: the message quotes the 0xFF byte, which grep in a UTF-8 locale won't match through)
+  out=$(env LC_ALL="$highloc" HOME="$W/home-la" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+    "$SH" "$CLI" consume "${ff}.md" 2>&1); rc=$?
+  [ "$rc" = 1 ] && printf '%s\n' "$out" | LC_ALL=C grep -q "isn't a message file name" &&
+    ok "consume refuses a high-byte message name under LC_ALL=$highloc" ||
+    no "consume refuses a high-byte message name under LC_ALL=$highloc (exit $rc)" "$out"
+  if ( printf -- '---\nprotocol: 1\nfrom: la\nto: la\ntopic: x\ncontext: general\nsent: 2026-01-01T00:00:00Z\nin_reply_to: none\nneeds: none\nhold: loc#1 v1\n---\n\nhi\n' \
+    > "$W/loc-store/mailbox/inbox/la/${ff}.md" ) 2>/dev/null; then
+    expect "list ignores a high-byte inbox file under LC_ALL=$highloc" 3 "no mail for la" \
+      env LC_ALL="$highloc" HOME="$W/home-la" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+      "$SH" "$CLI" list
+    expect "holds ignores a high-byte inbox file under LC_ALL=$highloc" 5 "nothing recorded for loc#1" \
+      env LC_ALL="$highloc" HOME="$W/home-la" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+      "$SH" "$CLI" holds "loc#1" --version v1
+    rm -f "$W/loc-store/mailbox/inbox/la/${ff}.md"
+  else
+    sk "list and holds with a high-byte inbox file (the file system refused the name)"
+  fi
+else
+  sk "high bytes in bracket ranges (no installed locale where grep [A-Za-z0-9._-] matches byte 0xFF)"
+fi
+# under a UTF-8 locale, a non-UTF-8 byte in a name is refused cleanly by valid_name, never crashing tr with Illegal byte sequence
+if locale -a 2>/dev/null | grep -Eqx 'en_US\.(UTF-8|utf8)'; then
+  out=$(LC_ALL=en_US.UTF-8 HOME="$W/home-lu" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+    "$SH" "$CLI" setup --store "$W/loc-utf" --adapter dir --name "$(printf 'a\351')" 2>&1); rc=$?
+  [ "$rc" = 1 ] && printf '%s\n' "$out" | LC_ALL=C grep -q "isn't a valid name" && ! printf '%s\n' "$out" | LC_ALL=C grep -q "Illegal byte sequence" &&
+    ok "non-UTF-8 byte in --name under en_US.UTF-8 fails with valid_name message, not tr error" ||
+    no "non-UTF-8 byte in --name under en_US.UTF-8 gave wrong error (exit $rc)" "$out"
+else
+  sk "non-UTF-8 byte under en_US.UTF-8 (locale en_US.UTF-8 not installed)"
+fi
 }
 section cli-hardening sec_cli_hardening
 sec_dir_name_race() {

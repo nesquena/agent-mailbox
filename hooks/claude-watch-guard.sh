@@ -26,6 +26,9 @@ set +e +f +C +m
 (set +o pipefail) 2>/dev/null && set +o pipefail
 (set +o keyword) 2>/dev/null && set +o keyword
 (shopt -u failglob) 2>/dev/null && shopt -u failglob nullglob dotglob nocaseglob 2>/dev/null
+# the C locale for everything this runs: bracket ranges such as [a-z] in its checks match ASCII bytes only (some
+# locales' collation puts uppercase letters or other bytes inside them), and text is handled byte by byte
+LC_ALL=C; export LC_ALL
 command -v jq >/dev/null 2>&1 || exit 0
 input=$(cat)
 [ "$(printf '%s' "$input" | jq -r '.stop_hook_active // false' 2>/dev/null)" = true ] && exit 0
