@@ -289,3 +289,26 @@ unreadable() { local f=$1; shift
   [ -f "$T/store/mailbox/inbox/bob/$f" ] && [ -f "$T/store/mailbox/inbox/carol/$f" ]
   rm -f "$T/store/mailbox/inbox/carol/$f"
 }
+
+@test "list --context general and read --context general match messages with omitted or empty context" {
+  local f1=20200101T000025Z-alice-noctx.md f2=20200101T000026Z-alice-emptyctx.md
+  printf -- '---\nprotocol: 1\nfrom: alice\nto: bob\ntopic: noctx\nsent: 2020-01-01T00:00:00Z\nin_reply_to: none\nneeds: none\n---\n\nhi\n' \
+    > "$T/store/mailbox/inbox/bob/$f1"
+  printf -- '---\nprotocol: 1\nfrom: alice\nto: bob\ntopic: emptyctx\ncontext: \nsent: 2020-01-01T00:00:00Z\nin_reply_to: none\nneeds: none\n---\n\nhi\n' \
+    > "$T/store/mailbox/inbox/bob/$f2"
+  run as bob list --context general
+  rm -f "$T/store/mailbox/inbox/bob/$f1" "$T/store/mailbox/inbox/bob/$f2"
+  [ "$status" -eq 0 ] || { printf 'list exit %s\n%s\n' "$status" "$output" >&2; return 1; }
+  [ "$output" = "$(printf 'mailbox/inbox/bob/%s\nmailbox/inbox/bob/%s\n' "$f1" "$f2")" ] ||
+    { printf 'list got:\n%s\n' "$output" >&2; return 1; }
+  printf -- '---\nprotocol: 1\nfrom: alice\nto: bob\ntopic: noctx\nsent: 2020-01-01T00:00:00Z\nin_reply_to: none\nneeds: none\n---\n\nhi\n' \
+    > "$T/store/mailbox/inbox/bob/$f1"
+  printf -- '---\nprotocol: 1\nfrom: alice\nto: bob\ntopic: emptyctx\ncontext: \nsent: 2020-01-01T00:00:00Z\nin_reply_to: none\nneeds: none\n---\n\nhi\n' \
+    > "$T/store/mailbox/inbox/bob/$f2"
+  run as bob read --context general
+  rm -f "$T/store/mailbox/inbox/bob/$f1" "$T/store/mailbox/inbox/bob/$f2"
+  [ "$status" -eq 0 ] || { printf 'read exit %s\n%s\n' "$status" "$output" >&2; return 1; }
+  printf '%s\n' "$output" | grep -q "^===== mailbox/inbox/bob/$f1 " || { printf 'read missed omitted context:\n%s\n' "$output" >&2; return 1; }
+  printf '%s\n' "$output" | grep -q "^===== mailbox/inbox/bob/$f2 " || { printf 'read missed empty context:\n%s\n' "$output" >&2; return 1; }
+  ! printf '%s\n' "$output" | grep -q "proj-x\|proj-y" || { printf 'read matched non-general:\n%s\n' "$output" >&2; return 1; }
+}
