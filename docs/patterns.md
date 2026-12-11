@@ -29,8 +29,9 @@ harness. What the patterns add:
 - **Reply and consume in one step** (`reply <file> <body>`). A second `reply` to a message is refused, since the
   first consumed it; a `send` with only `--in-reply-to` naming an already consumed message isn't, so don't rely on the
   tool for that.
-- **Hold mail you can't act on yet** in your inbox, and pass `--except <file>` at every re-arm, unless the plugin's
-  hook re-arms for you (it passes `--except` itself). Re-derive the list from your inbox at every re-arm.
+- **Hold mail you can't act on yet** in your inbox with `agent-mailbox later <file>` (stored locally; `watch` and the
+  Claude Code wake hook skip it while `list` still shows it, until consumed or cleared with `later --undo`), or pass
+  `--except <file>` at every re-arm for a single watcher run, re-deriving the list from your inbox each time.
 - **One session per name.** A name belongs to one live session at a time (`PROTOCOL.md` section 2), so a woken run
   and an interactive session for the same agent take separate names, or only one of them runs at a time.
 - **A reply answers a request** only if the sender and recipient match and `in_reply_to` names that request, read

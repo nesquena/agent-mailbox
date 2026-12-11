@@ -5624,6 +5624,25 @@ expect "setup refuses a bad branch" 1 "bad branch name 'a//b'" as wb setup --sto
 expect "an empty --branch still means the default" 0 "^wrote " as wb2 setup --store "$T/store" --adapter dir --branch "" --name wb2
 expect "which is main" 0 "^branch: *main\$" as wb2 whoami
 expect "setup takes a good one" 0 "^wrote " as wb setup --store "$T/store" --adapter dir --branch team/inbox --name wb
+for r in ../evil /abs .git/sub a/.Git/b -bad a//b a/..; do
+  expect "setup refuses bad root '$r'" 1 "root must be a relative path" as wr setup --store "$T/store" --adapter dir --root "$r" --name wr
+done
+[ ! -e "$W/home-wr/.config/agent-mailbox/config" ] && ok "setup writes no config on bad root" || no "setup wrote a config with a bad root"
+expect "an empty --root still means the default" 0 "^wrote " as wr2 setup --store "$T/store" --adapter dir --root "" --name wr2
+expect "which is mailbox" 0 "^root: *mailbox\$" as wr2 whoami
+expect "setup takes a valid root" 0 "^wrote " as wr setup --store "$T/store" --adapter dir --root team/mail --name wr
+expect "and keeps existing config when a later bad --root is refused" 1 "root must be a relative path" as wr setup --root ../bad
+expect "still team/mail" 0 "^root: *team/mail\$" as wr whoami
+for a in ../bad GIT a/b; do
+  expect "setup refuses invalid adapter name '$a'" 1 "bad adapter name" as wa setup --store "$T/store" --adapter "$a" --name wa
+done
+expect "setup refuses unknown adapter 'bogus'" 1 "no adapter 'bogus'" as wa setup --store "$T/store" --adapter bogus --name wa
+[ ! -e "$W/home-wa/.config/agent-mailbox/config" ] && ok "setup writes no config on bad adapter" || no "setup wrote a config with a bad adapter"
+expect "an empty --adapter still means the default" 0 "^wrote " as wa2 setup --store "$T/store" --adapter "" --name wa2
+expect "which is git" 0 "^adapter: *git\$" as wa2 whoami
+expect "setup takes a valid adapter" 0 "^wrote " as wa setup --store "$T/store" --adapter dir --name wa
+expect "and keeps existing config when a later bad --adapter is refused" 1 "no adapter 'bogus'" as wa setup --adapter bogus
+expect "still dir" 0 "^adapter: *dir\$" as wa whoami
 if [ -n "$SSH" ]; then
   ssh-keygen -q -t ed25519 -N '' -f "$T/own" -C own
   as w2 setup --store "$T/store" --adapter dir --name w2 >/dev/null
@@ -7729,6 +7748,98 @@ if [ -n "$SSH" ]; then
     no "a linked temp was published" "$(ls -lA "$N/n2")"
   rm -f "$N"/n2/*.tmp.*
 fi
+# dir register and init clean up (or avoid) partial writes when a later step fails
+mkdir -p "$T/ro-probe"; chmod a-w "$T/ro-probe"
+if (true > "$T/ro-probe/p") 2>/dev/null; then rm -f "$T/ro-probe/p"; chmod u+w "$T/ro-probe"
+  sk "dir register and init failure cleanup (read-only folders don't stop this user)"
+else
+  chmod u+w "$T/ro-probe"
+  # (2a) register with read-only inbox/: leaves no record, .sig, or config key line, and names the folder it can't create
+  as rc0 setup --store "$T/rc-store" --adapter dir --name rc0 >/dev/null
+  as rc0 init >/dev/null
+  as rc1 setup --store "$T/rc-store" --adapter dir --name rc1 >/dev/null
+  chmod a-w "$T/rc-store/mailbox/inbox"
+  out=$(as rc1 register --kind t --about t --no-key 2>&1); rc=$?
+  chmod u+w "$T/rc-store/mailbox/inbox"
+  [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "^agent-mailbox: can't create mailbox/inbox/rc1\$" &&
+    ok "dir register with read-only inbox/ stops, saying what it can't create" ||
+    no "dir register with read-only inbox/ didn't stop cleanly (exit $rc)" "$out"
+  [ ! -e "$T/rc-store/mailbox/agents/rc1.md" ] && [ ! -e "$T/rc-store/mailbox/agents/rc1.md.sig" ] && [ ! -e "$T/rc-store/mailbox/inbox/rc1" ] &&
+    ok "and leaves no agent record, .sig, or inbox" ||
+    no "dir register left partial files" "$(ls -A "$T/rc-store/mailbox/agents" "$T/rc-store/mailbox/inbox")"
+  if [ -n "$SSH" ]; then
+    ssh-keygen -q -t ed25519 -N '' -f "$T/rc2-key"
+    as rc2 setup --store "$T/rc-store" --adapter dir --name rc2 >/dev/null
+    chmod a-w "$T/rc-store/mailbox/inbox"
+    out=$(as rc2 register --kind t --about t --key "$T/rc2-key.pub" 2>&1); rc=$?
+    chmod u+w "$T/rc-store/mailbox/inbox"
+    [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "^agent-mailbox: can't create mailbox/inbox/rc2\$" &&
+      [ ! -e "$T/rc-store/mailbox/agents/rc2.md" ] && [ ! -e "$T/rc-store/mailbox/agents/rc2.md.sig" ] &&
+      ! grep -q '^key =' "$W/home-rc2/.config/agent-mailbox/config" &&
+      ok "dir register --key with read-only inbox/ leaves no record, .sig, or config key line" ||
+      no "dir register --key left partial state (exit $rc)" "$out; agents=$(ls -A "$T/rc-store/mailbox/agents"); cfg=$(cat "$W/home-rc2/.config/agent-mailbox/config")"
+  fi
+  # (2b) register with pre-existing read-only inbox/<me>: leaves no record and keeps pre-existing folder
+  mkdir -p "$T/rc-store/mailbox/inbox/rc3"; chmod a-w "$T/rc-store/mailbox/inbox/rc3"
+  as rc3 setup --store "$T/rc-store" --adapter dir --name rc3 >/dev/null
+  out=$(as rc3 register --kind t --about t --no-key 2>&1); rc=$?
+  chmod u+w "$T/rc-store/mailbox/inbox/rc3"
+  [ "$rc" = 1 ] && [ ! -e "$T/rc-store/mailbox/agents/rc3.md" ] && [ -d "$T/rc-store/mailbox/inbox/rc3" ] && [ ! -e "$T/rc-store/mailbox/inbox/rc3/.keep" ] &&
+    ok "dir register with pre-existing read-only inbox/<me> leaves no record and keeps the folder" ||
+    no "dir register with pre-existing read-only inbox/<me> left wrong state (exit $rc)" "$out"
+  # (2c) register whose record write fails cleans up the inbox/<me> it just created
+  mkdir "$T/rc-store/mailbox/agents/rc4.md"
+  as rc4 setup --store "$T/rc-store" --adapter dir --name rc4 >/dev/null
+  out=$(as rc4 register --kind t --about t --no-key 2>&1); rc=$?
+  rmdir "$T/rc-store/mailbox/agents/rc4.md"
+  [ "$rc" = 1 ] && [ ! -e "$T/rc-store/mailbox/inbox/rc4" ] &&
+    ok "dir register whose record write fails leaves no newly created inbox/<me>" ||
+    no "dir register left inbox/rc4 after record failure (exit $rc)" "$out; inbox=$(ls -A "$T/rc-store/mailbox/inbox")"
+  # (3a) init with pre-existing read-only inbox/: removes agents/.keep and agents/ it created, keeps inbox/
+  mkdir -p "$T/ic1/mailbox/inbox"; chmod a-w "$T/ic1/mailbox/inbox"
+  as ic1 setup --store "$T/ic1" --adapter dir --name ic1 >/dev/null
+  out=$(as ic1 init 2>&1); rc=$?
+  chmod u+w "$T/ic1/mailbox/inbox"
+  [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "^agent-mailbox: can't create mailbox/inbox/\.keep" &&
+    [ ! -e "$T/ic1/mailbox/agents" ] && [ -d "$T/ic1/mailbox/inbox" ] &&
+    ok "dir init failing on inbox/.keep removes agents/.keep and agents/ it created" ||
+    no "dir init failing on inbox/.keep left partial state (exit $rc)" "$out; mailbox=$(ls -A "$T/ic1/mailbox")"
+  # (3b) init with read-only mailbox/ (no agents/ or inbox/): stops, naming the folder it can't create
+  mkdir -p "$T/ic2/mailbox"; chmod a-w "$T/ic2/mailbox"
+  as ic2 setup --store "$T/ic2" --adapter dir --name ic2 >/dev/null
+  out=$(as ic2 init 2>&1); rc=$?
+  chmod u+w "$T/ic2/mailbox"
+  [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "^agent-mailbox: can't create mailbox/agents\$" &&
+    [ ! -e "$T/ic2/mailbox/agents" ] && [ ! -e "$T/ic2/mailbox/inbox" ] &&
+    ok "dir init with read-only mailbox/ stops, saying what it can't create" ||
+    no "dir init with read-only mailbox/ didn't stop cleanly (exit $rc)" "$out"
+  # (3c) init failing on store.md removes both .keep files it created, keeping pre-existing agents/ and inbox/
+  mkdir -p "$T/ic3/mailbox/agents" "$T/ic3/mailbox/inbox"; chmod a-w "$T/ic3/mailbox"
+  as ic3 setup --store "$T/ic3" --adapter dir --name ic3 >/dev/null
+  out=$(as ic3 init 2>&1); rc=$?
+  chmod u+w "$T/ic3/mailbox"
+  [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "^agent-mailbox: can't write mailbox/store\.md" &&
+    [ ! -e "$T/ic3/mailbox/agents/.keep" ] && [ ! -e "$T/ic3/mailbox/inbox/.keep" ] &&
+    [ -d "$T/ic3/mailbox/agents" ] && [ -d "$T/ic3/mailbox/inbox" ] &&
+    ok "dir init failing on store.md removes .keep files it created and keeps pre-existing folders" ||
+    no "dir init failing on store.md left .keep files (exit $rc)" "$out; agents=$(ls -A "$T/ic3/mailbox/agents"); inbox=$(ls -A "$T/ic3/mailbox/inbox")"
+  # (3d) init never removes a pre-existing agents/.keep when a later step fails
+  mkdir -p "$T/ic4/mailbox/agents" "$T/ic4/mailbox/inbox"; : > "$T/ic4/mailbox/agents/.keep"
+  chmod a-w "$T/ic4/mailbox/inbox"
+  as ic4 setup --store "$T/ic4" --adapter dir --name ic4 >/dev/null
+  as ic4 init >/dev/null 2>&1; rc=$?
+  chmod u+w "$T/ic4/mailbox/inbox"
+  [ "$rc" = 1 ] && [ -f "$T/ic4/mailbox/agents/.keep" ] &&
+    ok "dir init preserves a pre-existing agents/.keep when a later step fails" ||
+    no "dir init removed a pre-existing agents/.keep (exit $rc)" "$(ls -A "$T/ic4/mailbox/agents")"
+fi
+# init that made the mailbox folder itself and then can't write store.md (no file may grow past 0 bytes, which stops
+# root too) removes the folder with its .keep files and subfolders
+as ic5 setup --store "$T/ic5" --adapter dir --name ic5 >/dev/null; mkdir -p "$T/ic5"
+out=$(ulimit -f 0; as ic5 init 2>&1); rc=$?
+[ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "^agent-mailbox: can't write mailbox/store\.md" && [ ! -e "$T/ic5/mailbox" ] &&
+  ok "dir init that made the mailbox folder removes it when store.md can't be written" ||
+  no "dir init left its mailbox folder (exit $rc)" "$out; $(ls -AR "$T/ic5" 2>&1)"
 }
 section store-order sec_store_order
 
@@ -7988,7 +8099,8 @@ else no "an --except value starting with - is a file name (exit $rc)" "$out"; fi
 expect "trust refuses a misplaced --as" 1 "goes before the command" as o1 trust o2 --as o2
 expect "an error quotes a value as given" 1 "v1.cZ" as o1 send o2 h - --hold 'p#1 v1\cZ'
 # a mailbox folder starting with '-' is refused (find and basename would read it as an option)
-as o3 setup --store "$T/store-dash" --adapter dir --root -mb --name o3 >/dev/null
+as o3 setup --store "$T/store-dash" --adapter dir --name o3 >/dev/null
+printf 'root = -mb\n' >> "$W/home-o3/.config/agent-mailbox/config"
 expect "a root part starting with - is refused" 1 "root must be" as o3 init
 expect "and doctor says why" 1 "FAIL the mailbox folder \(root\) is valid" as o3 doctor
 expect "a root part named .git is refused" 1 "root must be" env HOME="$W/home-o3" AGENT_MAILBOX_ROOT=x/.git "$SH" "$CLI" init
@@ -8792,6 +8904,8 @@ if [ -n "$SSH" ]; then
     if [ $ad = dir ]; then has=$(ls "$sp/mailbox/agents" | grep -c '^hp4\.md'); else has=$(git --git-dir="$sp" ls-tree -r --name-only main | grep -c 'hp4\.md'); fi
     [ $ad = dir ] || has=$((has + $(ls "$W/home-hp4/.local/state/agent-mailbox/checkouts/"*/mailbox/agents 2>/dev/null | grep -c '^hp4\.md')))
     [ "$has" = 0 ] && ok "$ad: and leaves no record in the store (or, with git, in its clone)" || no "$ad: a register that failed left a record" "$has"
+    if [ $ad = dir ]; then [ ! -e "$sp/mailbox/inbox/hp4" ]; else [ -z "$(ls -d "$W/home-hp4/.local/state/agent-mailbox/checkouts/"*/mailbox/inbox/hp4 2>/dev/null)" ]; fi &&
+      ok "$ad: nor the inbox it made" || no "$ad: a register that failed left its inbox" "$(ls -A "$sp/mailbox/inbox" 2>&1)"
     expect "$ad: once the config can be written, register works" 0 "^register: hp4 " rk "$T/hp4-$ad.config"
   done
   # the passphrase prompt: a shim ssh reports a version and a shim ssh-keygen logs SSH_ASKPASS_REQUIRE for each signing.
