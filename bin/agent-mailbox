@@ -561,7 +561,12 @@ record_ok() { ro_r=$(record "$1")
   die "can't read $(rel "$ro_r"), $1's record${RH:-}"; }
 active() { record_ok "$1" && [ "$(field status "$(record "$1")")" = active ]; }
 # you must be active to send or watch; a retired agent is told how to come back
-need_active_me() { active "$ME" && return 0; [ -f "$(record "$ME")" ] && die "'$ME' (you) is retired in this mailbox: run 'update --status active' to come back"
+need_active_me() { active "$ME" && return 0
+  if [ -f "$(record "$ME")" ]; then
+    ms=$(field status "$(record "$ME")" | clean "$CAP")
+    [ "$ms" = retired ] && die "'$ME' (you) is retired in this mailbox: run 'update --status active' to come back"
+    die "'$ME' (you) is not active (status: ${ms:-<none>}) in this mailbox: run 'update --status active' to come back"
+  fi
   die "'$ME' (you) isn't registered in this mailbox: register first (JOIN.md)"; }
 # (names are listed one per line, so a name with a line break in it is skipped. An inbox folder that's there and can't
 # be listed, or a mailbox inbox folder that can't, stops the command, never reads as an empty inbox: the callers run this
@@ -988,7 +993,7 @@ init)
 register|update)
   need_me; load_adapter; ad_sync; need_store
   rec=$(record "$ME"); kind="" about="" runs="" watchv="" status="" keyfile="" nokey="" force="" seen=""
-  human="" envw="" groups="" hset="" eset="" gset=""
+  human="" envw="" groups="" hset="" eset="" gset="" sset=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --no-key) nokey=1; shift; continue ;;
@@ -998,7 +1003,7 @@ register|update)
       *) unknown "$1" ;;
     esac
     case "$1" in --kind) kind=$2 ;; --about) about=$2 ;; --runs-on) runs=$2 ;; --watch) watchv=$2 ;;
-                 --status) status=$2 ;; --key) keyfile=$2 ;;
+                 --status) status=$2 sset=1 ;; --key) keyfile=$2 ;;
                  --human) human=$2 hset=1 ;; --env) envw=$2 eset=1 ;;
                  --groups) groups=$(printf '%s\n' "$2" | tr '\t' ' ' | tr -s ' ' | sed 's/^ //; s/ $//') gset=1
                    [ -n "$groups" ] || [ -z "$2" ] || die "--groups takes names separated by spaces, or \"\" to clear them" ;;
@@ -1021,12 +1026,12 @@ register|update)
     record_ok "$ME" || die "'$ME' isn't registered yet (use 'register')"
     hdr_closed "$rec" || die "can't read the header of $(rel "$rec") (CRLF line endings, or missing opening/closing '---'): fix it in the store (LF line endings, a header that opens and closes with '---'; on a git store, commit and push the fix), or restore it from the store's history, then run update again"
     kind="${kind:-$(field kind "$rec")}"; about="${about:-$(field about "$rec")}"; runs="${runs:-$(field runs_on "$rec")}"
-    watchv="${watchv:-$(field watch "$rec")}"; status="${status:-$(field status "$rec")}"
+    watchv="${watchv:-$(field watch "$rec")}"; [ -n "$sset" ] || status=$(field status "$rec")
     # (one not passed keeps its value, as it is; an empty one passed clears it)
     [ -n "$hset" ] || human=$(field human "$rec"); [ -n "$eset" ] || envw=$(field env "$rec")
     [ -n "$gset" ] || groups=$(field groups "$rec")
   fi
-  case "$status" in active|retired) ;; *) die "status is active or retired" ;; esac
+  [ -z "$sset" ] || case "$status" in active|retired) ;; *) die "status is active or retired" ;; esac
   # an agent retires once its inbox is empty (PROTOCOL.md section 4): mail still waiting would no longer wake it.
   # --force retires anyway, leaving that mail unread
   if [ "$cmd" = update ] && [ "$status" = retired ] && [ "$(field status "$rec")" != retired ] && [ -z "$force" ]; then
@@ -1958,24 +1963,28 @@ doctor)
   # record isn't active (retired) comes back with update, not register, which would refuse it; but only its own agent
   # should, so the hint says so: by key when the record's key and this agent's can be compared, otherwise in words
   # (a record that isn't a file or can't be read is said so, once, rather than leaking record_ok's message from inside this $(...))
-  [ -z "$ME" ] || [ -z "$sok" ] || case $( load_adapter >/dev/null 2>&1 || exit
+  [ -z "$ME" ] || [ -z "$sok" ] || { dstat=$( load_adapter >/dev/null 2>&1 || exit
       if [ -e "$(record "$ME")" ] && [ ! -f "$(record "$ME")" ]; then echo notfile; exit; fi
       [ -z "$(record_ok "$ME" 2>&1 >/dev/null)" ] || { echo unread; exit; }
       if active "$ME"; then echo ok
       elif [ -f "$(record "$ME")" ]; then
+        ds=$(field status "$(record "$ME")" | clean "$CAP")
+        [ "$ds" = retired ] || { printf 'status:%s\n' "${ds:-<none>}"; exit; }
         rk=$(field key "$(record "$ME")"); mk=""; [ -z "$rk" ] || [ ! -f "$KEY" ] || mk=$(own_pub)
         if [ -n "$rk" ] && [ -n "$mk" ]; then [ "$rk" = "$mk" ] && echo mine || echo other
         elif [ -n "$rk" ] && [ -f "$KEY" ]; then echo nopub; else echo retired; fi
-      fi ) in
+      fi )
+    case "$dstat" in
     (ok) echo "ok   $ME is registered and active" ;;
     (notfile) echo "FAIL $ME is registered and active: $ROOT/agents/$ME.md isn't a file"; ok=1 ;;
     (unread) echo "FAIL $ME is registered and active: its record ($ROOT/agents/$ME.md) can't be read here: check its permissions and its folder's"; ok=1 ;;
+    (status:*) echo "FAIL $ME is registered and active: not active (status: ${dstat#status:})"; ok=1 ;;
     (mine) echo "FAIL $ME is registered and active: it's retired here; run update --status active to come back"; ok=1 ;;
     (other) echo "FAIL $ME is registered and active: it's another agent's retired name here (its key isn't yours); pick another name"; ok=1 ;;
     (retired) echo "FAIL $ME is registered and active: it's retired here: if it's yours, run update --status active to come back; if not, pick another name"; ok=1 ;;
     (nopub) echo "FAIL $ME is registered and active: it's retired here: if it's yours, restore your key's public half ('ssh-keygen -y -f $KEY > $KEY.pub'), then run update --status active; if not, pick another name"; ok=1 ;;
     (*) echo "FAIL $ME is registered and active: run register"; ok=1 ;;
-  esac
+  esac; }
   # (with its fingerprint, read from this machine: the side an agent's human compares with what others see)
   if [ -n "$KEY" ]; then { [ -f "$KEY" ] && { kf=""; ! have_ssh || kf=$(fpnote "$(own_pub)")
       printf 'ok   signing key at %s%s\n' "$KEY" "${kf:+ ($kf)}"; } || printf 'warn no signing key at %s (mail will be unsigned)\n' "$KEY"; }
