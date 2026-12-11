@@ -415,7 +415,7 @@ if [ -s "$run/woke" ]; then
   # (in the background, so a stop can end it too)
   ${cli_sh:+"$cli_sh"} "$cli" "$@" list > "$run/list" 2>/dev/null & child=$!; wait "$child"; lrc=$?; child=""; inbox=$(cat "$run/list")
   if [ $lrc = 0 ] || [ $lrc = 3 ]; then
-    inbox=$(printf '%s\n' "$inbox" | sed 's/ .*//; s#.*/##')
+    inbox=$(printf '%s\n' "$inbox" | sed 's#.*/##')
     while IFS= read -r f; do
       [ -n "$f" ] && printf '%s\n' "$inbox" | grep -qxF -- "$f" && printf '%s\n' "$f"
     done < "$run/woke" > "$run/woke.new"

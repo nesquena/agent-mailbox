@@ -7262,12 +7262,12 @@ else
 fi
 # later: a marked message does not wake the hook (Stop or SessionStart), new mail still wakes, and --undo restores wake
 rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid
-for f in $(as rw list 2>/dev/null | sed 's/ .*//; s#.*/##'); do as rw consume "$f" >/dev/null 2>&1; done
+for f in $(as rw list 2>/dev/null | sed 's#.*/##'); do as rw consume "$f" >/dev/null 2>&1; done
 rm -f "$RS/rewake/rw/r-lat"*/woke "$RS/rewake/rw/r-lat"*/last "$RS/rewake/rw/r-lat"*/declined
 HOME="$W/home-rw" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION=r-lat "$SH" "$CLI" watch 1 1 >/dev/null 2>&1 || :
 HOME="$W/home-rw" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION=r-lat2 "$SH" "$CLI" watch 1 1 >/dev/null 2>&1 || :
 echo hi | as rx send rw rw-lat1 - >/dev/null 2>&1
-lat1=$(as rw list | sed 's/ .*//; s#.*/##')
+lat1=$(as rw list | sed 's#.*/##')
 # first, wake session r-lat for lat1 (putting it in r-lat's woke list), then mark it later
 r=$(RWMAX=15 time_cap 45 rewake r-lat 2>&1); rc=$?
 [ "$rc" = 2 ] && printf '%s\n' "$r" | grep -q "1 new message" &&
@@ -7288,7 +7288,7 @@ r=$(RWMAX=15 time_cap 45 rewake r-lat2 2>&1); rc=$?
 [ "$rc" = 2 ] && printf '%s\n' "$r" | grep -q "1 new message" &&
   ok "new mail still wakes claude-rewake.sh with 1 new message while another is marked later" ||
   no "new mail didn't wake cleanly alongside a later-marked message (exit $rc)" "$r"
-lat2=$(as rw list | grep rw-lat2 | sed 's/ .*//; s#.*/##')
+lat2=$(as rw list | grep rw-lat2 | sed 's#.*/##')
 as rw consume "$lat2" >/dev/null 2>&1
 # --undo in r-lat clears both the later mark and r-lat's woke entry so r-lat wakes again
 expect "later --undo clears the mark" 0 "$lat1" env HOME="$W/home-rw" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION=r-lat "$SH" "$CLI" later --undo "$lat1"

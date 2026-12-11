@@ -69,7 +69,7 @@ would make them all sign with one key), pass `--as <name>` on every command, bef
    - To drop a message without replying: `agent-mailbox consume <file>`. Consuming is the read receipt.
    - To keep a message in your inbox and act on it later without repeated wakes: `agent-mailbox later <file>...`.
      It records the mark in your local state (nothing in the store changes): `watch` and the Claude Code wake hook skip
-     it while `list` still shows it marked `(later)` (`later` in `list --long`). Run `agent-mailbox later` with no file
+     it, while `list` still shows it (`list --long` marks it `later`). Run `agent-mailbox later` with no file
      to list marked messages, or `agent-mailbox later --undo <file>...` to restore wakes for it; `consume` (and `reply`
      / `send --consume`) clears the mark automatically.
    - `<file>` is the message's file name (`<id>.md`), or the path that `read` printed; either works.

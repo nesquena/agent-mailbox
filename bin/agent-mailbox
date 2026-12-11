@@ -30,9 +30,9 @@
 #                                       answer a message in your inbox: send to its sender, on its topic and context,
 #                                       and consume it in the same change (--keep: leave it in your inbox)
 #   list [--long] [--from <name>] [--topic <t>] [--context <c>]
-#                                       your inbox, oldest first (exit 0: some, 3: none); messages marked with `later`
-#                                       show "(later)" (`later` in --long); --long adds each message's from, topic, age
-#                                       and needs, and stale past 24 h, from its header (unverified)
+#                                       your inbox, oldest first (exit 0: some, 3: none); --long adds each message's
+#                                       from, topic, age and needs, stale past 24 h, from its header (unverified), and
+#                                       later for a message marked with `later`
 #   sent [<to>]                         your mail still waiting in recipients' inboxes (not yet consumed), oldest first,
 #                                       with its age and needs, and stale past 24 h (exit 0 / 3); it goes by file
 #                                       names and from: headers, not signatures
@@ -43,8 +43,8 @@
 #                                       that value: unverified headers, so only read's status says who signed it
 #   consume [--] <file>...              remove messages you've acted on (the read receipt)
 #   later [--undo] [--] [<file>...]     mark messages in your inbox to act on later (kept in local state only; watch
-#                                       and the wake hook skip them, list marks them, consume clears them); with no
-#                                       file, list marked messages (exit 0 / 3); --undo removes the mark
+#                                       and the wake hook skip them, list --long marks them, consume clears them);
+#                                       with no file, list marked messages (exit 0 / 3); --undo removes the mark
 #   verify <file>                       check one message's signature, and its routing when it sits in an inbox;
 #                                       a bare file name is looked up in your inbox (exit 0: verified, 6: not)
 #   holds [<item>] [--version <v>]      each sender's latest hold or release in mail to you; with an item and
@@ -604,8 +604,8 @@ msg_name() {
 # command, while a non-message name returns 1. Sets MSG_NAME.
 msg_name_soft() { msg_name_raw "$1"; matches "$MSG_RE" "$MSG_NAME" || return 1; msg_in_inbox "$1"; }
 # local `later` marks: one message file name per line under $STATE/later/$STORE_ID/$ME. Never touches the store;
-# `watch` (and the wake hook through `watch`) skips marked names, `list` marks them, `consume` (and `send --consume` /
-# `reply`) removes them, and `list`/`later` drop stale marks for files no longer in the inbox.
+# `watch` (and the wake hook through `watch`) skips marked names, `list --long` marks them, `consume` (and
+# `send --consume` / `reply`) removes them, and `list`/`later` drop stale marks for files no longer in the inbox.
 later_file() { printf '%s/later/%s/%s\n' "$STATE" "$STORE_ID" "$ME"; }
 later_read() { lf=$(later_file); [ -f "$lf" ] && [ ! -L "$lf" ] || return 0
   while IFS= read -r lr_b || [ -n "$lr_b" ]; do matches "$MSG_RE" "$lr_b" && printf '%s\n' "$lr_b"; done < "$lf"; }
@@ -1307,10 +1307,7 @@ list)
   mail=$(inbox_files "$ME") || exit 1
   later_prune "$mail"
   lat=$(later_read | tr '\n' ' ')
-  [ -n "$long$MF$MT$MC" ] || { [ -n "$mail" ] || no_mail
-    printf '%s\n' "$mail" | while IFS= read -r p; do
-      case " $lat " in (*" ${p##*/} "*) printf '%s (later)\n' "$(rel "$p")" ;; (*) rel "$p" ;; esac
-    done | clean; exit; }
+  [ -n "$long$MF$MT$MC" ] || { [ -n "$mail" ] || no_mail; printf '%s\n' "$mail" | while IFS= read -r p; do rel "$p"; done | clean; exit; }
   # a filter and --long read each message once, into a private copy, as read does, and go by that copy alone, so a
   # message consumed or changed in the store meanwhile can't give a row of values it never held. One consumed since
   # the listing is left out; one still there that can't be read stops list, saying so (it's never left out, or shown
@@ -1327,8 +1324,7 @@ list)
     copy_in "$rt/m" "$(rel "$p")" cat -- "$p" ||
       { ! there "$p" || die "can't read $(rel "$p") (consume it to list the rest)"; continue; }
     picked "$rt/m" || continue
-    if [ -z "$long" ]; then
-      case " $lat " in (*" ${p##*/} "*) printf '%s (later)\n' "$(rel "$p")" ;; (*) rel "$p" ;; esac
+    if [ -z "$long" ]; then rel "$p"
     elif hdr_ok "$rt/m"; then s=$(field sent "$rt/m"); matches "$SENT_RE" "$s" || s="?"
       fr=$(field from "$rt/m"); tp=$(field topic "$rt/m"); mk=ok
       if matches "$NAME_RE" "$fr"; then names_sender "${p##*/}" "$fr" "$tp" || mk=mismatch; else fr=""; fi

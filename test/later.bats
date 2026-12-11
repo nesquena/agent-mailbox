@@ -44,13 +44,13 @@ setup_file() {
   done
 }
 
-@test "list and list --long mark deferred messages without hiding them, and unmarked rows stay bare" {
+@test "list still shows deferred messages as plain paths, and list --long marks them later" {
   run as dir alice send bob keep1 "$T/body.md"; id1=$(sent_id "$output")
   run as dir alice send bob keep2 "$T/body.md"; id2=$(sent_id "$output")
   expect 0 "$id1" as dir bob later "mailbox/inbox/bob/$id1"
   run as dir bob list
   [ "$status" -eq 0 ]
-  [ "$output" = "$(printf 'mailbox/inbox/bob/%s (later)\nmailbox/inbox/bob/%s\n' "$id1" "$id2")" ] ||
+  [ "$output" = "$(printf 'mailbox/inbox/bob/%s\nmailbox/inbox/bob/%s\n' "$id1" "$id2")" ] ||
     { printf 'list got:\n%s\n' "$output" >&2; return 1; }
   run as dir bob list --long
   [ "$status" -eq 0 ]
