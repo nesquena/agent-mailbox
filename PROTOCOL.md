@@ -26,9 +26,11 @@ first line isn't `---`, or whose header has no closing `---` line, has no header
 ```
 <root>/
   store.md                      the mailbox's settings (section 3)
+  agents/.keep                  placeholder: keeps an empty agents folder in stores that drop empty folders
   agents/<name>.md              one registry record per agent (section 4)
   agents/<name>.md.sig          optional: the record's signature, by the agent's own key
-  inbox/<name>/.keep            keeps an empty inbox in stores that drop empty folders
+  inbox/.keep                   placeholder: keeps an empty inbox root in stores that drop empty folders
+  inbox/<name>/.keep            placeholder: keeps an empty inbox in stores that drop empty folders
   inbox/<name>/<id>.md          a message to <name> (section 5)
   inbox/<name>/<id>.md.sig      optional: the message's signature (section 6)
 ```
