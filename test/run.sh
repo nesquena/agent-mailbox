@@ -7841,7 +7841,7 @@ out=$(ulimit -f 0; as ic5 init 2>&1); rc=$?
   ok "dir init that made the mailbox folder removes it when store.md can't be written" ||
   no "dir init left its mailbox folder (exit $rc)" "$out; $(ls -AR "$T/ic5" 2>&1)"
 # dir init, register and update stopped by TERM after creating folders/.keep (before store.md or the record/config is
-# finished) still run their EXIT cleanup under dash/ash, and restore the signal trap once that span ends
+# finished) exit 130 and run their EXIT cleanup, also in shells that skip it on a fatal signal (dash, ash)
 awk '
   /new_keep "\$M\/inbox\/\.keep"/ { print; print "  kill -TERM $$"; next }
   /new_keep "\$M\/inbox\/\$ME\/\.keep"/ { print; print "  kill -TERM $$"; next }
@@ -7873,8 +7873,50 @@ else
     ok "dir update stopped by TERM after recreating missing inbox/<me> exits 130 and removes it" ||
     no "dir update stopped by TERM left newly created inbox/sigu or wrong exit (exit $rc)" "$out; inbox=$(ls -A "$T/sig-reg/mailbox/inbox" 2>&1)"
 fi
-# after store.md is written and the cleanup trap ends, dir restores default TERM handling (exit 143, keeping store.md)
-# while git keeps ad_sig_trap (exit 130, releasing its lock)
+# register stopped by TERM right after writing its record removes that record with its inbox; when another register under
+# the same name wrote the record meanwhile (a dir store has no lock), that record and its inbox are left
+awk '
+  /^  else put "\$rec" "\$record_text"; fi$/ { print; print "  kill -TERM $$"; next }
+  { print }
+' "$CLI" > "$T/cli-rec"
+awk '
+  /new_keep "\$M\/inbox\/\$ME\/\.keep"/ { print; print "  echo \"name: other\" > \"$rec\"; kill -TERM $$"; next }
+  { print }
+' "$CLI" > "$T/cli-race"
+chmod +x "$T/cli-rec" "$T/cli-race"
+if [ "$(grep -c 'kill -TERM \$\$' "$T/cli-rec")" != 1 ] || [ "$(grep -c 'kill -TERM \$\$' "$T/cli-race")" != 1 ]; then
+  no "the CLI copies for register's record cleanup have their injections in place" "$(grep -n 'kill -TERM' "$T/cli-rec" "$T/cli-race")"
+else
+  as sgr0 setup --store "$T/sig-rec" --adapter dir --name sgr0 >/dev/null; as sgr0 init >/dev/null
+  as sgr setup --store "$T/sig-rec" --adapter dir --name sgr >/dev/null
+  out=$(HOME="$W/home-sgr" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+    AGENT_MAILBOX_NAME= AGENT_MAILBOX_LIB="$ROOTDIR/adapters" "$SH" "$T/cli-rec" register --kind t --about t --no-key 2>&1); rc=$?
+  [ "$rc" = 130 ] && [ ! -e "$T/sig-rec/mailbox/agents/sgr.md" ] && [ ! -e "$T/sig-rec/mailbox/inbox/sgr" ] &&
+    ok "dir register stopped by TERM after writing its record removes the record and its inbox" ||
+    no "dir register stopped after its record left it behind (exit $rc)" "$out; $(ls -A "$T/sig-rec/mailbox/agents" "$T/sig-rec/mailbox/inbox" 2>&1)"
+  as sgx setup --store "$T/sig-rec" --adapter dir --name sgx >/dev/null
+  out=$(HOME="$W/home-sgx" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+    AGENT_MAILBOX_NAME= AGENT_MAILBOX_LIB="$ROOTDIR/adapters" "$SH" "$T/cli-race" register --kind t --about t --no-key 2>&1); rc=$?
+  [ "$rc" = 130 ] && [ "$(cat "$T/sig-rec/mailbox/agents/sgx.md" 2>&1)" = "name: other" ] && [ -d "$T/sig-rec/mailbox/inbox/sgx" ] &&
+    ok "dir register stopped by TERM leaves a record another register wrote meanwhile, and its inbox" ||
+    no "dir register's cleanup removed another run's record or inbox (exit $rc)" "$out; $(ls -A "$T/sig-rec/mailbox/agents" "$T/sig-rec/mailbox/inbox" 2>&1)"
+fi
+# an adapter that takes its own lock in ad_open and traps stop signals itself still has that lock released (by its
+# ad_unlock, on the EXIT trap) when init is stopped during ad_commit
+mkdir -p "$T/lib-lk"
+sed -e 's/^ad_open() {$/ad_dir_open() {/' -e "s|^ad_unlock() { :; }\$|ad_unlock() { rm -f '$T/lk.lock'; }|" \
+  -e 's/^ad_commit() { :; }$/ad_commit() { kill -TERM $$; }/' "$ROOTDIR/adapters/dir.sh" > "$T/lib-lk/lk.sh"
+printf '%s\n' "ad_open() { ad_dir_open; : > '$T/lk.lock'; trap 'ad_unlock; exit 131' INT TERM HUP; }" >> "$T/lib-lk/lk.sh"
+if [ "$(grep -c "^ad_dir_open() {\$\|^ad_unlock() { rm -f \|^ad_commit() { kill -TERM" "$T/lib-lk/lk.sh")" != 3 ]; then
+  no "the lk.sh test adapter has its three changes in place" "$(grep -n '^ad_' "$T/lib-lk/lk.sh")"
+else
+  ( export AGENT_MAILBOX_LIB="$T/lib-lk"; as lk1 setup --store "$T/lk-store" --adapter lk --name lk1 ) >/dev/null
+  out=$(export AGENT_MAILBOX_LIB="$T/lib-lk"; as lk1 init 2>&1); rc=$?
+  [ "$rc" != 0 ] && [ -f "$T/lk-store/mailbox/store.md" ] && [ ! -e "$T/lk.lock" ] &&
+    ok "init stopped during ad_commit still releases a custom adapter's own lock" ||
+    no "init stopped during ad_commit left a custom adapter's lock (exit $rc)" "$out; $(ls -A "$T" | grep lk 2>&1)"
+fi
+# after store.md is written, a stop signal still exits 130 and keeps store.md (dir), and git releases its lock
 awk '
   /put "\$M\/store\.md" "\$ours"/ { print; print "  kill -TERM $$"; next }
   { print }
@@ -7886,16 +7928,16 @@ else
   as sigp setup --store "$T/sig-post" --adapter dir --name sigp >/dev/null; mkdir -p "$T/sig-post"
   out=$(HOME="$W/home-sigp" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
     AGENT_MAILBOX_NAME= AGENT_MAILBOX_LIB="$ROOTDIR/adapters" "$SH" "$T/cli-post" init 2>&1); rc=$?
-  [ "$rc" = 143 ] && [ -f "$T/sig-post/mailbox/store.md" ] &&
-    ok "dir init restores default TERM handling once store.md is written" ||
-    no "dir init didn't restore default TERM handling after store.md (exit $rc)" "$out; $(ls -A "$T/sig-post/mailbox" 2>&1)"
+  [ "$rc" = 130 ] && [ -f "$T/sig-post/mailbox/store.md" ] &&
+    ok "dir init stopped by TERM once store.md is written exits 130 and keeps it" ||
+    no "dir init stopped after store.md exited $rc or lost store.md" "$out; $(ls -A "$T/sig-post/mailbox" 2>&1)"
   git init -q --bare "$T/sig-git.git"
   as sigg setup --store "$T/sig-git.git" --adapter git --name sigg >/dev/null
   out=$(HOME="$W/home-sigg" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
     AGENT_MAILBOX_NAME= AGENT_MAILBOX_LIB="$ROOTDIR/adapters" "$SH" "$T/cli-post" init 2>&1); rc=$?
   locks=$(find "$W/home-sigg/.local/state/agent-mailbox/locks" -name lock 2>/dev/null)
   [ "$rc" = 130 ] && [ -z "$locks" ] &&
-    ok "git init keeps ad_sig_trap after store.md is written and releases its lock on TERM" ||
+    ok "git init stopped by TERM once store.md is written exits 130 and releases its lock" ||
     no "git init lost ad_sig_trap or left lock after store.md (exit $rc)" "locks=[$locks] out=[$out]"
 fi
 }
