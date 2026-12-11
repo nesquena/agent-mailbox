@@ -7687,7 +7687,7 @@ if (true > "$T/ro-probe/p") 2>/dev/null; then rm -f "$T/ro-probe/p"; chmod u+w "
   sk "dir register and init failure cleanup (read-only folders don't stop this user)"
 else
   chmod u+w "$T/ro-probe"
-  # (2a) register with read-only inbox/: leaves no record, .sig, or config key line, and prints no raw mkdir stderr
+  # (2a) register with read-only inbox/: leaves no record, .sig, or config key line, and names the folder it can't create
   as rc0 setup --store "$T/rc-store" --adapter dir --name rc0 >/dev/null
   as rc0 init >/dev/null
   as rc1 setup --store "$T/rc-store" --adapter dir --name rc1 >/dev/null
@@ -7737,7 +7737,7 @@ else
     [ ! -e "$T/ic1/mailbox/agents" ] && [ -d "$T/ic1/mailbox/inbox" ] &&
     ok "dir init failing on inbox/.keep removes agents/.keep and agents/ it created" ||
     no "dir init failing on inbox/.keep left partial state (exit $rc)" "$out; mailbox=$(ls -A "$T/ic1/mailbox")"
-  # (3b) init with read-only mailbox/ (no agents/ or inbox/): stops cleanly without raw mkdir stderr
+  # (3b) init with read-only mailbox/ (no agents/ or inbox/): stops, naming the folder it can't create
   mkdir -p "$T/ic2/mailbox"; chmod a-w "$T/ic2/mailbox"
   as ic2 setup --store "$T/ic2" --adapter dir --name ic2 >/dev/null
   out=$(as ic2 init 2>&1); rc=$?
@@ -7766,6 +7766,13 @@ else
     ok "dir init preserves a pre-existing agents/.keep when a later step fails" ||
     no "dir init removed a pre-existing agents/.keep (exit $rc)" "$(ls -A "$T/ic4/mailbox/agents")"
 fi
+# init that made the mailbox folder itself and then can't write store.md (no file may grow past 0 bytes, which stops
+# root too) removes the folder with its .keep files and subfolders
+as ic5 setup --store "$T/ic5" --adapter dir --name ic5 >/dev/null; mkdir -p "$T/ic5"
+out=$(ulimit -f 0; as ic5 init 2>&1); rc=$?
+[ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "^agent-mailbox: can't write mailbox/store\.md" && [ ! -e "$T/ic5/mailbox" ] &&
+  ok "dir init that made the mailbox folder removes it when store.md can't be written" ||
+  no "dir init left its mailbox folder (exit $rc)" "$out; $(ls -AR "$T/ic5" 2>&1)"
 }
 section store-order sec_store_order
 
@@ -8829,6 +8836,8 @@ if [ -n "$SSH" ]; then
     if [ $ad = dir ]; then has=$(ls "$sp/mailbox/agents" | grep -c '^hp4\.md'); else has=$(git --git-dir="$sp" ls-tree -r --name-only main | grep -c 'hp4\.md'); fi
     [ $ad = dir ] || has=$((has + $(ls "$W/home-hp4/.local/state/agent-mailbox/checkouts/"*/mailbox/agents 2>/dev/null | grep -c '^hp4\.md')))
     [ "$has" = 0 ] && ok "$ad: and leaves no record in the store (or, with git, in its clone)" || no "$ad: a register that failed left a record" "$has"
+    if [ $ad = dir ]; then [ ! -e "$sp/mailbox/inbox/hp4" ]; else [ -z "$(ls -d "$W/home-hp4/.local/state/agent-mailbox/checkouts/"*/mailbox/inbox/hp4 2>/dev/null)" ]; fi &&
+      ok "$ad: nor the inbox it made" || no "$ad: a register that failed left its inbox" "$(ls -A "$sp/mailbox/inbox" 2>&1)"
     expect "$ad: once the config can be written, register works" 0 "^register: hp4 " rk "$T/hp4-$ad.config"
   done
   # the passphrase prompt: a shim ssh reports a version and a shim ssh-keygen logs SSH_ASKPASS_REQUIRE for each signing.

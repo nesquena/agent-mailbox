@@ -934,13 +934,16 @@ init)
     [ -n "$had_a" ] || rmdir "$M/agents" 2>/dev/null || :
     [ -n "$had_m" ] || rmdir "$M" 2>/dev/null || :
   }
-  mkdir -p "$M/agents" || { init_undo; die "can't create $(rel "$M/agents")"; }
-  ( new_keep "$M/agents/.keep" ) || { init_undo; exit 1; }
-  mkdir -p "$M/inbox" || { init_undo; die "can't create $(rel "$M/inbox")"; }
-  ( new_keep "$M/inbox/.keep" ) || { init_undo; exit 1; }
+  # (an exit before store.md is written, by die or a caught signal, removes what this init made; the writes stay in this
+  # shell, so a stop signal can't leave a subshell finishing them, and the trap keeps the adapter's ad_unlock)
+  trap 'init_undo; ad_unlock' EXIT
+  mkdir -p "$M/agents" || die "can't create $(rel "$M/agents")"
+  new_keep "$M/agents/.keep"
+  mkdir -p "$M/inbox" || die "can't create $(rel "$M/inbox")"
+  new_keep "$M/inbox/.keep"
   ours=$(printf -- '---\nprotocol: %s\ntitle: %s\nrequire_signatures: %s\ncreated: %s\n---\n\nThis folder is an agent mailbox. Spec: https://github.com/nesquena/agent-mailbox/blob/main/PROTOCOL.md\n' \
     "$PROTOCOL" "$title" "$req" "$(date -u +%Y-%m-%dT%H:%M:%SZ)")
-  ( put "$M/store.md" "$ours" ) || { init_undo; exit 1; }
+  put "$M/store.md" "$ours"; trap ad_unlock EXIT
   # another agent's init can win the race while this one publishes: AD_INIT lets the git adapter drop this commit, and
   # only this one, and the store keeps the winner's settings, which may differ
   AD_INIT=1; ad_commit "mailbox: init" "$ROOT/store.md" "$ROOT/agents/.keep" "$ROOT/inbox/.keep"; AD_INIT=""
@@ -1071,35 +1074,43 @@ register|update)
     [ -n "$had_keep" ] || rm -f "$M/inbox/$ME/.keep" 2>/dev/null
     [ -n "$had_inb" ] || rmdir "$M/inbox/$ME" 2>/dev/null || :
   }
-  mkdir -p "$M/inbox/$ME" || { inb_undo; die "can't create $(rel "$M/inbox/$ME")"; }
-  [ -f "$M/inbox/$ME/.keep" ] || { ( new_keep "$M/inbox/$ME/.keep" ) || { inb_undo; exit 1; }; paths="$paths $ROOT/inbox/$ME/.keep"; }
+  # a strict store refuses a record this machine can't sign before anything is written: update when the record names a
+  # key there's no signing key for here, register --key without ssh-keygen -Y (OpenSSH 8.1+)
+  if [ -n "$pub" ] && ! can_sign && require_sigs; then
+    [ "$cmd" = update ] && die "this store requires signatures, and this machine can't sign your record (no signing key at ${KEY:-<no key path>}, or no ssh-keygen -Y (OpenSSH 8.1+)): restore the key here, or see JOIN.md's \"Replacing your key\""
+    die "this store requires signatures, and ssh-keygen -Y (OpenSSH 8.1+) isn't available here to sign your record: install OpenSSH 8.1+, or register from a machine with it"
+  fi
+  # the inbox comes first, so a record and key line are never left without one; an exit before the config is updated,
+  # by die or a caught signal, removes the inbox folder and .keep this run made (the writes stay in this shell, as in
+  # init, and the trap keeps the adapter's ad_unlock)
+  trap 'inb_undo; ad_unlock' EXIT
+  mkdir -p "$M/inbox/$ME" || die "can't create $(rel "$M/inbox/$ME")"
+  [ -f "$M/inbox/$ME/.keep" ] || { new_keep "$M/inbox/$ME/.keep"; paths="$paths $ROOT/inbox/$ME/.keep"; }
   signed="" unsigned_warn=""
   if [ -n "$pub" ] && can_sign; then
-    ( put_signed "$rec" "$record_text" "$pub" ) || { inb_undo; exit 1; }
-    paths="$paths $ROOT/agents/$ME.md.sig"; signed=1
+    put_signed "$rec" "$record_text" "$pub"; paths="$paths $ROOT/agents/$ME.md.sig"; signed=1
   elif [ "$cmd" = update ] && [ -n "$pub" ]; then
-    # the record names a key this machine can't sign with: a strict store refuses before anything is written; elsewhere
-    # the record is written, and when it changed its old .sig (which no longer matches it) is removed with it
-    require_sigs && { inb_undo; die "this store requires signatures, and this machine can't sign your record (no signing key at ${KEY:-<no key path>}, or no ssh-keygen -Y (OpenSSH 8.1+)): restore the key here, or see JOIN.md's \"Replacing your key\""; }
+    # the record names a key this machine can't sign with (a strict store refused above): the record is written, and
+    # when it changed its old .sig (which no longer matches it) is removed with it
     # (the .sig goes first: a run stopped between the two leaves the old record unsigned, never the new one beside a
     # .sig that doesn't match it, and a rerun still sees the change)
     if ! printf '%s\n' "$record_text" | cmp -s - "$rec"; then
       unsigned_warn="your changed record is written without a signature (no signing key at ${KEY:-<no key path>}, or no ssh-keygen -Y (OpenSSH 8.1+)): run update again where both are, to sign it (or see JOIN.md's \"Replacing your key\")"
-      [ ! -d "$rec.sig" ] || { inb_undo; die "$(rel "$rec.sig") isn't a file"; }
-      rm -f "$rec.sig"; ! there "$rec.sig" || { inb_undo; die "can't remove $(rel "$rec.sig")"; }
+      [ ! -d "$rec.sig" ] || die "$(rel "$rec.sig") isn't a file"
+      rm -f "$rec.sig"; ! there "$rec.sig" || die "can't remove $(rel "$rec.sig")"
       paths="$paths $ROOT/agents/$ME.md.sig"
     fi
-    ( put "$rec" "$record_text" ) || { inb_undo; exit 1; }
+    put "$rec" "$record_text"
   elif [ "$cmd" = register ] && [ -n "$pub" ]; then
-    # register --key <pub> on a machine that can't sign (no ssh-keygen -Y, OpenSSH < 8.1): a strict store refuses
-    # before writing the record, .keep or config key line; elsewhere the record is written unsigned with a warning
-    require_sigs && { inb_undo; die "this store requires signatures, and ssh-keygen -Y (OpenSSH 8.1+) isn't available here to sign your record: install OpenSSH 8.1+, or register from a machine with it"; }
+    # register --key <pub> on a machine that can't sign (no ssh-keygen -Y, OpenSSH < 8.1; a strict store refused
+    # above): the record is written unsigned with a warning
     unsigned_warn="your record is written without a signature (no ssh-keygen -Y (OpenSSH 8.1+)): run update where both your key and OpenSSH 8.1+ are, to sign it"
-    ( put "$rec" "$record_text" ) || { inb_undo; exit 1; }
-  else ( put "$rec" "$record_text" ) || { inb_undo; exit 1; }; fi
+    put "$rec" "$record_text"
+  else put "$rec" "$record_text"; fi
   # (newkey is set only by register, which has refused a record that's there: the one just written is removed)
   [ -z "$newkey" ] || ( set_cfg key "$newkey" ) ||
-    { rm -f "$rec" "$rec.sig"; inb_undo; die "${CONFIG:-<no config path>} couldn't be updated with the key, so nothing was registered: fix that, then run register again"; }
+    { rm -f "$rec" "$rec.sig"; die "${CONFIG:-<no config path>} couldn't be updated with the key, so nothing was registered: fix that, then run register again"; }
+  trap ad_unlock EXIT
   # warn before ad_commit so a refused push (exit 4, saved locally) still tells the user the record is unsigned
   [ -z "$unsigned_warn" ] || warn "$unsigned_warn"
   # shellcheck disable=SC2086
