@@ -8399,6 +8399,14 @@ echo h | as u2 send u1 h-18 - --hold "item#18 v1" >/dev/null; mv "$T/store.git" 
 expect "holds won't decide while the store can't be reached" 1 "can't update from the store" as u1 holds "item#18" --version v1
 mv "$T/store.away" "$T/store.git"
 expect "and decides again once it can" 5 "item#18 is held by u2" as u1 holds "item#18" --version v1
+# 14. a hold only in the store's root commit (a re-created or squashed store), read by a fresh reader whose git config
+# hides the root commit's diff: the hold still counts against a release planted after it with an older sent time
+(cd "$T/plant" && git pull -q --rebase origin main 2>/dev/null && mkdir -p mailbox/inbox/u3 &&
+  printf -- '---\nprotocol: 1\nfrom: u2\nto: u3\ntopic: h20\ncontext: general\nsent: 2999-01-01T00:00:23Z\nin_reply_to: none\nneeds: none\nhold: item#20 v1\n---\n\nheld\n' > mailbox/inbox/u3/29990101T000023Z-u2-h20.md &&
+  git add -A && git commit -qm h20 && git reset -q --soft "$(git commit-tree "HEAD^{tree}" -m root)" && git push -q -f origin HEAD:main)
+pl sh -c "printf -- '---\nprotocol: 1\nfrom: u2\nto: u3\ntopic: r20\ncontext: general\nsent: 2999-01-01T00:00:22Z\nin_reply_to: none\nneeds: none\nrelease: item#20 v1\n---\n\nok\n' > mailbox/inbox/u3/29990101T000022Z-u2-r20.md"
+as u3 setup --store "$T/store.git" --name u3 >/dev/null; printf '[log]\n\tshowRoot = false\n' >> "$W/home-u3/.gitconfig"
+expect "a hold only in the root commit still counts, whatever the reader's git config" 5 "item#20 is held by u2" as u3 holds "item#20" --version v1
 }
 section holds-rules sec_holds_rules git
 
