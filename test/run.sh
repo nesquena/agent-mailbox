@@ -9499,12 +9499,15 @@ i=0; while i_p=$(cut -d' ' -f1 "$R/wa1.pid" 2>/dev/null); { [ -z "$i_p" ] || [ "
 p8=$(cut -d' ' -f1 "$R/wa1.pid" 2>/dev/null)
 stopw "$p8"; gone "$j8"
 doc=$(as wa1 doctor 2>&1)
+# (exclude the still-running first watcher's own live health-record temp, which rec_put creates on every 1 s poll)
+pid8=$(cat "$R/wa1.pid" 2>/dev/null); atpid8=$(cat "$R/wa1@$sid.pid" 2>/dev/null)
+tmp8=$(find "$R" -name '*.tmp.*' ! -name ".wa1@$sid.health.tmp.$p7" 2>/dev/null)
 [ -n "$p7" ] && [ -n "$p8" ] && [ "$p8" != "$p7" ] &&
-  [ "$(cat "$R/wa1.pid" 2>/dev/null)" = "$l7" ] && [ "$(cat "$R/wa1@$sid.pid" 2>/dev/null)" = "$l7" ] &&
-  [ -z "$(find "$R" -name '*.tmp.*' 2>/dev/null)" ] &&
+  [ "$pid8" = "$l7" ] && [ "$atpid8" = "$l7" ] &&
+  [ -z "$tmp8" ] &&
   printf '%s\n' "$doc" | grep -qF "info a watcher for wa1 is running on this store (pid $p7)" &&
   ok "stopping a second watcher by TERM while the first runs restores both pid files and doctor reports the first" ||
-  no "stopping a second watcher by TERM while the first runs didn't restore the first" "p7=[$p7] p8=[$p8] pid=[$(cat "$R/wa1.pid" 2>&1)] doc=[$doc]"
+  no "stopping a second watcher by TERM while the first runs didn't restore the first" "p7=[$p7] p8=[$p8] l7=[$l7] pid=[$pid8] atpid=[$atpid8] tmp=[$tmp8] doc=[$doc]"
 # same when stopped by INT (run watch in the foreground — and with perl restoring SIG_DFL when available — so `&` in a
 # non-interactive shell doesn't leave INT ignored; re-seed W1's pid files only if the TERM check above failed and left
 # them missing, so INT is still tested on its own)
@@ -9522,12 +9525,14 @@ fi
 kill "$j9" 2>/dev/null; wait "$j9" 2>/dev/null; ended="$ended $j9 "
 p9=$(cat "$T/p9" 2>/dev/null)
 doc=$(as wa1 doctor 2>&1)
+pid9=$(cat "$R/wa1.pid" 2>/dev/null); atpid9=$(cat "$R/wa1@$sid.pid" 2>/dev/null)
+tmp9=$(find "$R" -name '*.tmp.*' ! -name ".wa1@$sid.health.tmp.$p7" 2>/dev/null)
 [ "$rc9" = 130 ] && [ -n "$p9" ] && [ "$p9" != "$p7" ] &&
-  [ "$(cat "$R/wa1.pid" 2>/dev/null)" = "$l7" ] && [ "$(cat "$R/wa1@$sid.pid" 2>/dev/null)" = "$l7" ] &&
-  [ -z "$(find "$R" -name '*.tmp.*' 2>/dev/null)" ] &&
+  [ "$pid9" = "$l7" ] && [ "$atpid9" = "$l7" ] &&
+  [ -z "$tmp9" ] &&
   printf '%s\n' "$doc" | grep -qF "info a watcher for wa1 is running on this store (pid $p7)" &&
   ok "stopping a second watcher by INT while the first runs restores both pid files and doctor reports the first" ||
-  no "stopping a second watcher by INT while the first runs didn't restore the first (exit $rc9)" "p7=[$p7] p9=[$p9] pid=[$(cat "$R/wa1.pid" 2>&1)] doc=[$doc]"
+  no "stopping a second watcher by INT while the first runs didn't restore the first (exit $rc9)" "p7=[$p7] p9=[$p9] l7=[$l7] pid=[$pid9] atpid=[$atpid9] tmp=[$tmp9] doc=[$doc]"
 # if a third watcher takes over before the second exits, the second's exit leaves the third untouched
 [ -s "$R/wa1.pid" ] || { printf '%s\n' "$l7" > "$R/wa1.pid"; printf '%s\n' "$l7" > "$R/wa1@$sid.pid"; }
 as wa1 watch 1 60 >/dev/null 2>&1 & j10=$!
@@ -9557,12 +9562,14 @@ rm -f "$R"/wa1*.pid; as wa1 watch 1 60 --except "$m_wr" >/dev/null 2>&1 & j12=$!
 l12=$(cat "$R/wa1.pid" 2>/dev/null)
 out=$(as wa1 watch 1 60 2>&1); rc=$?
 doc=$(as wa1 doctor 2>&1)
+pid12=$(cat "$R/wa1.pid" 2>/dev/null); atpid12=$(cat "$R/wa1@$sid.pid" 2>/dev/null)
+tmp12=$(find "$R" -name '*.tmp.*' ! -name ".wa1@$sid.health.tmp.$p12" 2>/dev/null)
 [ "$rc" = 0 ] && [ -n "$p12" ] &&
-  [ "$(cat "$R/wa1.pid" 2>/dev/null)" = "$l12" ] && [ "$(cat "$R/wa1@$sid.pid" 2>/dev/null)" = "$l12" ] &&
-  [ -z "$(find "$R" -name '*.tmp.*' 2>/dev/null)" ] &&
+  [ "$pid12" = "$l12" ] && [ "$atpid12" = "$l12" ] &&
+  [ -z "$tmp12" ] &&
   printf '%s\n' "$doc" | grep -qF "info a watcher for wa1 is running on this store (pid $p12)" &&
   ok "a second watcher exiting on mail while the first runs restores both pid files and doctor reports the first" ||
-  no "a second watcher exiting on mail didn't restore the first (exit $rc)" "pid=[$(cat "$R/wa1.pid" 2>&1)] doc=[$doc]"
+  no "a second watcher exiting on mail didn't restore the first (exit $rc)" "p12=[$p12] l12=[$l12] pid=[$pid12] atpid=[$atpid12] tmp=[$tmp12] doc=[$doc]"
 stopw "$p12"; gone "$j12"
 as wa1 consume "$m_wr" >/dev/null 2>&1
 for j in "$j1" "$j2" "$j3" "$j4" "$j5" "$j6" "$j7" "$j8" "$j9" "$j10" "$j11" "$j12"; do case $ended in (*" $j "*) ;; (*) kill -TERM $(tree "$j") 2>/dev/null ;; esac; done
