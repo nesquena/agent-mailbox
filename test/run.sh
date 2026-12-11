@@ -7496,6 +7496,30 @@ expect "read marks a message with CR inside a header value as [bad]" 0 "crhdr\.m
 expect "list --long marks a message with CR inside a header value as header not plain" 0 "crhdr\.md from \? topic \? age \? header not plain" as hp2 list --long
 expect "list --from skips a message with CR inside a header value" 3 "no mail for hp2 from hp1 on topic crhdr" as hp2 list --from hp1 --topic crhdr
 expect "reply refuses a message with CR inside a header value" 1 "header that isn't plain" sh -c "echo ans | HOME='$W/home-hp2' '$SH' '$CLI' reply '$crf' -"
+# sent checks hdr_ok: non-plain headers (CR in header, malformed header line) report "header not plain" with age ? and no parsed needs
+badhdrf="20260102T000003Z-hp1-badhdr.md"
+printf -- '---\nprotocol: 1\nfrom: hp1\nto: hp2\ntopic: badhdr\ncontext: general\nsent: 2020-01-01T00:00:00Z\nnot a plain line\nin_reply_to: none\nneeds: leaked\n---\n\nhi\n' > "$T/pstore/mailbox/inbox/hp2/$badhdrf"
+sout=$(as hp1 sent 2>&1); src=$?
+[ "$src" = 0 ] &&
+  printf '%s\n' "$sout" | grep -q "^mailbox/inbox/hp2/$crf to hp2 age ? header not plain\$" &&
+  printf '%s\n' "$sout" | grep -q "^mailbox/inbox/hp2/$badhdrf to hp2 age ? header not plain\$" &&
+  ! printf '%s\n' "$sout" | grep -q "leaked" &&
+  ok "sent marks messages with non-plain headers as header not plain without parsing sent or needs" ||
+  no "sent parsed or missed non-plain headers (exit $src)" "$sout"
+# send and reply refuse empty or whitespace-only --needs without writing a message
+expect "send refuses empty --needs" 1 "--needs can't be empty" sh -c "echo hi | HOME='$W/home-hp1' '$SH' '$CLI' send hp2 empty-needs - --needs ''"
+expect "send refuses whitespace-only --needs" 1 "--needs can't be empty" sh -c "echo hi | HOME='$W/home-hp1' '$SH' '$CLI' send hp2 space-needs - --needs '   '"
+expect "reply refuses empty --needs" 1 "--needs can't be empty" sh -c "echo hi | HOME='$W/home-hp2' '$SH' '$CLI' reply '$pmsg' - --needs ''"
+[ -z "$(ls "$T/pstore/mailbox/inbox/hp2/"*-empty-needs.md "$T/pstore/mailbox/inbox/hp2/"*-space-needs.md 2>/dev/null)" ] &&
+  ok "refused --needs writes no message" || no "refused --needs wrote a message" "$(ls "$T/pstore/mailbox/inbox/hp2/")"
+# holds treats out-of-range sent: dates as unparseable (open store: signed blocks as malformed; unsigned lists sent as - and status as bad)
+badsentf="20260102T000004Z-hp1-badsent.md"
+printf -- '---\nprotocol: 1\nfrom: hp1\nto: hp2\ntopic: badsent\ncontext: general\nsent: 2026-13-32T25:99:99Z\nin_reply_to: none\nneeds: none\nrelease: bs#1 v1\n---\n\nhi\n' > "$T/pstore/mailbox/inbox/hp2/$badsentf"
+expect "holds lists an unsigned out-of-range sent: as - with status bad" 0 "^- release bs#1 v1 hp1 $badsentf bad\$" as hp2 holds "bs#1"
+if [ -n "$SSH" ]; then
+  ssh-keygen -Y sign -q -n agent-mailbox -f "$W/home-hp1/.config/agent-mailbox/keys/hp1" < "$T/pstore/mailbox/inbox/hp2/$badsentf" > "$T/pstore/mailbox/inbox/hp2/$badsentf.sig"
+  expect "holds blocks a signed release with out-of-range sent: as unparseable in an open store too" 5 "bs#1 has a record from hp1 whose sent: time doesn't parse" as hp2 holds "bs#1" --version v1
+fi
 }
 section received-headers sec_received_headers
 
@@ -7787,14 +7811,6 @@ else
   [ "$rc" = 1 ] && [ ! -e "$T/rc-store/mailbox/agents/rc3.md" ] && [ -d "$T/rc-store/mailbox/inbox/rc3" ] && [ ! -e "$T/rc-store/mailbox/inbox/rc3/.keep" ] &&
     ok "dir register with pre-existing read-only inbox/<me> leaves no record and keeps the folder" ||
     no "dir register with pre-existing read-only inbox/<me> left wrong state (exit $rc)" "$out"
-  # (2c) register whose record write fails cleans up the inbox/<me> it just created
-  mkdir "$T/rc-store/mailbox/agents/rc4.md"
-  as rc4 setup --store "$T/rc-store" --adapter dir --name rc4 >/dev/null
-  out=$(as rc4 register --kind t --about t --no-key 2>&1); rc=$?
-  rmdir "$T/rc-store/mailbox/agents/rc4.md"
-  [ "$rc" = 1 ] && [ ! -e "$T/rc-store/mailbox/inbox/rc4" ] &&
-    ok "dir register whose record write fails leaves no newly created inbox/<me>" ||
-    no "dir register left inbox/rc4 after record failure (exit $rc)" "$out; inbox=$(ls -A "$T/rc-store/mailbox/inbox")"
   # (3a) init with pre-existing read-only inbox/: removes agents/.keep and agents/ it created, keeps inbox/
   mkdir -p "$T/ic1/mailbox/inbox"; chmod a-w "$T/ic1/mailbox/inbox"
   as ic1 setup --store "$T/ic1" --adapter dir --name ic1 >/dev/null
@@ -7833,6 +7849,26 @@ else
     ok "dir init preserves a pre-existing agents/.keep when a later step fails" ||
     no "dir init removed a pre-existing agents/.keep (exit $rc)" "$(ls -A "$T/ic4/mailbox/agents")"
 fi
+# (2c) register whose record write fails (no file may grow past 0 bytes, which stops root too) cleans up the inbox/<me>
+# it just created
+as rc4 setup --store "$T/rc4-store" --adapter dir --name rc4 >/dev/null
+as rc4 init >/dev/null
+out=$(ulimit -f 0; as rc4 register --kind t --about t --no-key 2>&1); rc=$?
+[ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "^agent-mailbox: can't write mailbox/agents/rc4\.md" &&
+  [ ! -e "$T/rc4-store/mailbox/inbox/rc4" ] && [ ! -e "$T/rc4-store/mailbox/agents/rc4.md" ] &&
+  ok "dir register whose record write fails leaves no newly created inbox/<me>" ||
+  no "dir register left inbox/rc4 after record failure (exit $rc)" "$out; inbox=$(ls -A "$T/rc4-store/mailbox/inbox" 2>&1)"
+# (2d) update on an agent whose inbox folder is missing creates it, then a later step fails: the folder update made is
+# removed and the old record stays intact
+as u1 setup --store "$T/u1-store" --adapter dir --name u1 >/dev/null
+as u1 init >/dev/null
+as u1 register --kind t --about "before" --no-key >/dev/null
+rm -f "$T/u1-store/mailbox/inbox/u1/.keep" && rmdir "$T/u1-store/mailbox/inbox/u1"
+out=$(ulimit -f 0; as u1 update --about "after" 2>&1); rc=$?
+[ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "^agent-mailbox: can't write mailbox/agents/u1\.md" &&
+  [ ! -e "$T/u1-store/mailbox/inbox/u1" ] && grep -q '^about: before$' "$T/u1-store/mailbox/agents/u1.md" &&
+  ok "dir update whose record write fails removes the missing inbox/<me> it just created" ||
+  no "dir update left newly created inbox/u1 after record failure (exit $rc)" "$out; inbox=$(ls -A "$T/u1-store/mailbox/inbox" 2>&1)"
 # init that made the mailbox folder itself and then can't write store.md (no file may grow past 0 bytes, which stops
 # root too) removes the folder with its .keep files and subfolders
 as ic5 setup --store "$T/ic5" --adapter dir --name ic5 >/dev/null; mkdir -p "$T/ic5"
@@ -7960,6 +7996,34 @@ else
     ok "git init stopped by TERM once store.md is written exits 130 and releases its lock" ||
     no "git init lost ad_sig_trap or left lock after store.md (exit $rc)" "locks=[$locks] out=[$out]"
 fi
+# adapters written before ad_unlock existed still work with init, register and update (no "not found" from the EXIT
+# trap), while an adapter that defines its own ad_unlock still has its definition called
+mkdir -p "$T/lib-noul"
+grep -v '^ad_unlock(' "$ROOTDIR/adapters/dir.sh" > "$T/lib-noul/olddir.sh"
+if grep -q 'ad_unlock' "$T/lib-noul/olddir.sh"; then
+  no "olddir.sh test fixture still mentions ad_unlock"
+else
+  ( export AGENT_MAILBOX_LIB="$T/lib-noul"; as noul1 setup --store "$T/noul" --adapter olddir --name noul1 ) >/dev/null
+  noul_ok=1 noul_log=""
+  for step in "init" "register --kind t --about t --no-key" "update --about t2"; do
+    # shellcheck disable=SC2086
+    ( export AGENT_MAILBOX_LIB="$T/lib-noul"; as noul1 $step ) >"$T/noul.out" 2>"$T/noul.err"; rc=$?
+    if [ "$rc" != 0 ] || [ -s "$T/noul.err" ]; then
+      noul_ok="" noul_log="$noul_log [$step: rc=$rc err=$(cat "$T/noul.err")]"
+    fi
+  done
+  [ -n "$noul_ok" ] &&
+    ok "adapter without ad_unlock succeeds on init, register and update with no trap error" ||
+    no "adapter without ad_unlock failed or printed stderr" "$noul_log"
+  # an adapter's own ad_unlock still overrides the default no-op
+  cat "$T/lib-noul/olddir.sh" > "$T/lib-noul/custul.sh"
+  printf 'ad_unlock() { : > "%s/cust-unlocked"; }\n' "$T" >> "$T/lib-noul/custul.sh"
+  ( export AGENT_MAILBOX_LIB="$T/lib-noul"; as cust1 setup --store "$T/cust" --adapter custul --name cust1 ) >/dev/null
+  ( export AGENT_MAILBOX_LIB="$T/lib-noul"; as cust1 init ) >/dev/null 2>"$T/cust.err"; rc=$?
+  [ "$rc" = 0 ] && [ ! -s "$T/cust.err" ] && [ -f "$T/cust-unlocked" ] &&
+    ok "adapter's own ad_unlock still overrides the default no-op" ||
+    no "adapter's own ad_unlock wasn't called (exit $rc)" "$(cat "$T/cust.err")"
+fi
 }
 section store-order sec_store_order
 
@@ -8076,6 +8140,26 @@ expect "one whose sent and item both don't parse says both" 5 \
 # it's placed in delivery order, so it counts until that sender's next record
 SGSENT=2999-01-02T00:00:00Z sg k3 29990102T000000Z-k3-rs2.md rs2 "release: s#1 v1"
 expect "a later release from the same sender clears an odd-sent hold" 0 "s#1 released by k3" as k1 holds "s#1" --version v1
+# out-of-range sent: timestamps (month 13, day 32, non-leap Feb 29, hour 25) are treated as unparseable, never counting
+# as a release (neither standalone nor over an existing hold) or pinning a hold ahead of valid dates; a valid leap-day
+# timestamp still passes
+SGSENT=2026-12-01T00:00:00Z sg k3 20261201T000000Z-k3-hm13.md hm13 "hold: m13#1 v1"
+SGSENT="2026-13-01T00:00:00Z" sg k3 "20261201T000001Z-k3-rm13.md" "rm13" "release: m13#1 v1"
+expect "a signed release with out-of-range month (2026-13-01) doesn't release an existing hold" 5 \
+  "m13#1 is held by k3 at v1" as k1 holds "m13#1" --version v1
+for pair in "d32:2026-01-32T00:00:00Z" "f29:2026-02-29T00:00:00Z" "h25:2026-01-01T25:00:00Z"; do
+  tag=${pair%%:*} bads=${pair#*:}
+  SGSENT="$bads" sg k3 "20261201T000001Z-k3-r$tag.md" "r$tag" "release: $tag#1 v1"
+  expect "a signed release with out-of-range sent ($bads) blocks as unparseable" 5 \
+    "$tag#1 has a record from k3 whose sent: time doesn't parse" as k1 holds "$tag#1" --version v1
+done
+SGSENT=2026-13-32T25:99:99Z sg k3 20261201T000002Z-k3-hbads.md hbads "hold: bads#1 v1"
+expect "a signed hold with out-of-range sent blocks as unparseable" 5 \
+  "bads#1 has a record from k3 whose sent: time doesn't parse" as k1 holds "bads#1" --version v1
+SGSENT=2026-12-01T00:00:05Z sg k3 20261201T000005Z-k3-rbads.md rbads "release: bads#1 v1"
+expect "a later valid release clears a hold with out-of-range sent" 0 "bads#1 released by k3 at v1" as k1 holds "bads#1" --version v1
+SGSENT=2024-02-29T23:59:59Z sg k3 20240229T235959Z-k3-rleap.md rleap "release: leap#1 v1"
+expect "a valid leap-day sent timestamp still releases" 0 "leap#1 released by k3 at v1" as k1 holds "leap#1" --version v1
 # one whose item has no valid first word names no item: it doesn't count, and doesn't block other items
 sg k3 29990101T000100Z-k3-hw.md hw "hold: %w#1 v1"
 expect "a record whose item has no valid first word doesn't block other items" 0 "w#1 released by k3" as k1 holds "w#1" --version v1
