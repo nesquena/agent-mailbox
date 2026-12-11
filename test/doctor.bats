@@ -990,9 +990,27 @@ EOF
   has '^no mail for alice after 1s$'
   grep -Eq "^$sid_b alice .*/pw-home-empty/\.config/agent-mailbox/config$" "$STATE/session-stores/s-pw-envonly"
   [ "$(cat "$STATE/sessions/s-pw-envonly")" = alice ]
+
+  # no config path in a session (unset HOME/XDG/CONFIG and --config ""): warns and proceeds
+  rm -f "$STATE/session-stores/s-pw-nocfg" "$STATE/session-configs/s-pw-nocfg" "$STATE/sessions/s-pw-nocfg"
+  run env -u HOME -u XDG_CONFIG_HOME -u AGENT_MAILBOX_CONFIG -u CLAUDE_CODE_SESSION_ID \
+    AGENT_MAILBOX_STATE="$STATE" AGENT_MAILBOX_SESSION=s-pw-nocfg \
+    AGENT_MAILBOX_STORE="$sb" AGENT_MAILBOX_ADAPTER=dir AGENT_MAILBOX_NAME=alice \
+    "$(command -v "$SH")" "$CLI" watch 1 1
+  [ "$status" -eq 2 ]
+  has 'watch: no config path is set, so the wake hook will re-arm this watch without --config .*AGENT_MAILBOX_\*.*pass --config'
+  has '^no mail for alice after 1s$'
+
+  rm -f "$STATE/session-stores/s-pw-emptycfg" "$STATE/session-configs/s-pw-emptycfg" "$STATE/sessions/s-pw-emptycfg"
+  run env -u CLAUDE_CODE_SESSION_ID AGENT_MAILBOX_SESSION=s-pw-emptycfg \
+    AGENT_MAILBOX_STORE="$sb" AGENT_MAILBOX_ADAPTER=dir AGENT_MAILBOX_NAME=alice \
+    "$(command -v "$SH")" "$CLI" --config "" watch 1 1
+  [ "$status" -eq 2 ]
+  has 'watch: no config path is set, so the wake hook will re-arm this watch without --config .*AGENT_MAILBOX_\*.*pass --config'
+  has '^no mail for alice after 1s$'
 }
 
-@test "watch prints no config warning for a matching config, minimal defaults, outside a session, the hook's re-arm, or no config path; a legacy session and a first --also warn as plain watch does" {
+@test "watch prints no config warning for a matching config, minimal defaults, outside a session, or the hook's re-arm; a legacy session and a first --also warn as plain watch does" {
   local sa="$T/store-pw2-a" sb="$T/store-pw2-b" ca="$T/pw2-a.cfg" cb="$T/pw2-b.cfg" cm="$T/pw2-min.cfg"
   "$SH" "$CLI" --config "$ca" setup --store "$sa" --adapter dir --name alice >/dev/null
   "$SH" "$CLI" --config "$ca" init >/dev/null
@@ -1053,16 +1071,16 @@ EOF
   has '^no mail for alice after 1s$'
   has 'watch: the wake hook will re-arm this watch with --config '
 
-  # no config path (unset HOME/XDG/CONFIG and --config "")
-  run env -u HOME -u XDG_CONFIG_HOME -u AGENT_MAILBOX_CONFIG -u CLAUDE_CODE_SESSION_ID \
-    AGENT_MAILBOX_STATE="$STATE" AGENT_MAILBOX_SESSION=s-pw2-nocfg \
+  # no config path outside a session (unset HOME/XDG/CONFIG and --config ""): no warning
+  run env -u HOME -u XDG_CONFIG_HOME -u AGENT_MAILBOX_CONFIG -u CLAUDE_CODE_SESSION_ID -u AGENT_MAILBOX_SESSION \
+    AGENT_MAILBOX_STATE="$STATE" \
     AGENT_MAILBOX_STORE="$sb" AGENT_MAILBOX_ADAPTER=dir AGENT_MAILBOX_NAME=alice \
     "$(command -v "$SH")" "$CLI" watch 1 1
   [ "$status" -eq 2 ]
   has '^no mail for alice after 1s$'
   lacks 'the wake hook will re-arm'
 
-  run env -u CLAUDE_CODE_SESSION_ID AGENT_MAILBOX_SESSION=s-pw2-emptycfg \
+  run env -u CLAUDE_CODE_SESSION_ID -u AGENT_MAILBOX_SESSION \
     AGENT_MAILBOX_STORE="$sb" AGENT_MAILBOX_ADAPTER=dir AGENT_MAILBOX_NAME=alice \
     "$(command -v "$SH")" "$CLI" --config "" watch 1 1
   [ "$status" -eq 2 ]

@@ -1622,13 +1622,18 @@ watch)
     cfg_matches_store ||
       die "watch --also in a session would record $CONFIG, which doesn't name this store (its store, root, branch or adapter differ), so the wake hook would watch another store: pass --config with a config file that names this store (for example, one written by 'setup --store <this store>' under another config path)"
   fi
-  # a watch in a session records its config path, and the wake hook re-arms it with --config <that path> alone: warn if
-  # that config doesn't name this store (or doesn't exist), then carry on, since overrides set in Claude Code's own
-  # environment reach the hook too (an env-only setup works). The hook's own re-arms clear the session, except its
-  # --also re-arm of a session recorded before store lines, which records too
-  if [ -n "$SESSION" ] && [ -n "$CONFIG" ]; then
-    cfg_matches_store ||
-      warn "watch: the wake hook will re-arm this watch with --config $CONFIG, which doesn't name this store (its store, root, branch or adapter differ, or it doesn't exist): that works only if the same AGENT_MAILBOX_* overrides are set in Claude Code's own environment; otherwise pass --config with a config file that names this store"
+  # a watch in a session records its config path, and the wake hook re-arms it with --config <that path> alone (or with
+  # no --config when none is set, falling back to the default config, if any, and Claude Code's own environment): warn if
+  # no config path is set or that config doesn't name this store (or doesn't exist), then carry on, since overrides set in
+  # Claude Code's own environment reach the hook too (an env-only setup works). The hook's own re-arms clear the session,
+  # except its --also re-arm of a session recorded before store lines, which records too
+  if [ -n "$SESSION" ]; then
+    if [ -z "$CONFIG" ]; then
+      warn "watch: no config path is set, so the wake hook will re-arm this watch without --config (using the default config, if any, and Claude Code's own environment): that works only if the same AGENT_MAILBOX_* overrides are set in Claude Code's own environment; otherwise pass --config with a config file that names this store"
+    else
+      cfg_matches_store ||
+        warn "watch: the wake hook will re-arm this watch with --config $CONFIG, which doesn't name this store (its store, root, branch or adapter differ, or it doesn't exist): that works only if the same AGENT_MAILBOX_* overrides are set in Claude Code's own environment; otherwise pass --config with a config file that names this store"
+    fi
   fi
   # (the watch itself only peeks and polls, which leave the clone alone, so other commands under this name go ahead;
   # an adapter from before ad_unlock has none)
