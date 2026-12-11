@@ -7496,6 +7496,30 @@ expect "read marks a message with CR inside a header value as [bad]" 0 "crhdr\.m
 expect "list --long marks a message with CR inside a header value as header not plain" 0 "crhdr\.md from \? topic \? age \? header not plain" as hp2 list --long
 expect "list --from skips a message with CR inside a header value" 3 "no mail for hp2 from hp1 on topic crhdr" as hp2 list --from hp1 --topic crhdr
 expect "reply refuses a message with CR inside a header value" 1 "header that isn't plain" sh -c "echo ans | HOME='$W/home-hp2' '$SH' '$CLI' reply '$crf' -"
+# sent checks hdr_ok: non-plain headers (CR in header, malformed header line) report "header not plain" with age ? and no parsed needs
+badhdrf="20260102T000003Z-hp1-badhdr.md"
+printf -- '---\nprotocol: 1\nfrom: hp1\nto: hp2\ntopic: badhdr\ncontext: general\nsent: 2020-01-01T00:00:00Z\nnot a plain line\nin_reply_to: none\nneeds: leaked\n---\n\nhi\n' > "$T/pstore/mailbox/inbox/hp2/$badhdrf"
+sout=$(as hp1 sent 2>&1); src=$?
+[ "$src" = 0 ] &&
+  printf '%s\n' "$sout" | grep -q "^mailbox/inbox/hp2/$crf to hp2 age ? header not plain\$" &&
+  printf '%s\n' "$sout" | grep -q "^mailbox/inbox/hp2/$badhdrf to hp2 age ? header not plain\$" &&
+  ! printf '%s\n' "$sout" | grep -q "leaked" &&
+  ok "sent marks messages with non-plain headers as header not plain without parsing sent or needs" ||
+  no "sent parsed or missed non-plain headers (exit $src)" "$sout"
+# send and reply refuse empty or whitespace-only --needs without writing a message
+expect "send refuses empty --needs" 1 "--needs can't be empty" sh -c "echo hi | HOME='$W/home-hp1' '$SH' '$CLI' send hp2 empty-needs - --needs ''"
+expect "send refuses whitespace-only --needs" 1 "--needs can't be empty" sh -c "echo hi | HOME='$W/home-hp1' '$SH' '$CLI' send hp2 space-needs - --needs '   '"
+expect "reply refuses empty --needs" 1 "--needs can't be empty" sh -c "echo hi | HOME='$W/home-hp2' '$SH' '$CLI' reply '$pmsg' - --needs ''"
+[ -z "$(ls "$T/pstore/mailbox/inbox/hp2/"*-empty-needs.md "$T/pstore/mailbox/inbox/hp2/"*-space-needs.md 2>/dev/null)" ] &&
+  ok "refused --needs writes no message" || no "refused --needs wrote a message" "$(ls "$T/pstore/mailbox/inbox/hp2/")"
+# holds treats out-of-range sent: dates as unparseable (open store: signed blocks as malformed; unsigned lists sent as - and status as bad)
+badsentf="20260102T000004Z-hp1-badsent.md"
+printf -- '---\nprotocol: 1\nfrom: hp1\nto: hp2\ntopic: badsent\ncontext: general\nsent: 2026-13-32T25:99:99Z\nin_reply_to: none\nneeds: none\nrelease: bs#1 v1\n---\n\nhi\n' > "$T/pstore/mailbox/inbox/hp2/$badsentf"
+expect "holds lists an unsigned out-of-range sent: as - with status bad" 0 "^- release bs#1 v1 hp1 $badsentf bad\$" as hp2 holds "bs#1"
+if [ -n "$SSH" ]; then
+  ssh-keygen -Y sign -q -n agent-mailbox -f "$W/home-hp1/.config/agent-mailbox/keys/hp1" < "$T/pstore/mailbox/inbox/hp2/$badsentf" > "$T/pstore/mailbox/inbox/hp2/$badsentf.sig"
+  expect "holds blocks a signed release with out-of-range sent: as unparseable in an open store too" 5 "bs#1 has a record from hp1 whose sent: time doesn't parse" as hp2 holds "bs#1" --version v1
+fi
 }
 section received-headers sec_received_headers
 
@@ -7996,6 +8020,26 @@ expect "one whose sent and item both don't parse says both" 5 \
 # it's placed in delivery order, so it counts until that sender's next record
 SGSENT=2999-01-02T00:00:00Z sg k3 29990102T000000Z-k3-rs2.md rs2 "release: s#1 v1"
 expect "a later release from the same sender clears an odd-sent hold" 0 "s#1 released by k3" as k1 holds "s#1" --version v1
+# out-of-range sent: timestamps (month 13, day 32, non-leap Feb 29, hour 25) are treated as unparseable, never counting
+# as a release (neither standalone nor over an existing hold) or pinning a hold ahead of valid dates; a valid leap-day
+# timestamp still passes
+SGSENT=2026-12-01T00:00:00Z sg k3 20261201T000000Z-k3-hm13.md hm13 "hold: m13#1 v1"
+SGSENT="2026-13-01T00:00:00Z" sg k3 "20261201T000001Z-k3-rm13.md" "rm13" "release: m13#1 v1"
+expect "a signed release with out-of-range month (2026-13-01) doesn't release an existing hold" 5 \
+  "m13#1 is held by k3 at v1" as k1 holds "m13#1" --version v1
+for pair in "d32:2026-01-32T00:00:00Z" "f29:2026-02-29T00:00:00Z" "h25:2026-01-01T25:00:00Z"; do
+  tag=${pair%%:*} bads=${pair#*:}
+  SGSENT="$bads" sg k3 "20261201T000001Z-k3-r$tag.md" "r$tag" "release: $tag#1 v1"
+  expect "a signed release with out-of-range sent ($bads) blocks as unparseable" 5 \
+    "$tag#1 has a record from k3 whose sent: time doesn't parse" as k1 holds "$tag#1" --version v1
+done
+SGSENT=2026-13-32T25:99:99Z sg k3 20261201T000002Z-k3-hbads.md hbads "hold: bads#1 v1"
+expect "a signed hold with out-of-range sent blocks as unparseable" 5 \
+  "bads#1 has a record from k3 whose sent: time doesn't parse" as k1 holds "bads#1" --version v1
+SGSENT=2026-12-01T00:00:05Z sg k3 20261201T000005Z-k3-rbads.md rbads "release: bads#1 v1"
+expect "a later valid release clears a hold with out-of-range sent" 0 "bads#1 released by k3 at v1" as k1 holds "bads#1" --version v1
+SGSENT=2024-02-29T23:59:59Z sg k3 20240229T235959Z-k3-rleap.md rleap "release: leap#1 v1"
+expect "a valid leap-day sent timestamp still releases" 0 "leap#1 released by k3 at v1" as k1 holds "leap#1" --version v1
 # one whose item has no valid first word names no item: it doesn't count, and doesn't block other items
 sg k3 29990101T000100Z-k3-hw.md hw "hold: %w#1 v1"
 expect "a record whose item has no valid first word doesn't block other items" 0 "w#1 released by k3" as k1 holds "w#1" --version v1
