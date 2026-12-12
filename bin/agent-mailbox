@@ -73,7 +73,7 @@ set +e +f +C +m
 # the C locale for everything this runs: bracket ranges such as [a-z] in its checks match ASCII bytes only (some
 # locales' collation puts uppercase letters or other bytes inside them), and text is handled byte by byte
 LC_ALL=C; export LC_ALL
-VERSION=0.1.7
+VERSION=0.1.8
 # (set only by init and watch around their adapter calls: never taken from the environment)
 AD_INIT= AD_CREATE= AD_STOP_ON_SIG=
 PROTOCOL=1
@@ -459,7 +459,7 @@ plain() { for pf; do [ -f "$pf" ] && [ ! -L "$pf" ] || return 1; done; }
 # (its caller removes what it wrote first)
 set_cfg() {
   [ -n "$CONFIG" ] || { warn "no config path (set AGENT_MAILBOX_CONFIG, XDG_CONFIG_HOME or HOME, or pass --config)"; return 1; }
-  [ ! -L "$CONFIG" ] || { warn "$CONFIG is a symlink; pass its target file with --config or AGENT_MAILBOX_CONFIG"; return 1; }
+  [ ! -L "$CONFIG" ] || { warn "$CONFIG is a symlink; pass its target file with --config or AGENT_MAILBOX_CONFIG, or replace the link with a copy of its target"; return 1; }
   [ ! -e "$CONFIG" ] || [ -f "$CONFIG" ] || { warn "$CONFIG isn't a file"; return 1; }
   one_line "$1" "$2"; mkdir -p "$(dirname "$CONFIG")" || { warn "can't create $(dirname "$CONFIG")"; return 1; }
   rest=""
@@ -566,16 +566,33 @@ record_ok() { ro_r=$(record "$1")
   elif known_absent "$ro_r"; then return 1
   elif [ -e "$ro_r" ]; then die "$(rel "$ro_r") isn't a file${RH:-}"; fi
   die "can't read $(rel "$ro_r"), $1's record${RH:-}"; }
-# bad_record_name <name>: print "<root>/agents/<name>.md names <other>, not <name>" when its name: doesn't match
+# bad_record_name <name>: print why <root>/agents/<name>.md is invalid when its header can't be read or its name:
+# doesn't match <name>. bad_record_hint <name>: safe next step for the owner of that record
 bad_record_name() { br_r=$(record "$1"); [ -f "$br_r" ] || return 1
+  if ! hdr_closed "$br_r"; then
+    printf "can't read the header of %s (CRLF line endings, or missing opening/closing '---')\n" "$(rel "$br_r")"
+    return 0
+  fi
   br_n=$(field name "$br_r"); [ "$br_n" != "$1" ] || return 1
   br_s=$(printf '%s\n' "$br_n" | clean "$CAP")
-  printf '%s names %s, not %s\n' "$(rel "$br_r")" "${br_s:-<none>}" "$1"; }
+  br_t=$(printf '%s\n' "$br_s" | sed "s/^[ $TAB]*//; s/[ $TAB]*\$//")
+  if [ "$br_t" = "$1" ]; then
+    printf "%s's name: line isn't exactly %s (a trailing space or carriage return)\n" "$(rel "$br_r")" "$1"
+  else printf '%s names %s, not %s\n' "$(rel "$br_r")" "${br_s:-<none>}" "$1"; fi; }
+bad_record_hint() { bh_r=$(record "$1")
+  hdr_closed "$bh_r" || { printf "fix it in the store (LF line endings, a header that opens and closes with '---'), or restore it from the store's history\n"; return 0; }
+  bh_k=$(field key "$bh_r"); bh_m=""; [ -z "$bh_k" ] || [ ! -f "$KEY" ] || bh_m=$(own_pub)
+  if [ -z "$bh_k" ] || { [ -n "$bh_m" ] && [ "$bh_k" = "$bh_m" ]; }; then printf "run 'update' to fix it\n"
+  else printf "the record names a key this machine can't confirm as yours; check with the store's owner, and if the record is yours, restore your key, or remove the record and register again\n"; fi; }
 active() { record_ok "$1" && [ "$(field name "$(record "$1")")" = "$1" ] && [ "$(field status "$(record "$1")")" = active ]; }
 # you must be active to send or watch; a retired agent is told how to come back
 need_active_me() { active "$ME" && return 0
-  bn=$(bad_record_name "$ME") && die "$bn (run 'update' to fix it)"
-  [ -f "$(record "$ME")" ] && die "'$ME' (you) is retired in this mailbox: run 'update --status active' to come back"
+  bn=$(bad_record_name "$ME") && die "$bn: $(bad_record_hint "$ME")"
+  if [ -f "$(record "$ME")" ]; then
+    ms=$(field status "$(record "$ME")" | clean "$CAP")
+    [ "$ms" = retired ] && die "'$ME' (you) is retired in this mailbox: run 'update --status active' to come back"
+    die "'$ME' (you) is not active (status: ${ms:-<none>}) in this mailbox: run 'update --status active' to come back"
+  fi
   die "'$ME' (you) isn't registered in this mailbox: register first (JOIN.md)"; }
 # (names are listed one per line, so a name with a line break in it is skipped. An inbox folder that's there and can't
 # be listed, or a mailbox inbox folder that can't, stops the command, never reads as an empty inbox: the callers run this
@@ -943,6 +960,8 @@ setup)
   [ -z "$root" ] || root_ok "$root" || die "root must be a relative path of letters, digits, '.', '_' and '-' (no part '..' or '.git' in any case, or starting with '-'), not '$root'"
   [ -z "$branch" ] || branch_ok "$branch" || die "bad branch name '$branch': pass --branch <name>"
   [ -n "$CONFIG" ] || die "no config path (set AGENT_MAILBOX_CONFIG, XDG_CONFIG_HOME or HOME, or pass --config)"
+  [ ! -L "$CONFIG" ] || die "$CONFIG is a symlink; pass its target file with --config or AGENT_MAILBOX_CONFIG, or replace the link with a copy of its target"
+  [ ! -e "$CONFIG" ] || [ -f "$CONFIG" ] || die "$CONFIG isn't a file"
   mkdir -p "$(dirname "$CONFIG")" || die "can't create $(dirname "$CONFIG")"
   put "$CONFIG" "$(printf '# agent-mailbox config (one key = value per line)\nstore = %s\nadapter = %s\nroot = %s\nbranch = %s\n%s' \
     "$store" "$adapter" "$root" "$branch" "${name:+name = $name
@@ -1002,7 +1021,7 @@ init)
 register|update)
   need_me; load_adapter; ad_sync; need_store
   rec=$(record "$ME"); kind="" about="" runs="" watchv="" status="" keyfile="" nokey="" force="" seen=""
-  human="" envw="" groups="" hset="" eset="" gset=""
+  human="" envw="" groups="" hset="" eset="" gset="" sset=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --no-key) nokey=1; shift; continue ;;
@@ -1012,7 +1031,7 @@ register|update)
       *) unknown "$1" ;;
     esac
     case "$1" in --kind) kind=$2 ;; --about) about=$2 ;; --runs-on) runs=$2 ;; --watch) watchv=$2 ;;
-                 --status) status=$2 ;; --key) keyfile=$2 ;;
+                 --status) status=$2 sset=${2:+1} ;; --key) keyfile=$2 ;;
                  --human) human=$2 hset=1 ;; --env) envw=$2 eset=1 ;;
                  --groups) groups=$(printf '%s\n' "$2" | tr '\t' ' ' | tr -s ' ' | sed 's/^ //; s/ $//') gset=1
                    [ -n "$groups" ] || [ -z "$2" ] || die "--groups takes names separated by spaces, or \"\" to clear them" ;;
@@ -1035,12 +1054,12 @@ register|update)
     record_ok "$ME" || die "'$ME' isn't registered yet (use 'register')"
     hdr_closed "$rec" || die "can't read the header of $(rel "$rec") (CRLF line endings, or missing opening/closing '---'): fix it in the store (LF line endings, a header that opens and closes with '---'; on a git store, commit and push the fix), or restore it from the store's history, then run update again"
     kind="${kind:-$(field kind "$rec")}"; about="${about:-$(field about "$rec")}"; runs="${runs:-$(field runs_on "$rec")}"
-    watchv="${watchv:-$(field watch "$rec")}"; status="${status:-$(field status "$rec")}"
+    watchv="${watchv:-$(field watch "$rec")}"; [ -n "$sset" ] || status=$(field status "$rec")
     # (one not passed keeps its value, as it is; an empty one passed clears it)
     [ -n "$hset" ] || human=$(field human "$rec"); [ -n "$eset" ] || envw=$(field env "$rec")
     [ -n "$gset" ] || groups=$(field groups "$rec")
   fi
-  case "$status" in active|retired) ;; *) die "status is active or retired" ;; esac
+  [ -z "$sset" ] || case "$status" in active|retired) ;; *) die "status is active or retired" ;; esac
   # an agent retires once its inbox is empty (PROTOCOL.md section 4): mail still waiting would no longer wake it.
   # --force retires anyway, leaving that mail unread
   if [ "$cmd" = update ] && [ "$status" = retired ] && [ "$(field status "$rec")" != retired ] && [ -z "$force" ]; then
@@ -1063,6 +1082,9 @@ register|update)
     fi
     if [ -n "$own" ] && [ -n "$pub" ] && [ "$pub" != "$own" ]; then
       die "your registry record's key isn't yours ($KEY.pub), so update won't republish it: if someone else changed it, check with your human, then remove $ROOT/agents/$ME.md and its .sig from the store and run register again"
+    fi
+    if [ -n "$pub" ] && [ -z "$own" ] && bn=$(bad_record_name "$ME"); then
+      die "$bn: the record names a key this machine can't confirm as yours; check with the store's owner, and if the record is yours, restore your key, or remove the record and register again"
     fi
   fi
   if [ "$cmd" = register ] && [ -z "$nokey" ]; then
@@ -1187,9 +1209,12 @@ register|update)
   # pin your own name only to a key you hold
   [ -z "$pub" ] || { [ "$cmd" = update ] && [ -z "$own" ]; } || keep_pin "$STATE/pins/$STORE_ID/$ME" "$(printf '%s\n' "$pub" | sha)" \
     "your own key" "your record is published; once it can, update records the pin"
-  if [ -n "$unchanged" ] && [ -n "$AD_PUBLISHED" ]; then echo "update: nothing new to update for $ME ($status): the earlier change is now published"
-  elif [ -n "$unchanged" ]; then echo "update: nothing to update for $ME ($status)"
-  else echo "$cmd: $ME ($status)${signed:+, signing key $(printf '%s' "$pub" | cut -c1-24)...}"; fi ;;
+  # (a kept status is whatever the record held, so it's printed escaped, like every record field, and with printf: an
+  # echo that reads backslashes, as macOS's sh does, would turn the escapes back into the bytes)
+  kst=$(printf '%s\n' "$status" | clean "$CAP"); kst=${kst:-<none>}
+  if [ -n "$unchanged" ] && [ -n "$AD_PUBLISHED" ]; then printf 'update: nothing new to update for %s (%s): the earlier change is now published\n' "$ME" "$kst"
+  elif [ -n "$unchanged" ]; then printf 'update: nothing to update for %s (%s)\n' "$ME" "$kst"
+  else printf '%s: %s (%s)%s\n' "$cmd" "$ME" "$kst" "${signed:+, signing key $(printf '%s' "$pub" | cut -c1-24)...}"; fi ;;
 agents)
   # filters: each given must match (a --group each, for several); a field that isn't well formed matches none
   fh="" fe="" fg="" names="" seen=""
@@ -1977,8 +2002,10 @@ doctor)
       if [ -e "$(record "$ME")" ] && [ ! -f "$(record "$ME")" ]; then echo notfile; exit; fi
       [ -z "$(record_ok "$ME" 2>&1 >/dev/null)" ] || { echo unread; exit; }
       if active "$ME"; then echo ok
-      elif bn=$(bad_record_name "$ME"); then printf 'badname:%s\n' "$bn"
+      elif bn=$(bad_record_name "$ME"); then printf 'badname:%s: %s\n' "$bn" "$(bad_record_hint "$ME")"
       elif [ -f "$(record "$ME")" ]; then
+        ds=$(field status "$(record "$ME")" | clean "$CAP")
+        [ "$ds" = retired ] || { printf 'status:%s\n' "${ds:-<none>}"; exit; }
         rk=$(field key "$(record "$ME")"); mk=""; [ -z "$rk" ] || [ ! -f "$KEY" ] || mk=$(own_pub)
         if [ -n "$rk" ] && [ -n "$mk" ]; then [ "$rk" = "$mk" ] && echo mine || echo other
         elif [ -n "$rk" ] && [ -f "$KEY" ]; then echo nopub; else echo retired; fi
@@ -1988,7 +2015,8 @@ doctor)
     (busy) echo "FAIL $ME is registered and active: the store is busy or can't be reached; run doctor again"; ok=1 ;;
     (notfile) echo "FAIL $ME is registered and active: $ROOT/agents/$ME.md isn't a file"; ok=1 ;;
     (unread) echo "FAIL $ME is registered and active: its record ($ROOT/agents/$ME.md) can't be read here: check its permissions and its folder's"; ok=1 ;;
-    (badname:*) echo "FAIL $ME is registered and active: ${dstat#badname:} (run update to fix it)"; ok=1 ;;
+    (badname:*) printf 'FAIL %s is registered and active: %s\n' "$ME" "${dstat#badname:}"; ok=1 ;;
+    (status:*) printf 'FAIL %s is registered and active: not active (status: %s)\n' "$ME" "${dstat#status:}"; ok=1 ;;
     (mine) echo "FAIL $ME is registered and active: it's retired here; run update --status active to come back"; ok=1 ;;
     (other) echo "FAIL $ME is registered and active: it's another agent's retired name here (its key isn't yours); pick another name"; ok=1 ;;
     (retired) echo "FAIL $ME is registered and active: it's retired here: if it's yours, run update --status active to come back; if not, pick another name"; ok=1 ;;
