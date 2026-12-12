@@ -430,6 +430,7 @@ put() { [ ! -d "$1" ] || die "$(rel "$1") isn't a file"; tmp="$1.tmp.$$"
     { rm -f "$tmp"; [ -z "$PUT_SIG" ] || put_sig_die; die "can't write $(rel "$1")"; }
   [ -z "$PUT_SIG" ] || { rm -f "$tmp"; put_sig_die; }
   if [ -n "$PUT_NEW" ]; then
+    if [ -e "$1.sig" ] || [ -L "$1.sig" ]; then rm -f "$tmp"; [ -z "$PUT_SIG" ] || put_sig_die; taken "$1.sig"; fi
     if land "$tmp" "$1"; then [ -z "${AD_IN_PLACE:-}" ] || { trap '' INT TERM HUP; PUT_SIG=""; }; rm -f "$tmp"
     else lr=$?; rm -f "$tmp"; [ -z "$PUT_SIG" ] || put_sig_die; [ "$lr" != 1 ] || taken "$1"; die "can't write $(rel "$1")"; fi
   else
@@ -1346,10 +1347,19 @@ send)
     [ ! -d "$M/inbox/$ME" ] || [ -w "$M/inbox/$ME" ] || die "can't write $(rel "$M/inbox/$ME")"; }
   for c in $consume; do [ -f "$M/inbox/$ME/$c" ] || die "not in your inbox: $c"; done
   # a reply keeps the thread's context (PROTOCOL.md section 5), read from the message it answers while that's still
-  # in your inbox; otherwise, and for a value that isn't a valid context, it's "general"
-  if [ -z "$ctx_set" ] && matches "$MSG_RE" "$reply" && [ -f "$M/inbox/$ME/$reply" ] && [ ! -L "$M/inbox/$ME/$reply" ]; then
-    no_link "$M/inbox/$ME" read
-    context=$(field context "$M/inbox/$ME/$reply"); matches "$NAME_RE" "$context" || context=""
+  # in your inbox; otherwise, and for a value that isn't a valid context, it's "general". If that entry is in your
+  # inbox and can't be read (or isn't a regular file), refuse rather than silently dropping the thread's context
+  if [ -z "$ctx_set" ] && matches "$MSG_RE" "$reply"; then
+    rp="$M/inbox/$ME/$reply"
+    if [ -L "$rp" ]; then no_link "$M/inbox/$ME" read; no_link "$rp" read
+    elif [ -f "$rp" ]; then
+      no_link "$M/inbox/$ME" read
+      cat -- "$rp" >/dev/null 2>&1 || die "can't read $(rel "$rp") (pass --context to send anyway)"
+      context=$(field context "$rp" 2>/dev/null); matches "$NAME_RE" "$context" || context=""
+    elif [ -e "$rp" ]; then
+      no_link "$M/inbox/$ME" read
+      die "$(rel "$rp") isn't a file (pass --context to send anyway)"
+    fi
   fi
   context="${context:-general}"
   stamp=$(date -u +%Y%m%dT%H%M%SZ)
@@ -1362,9 +1372,10 @@ send)
   used="$STATE/names/$STORE_ID/$ME"
   while { IFS= read -r us < "$used"; } 2>/dev/null && [ "$us" = "$stamp" ] &&
     grep -qxF -- "$to/$stamp-$ME-$topic.md" "$used"; do sleep 1; stamp=$(date -u +%Y%m%dT%H%M%SZ); done
-  # a name the store already has (another sender's whose name and topic join to it, or one this clone's leftover was
-  # moved to) gets the next second, once; a name taken then too stops the send, below
-  { [ -e "$M/inbox/$to/$stamp-$ME-$topic.md" ] || [ -L "$M/inbox/$to/$stamp-$ME-$topic.md" ]; } && { sleep 1; stamp=$(date -u +%Y%m%dT%H%M%SZ); }
+  # a name the store already has (another sender's whose name and topic join to it, an orphan .sig at that name, or one
+  # this clone's leftover was moved to) gets the next second, once; a name taken then too stops the send, below
+  nf="$M/inbox/$to/$stamp-$ME-$topic.md"
+  { [ -e "$nf" ] || [ -L "$nf" ] || [ -e "$nf.sig" ] || [ -L "$nf.sig" ]; } && { sleep 1; stamp=$(date -u +%Y%m%dT%H%M%SZ); }
   # holds orders one sender's records by their sent time, to the second, and on a tie a hold beats a release: a hold
   # or release waits for the next second after this sender's previous one in this store, so the two never tie.
   # ceiling: it knows only this machine's sends (a name has one live session) and an equal second, not a clock set
@@ -1382,6 +1393,7 @@ send)
     warn "can't record this send's file name in $used, so a send in the same second may reuse it; sending anyway"
   f="$M/inbox/$to/$stamp-$ME-$topic.md"
   { [ -e "$f" ] || [ -L "$f" ]; } && die "$(rel "$f") exists (one message per topic per second)"
+  { [ -e "$f.sig" ] || [ -L "$f.sig" ]; } && die "$(rel "$f").sig exists (one message per topic per second)"
   no_link "$f"; no_link "$M/inbox/$to/.keep"; [ -d "$M/inbox/$to" ] || [ ! -e "$M/inbox/$to" ] || die "$(rel "$M/inbox/$to") isn't a folder"
   mkdir -p "$M/inbox/$to"; paths=""
   [ -f "$M/inbox/$to/.keep" ] || { new_keep "$M/inbox/$to/.keep"; paths="$ROOT/inbox/$to/.keep"; }

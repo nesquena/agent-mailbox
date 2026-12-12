@@ -7587,6 +7587,41 @@ else
   chmod -R u+w "$NR"
   expect "and the message is delivered" 0 "^x$" block i2 norec
 fi
+# send --in-reply-to <msg> without --context refuses cleanly when <msg> in your inbox is unreadable, a folder, or a
+# symlink (never leaking awk stderr or silently falling back to context: general); passing --context overrides
+expect "seed message for in-reply-to hygiene" 0 "^sent" sh -c "echo hi | HOME='$W/home-i2' '$SH' '$CLI' send i1 reply-src - --context projx"
+rsrc=$(as i1 list | grep -- '-i2-reply-src\.md$' | tail -n 1); rsrcb=${rsrc##*/}
+chmod 000 "$T/store/$rsrc"
+if (cat "$T/store/$rsrc") >/dev/null 2>&1; then chmod 644 "$T/store/$rsrc"
+  sk "send --in-reply-to unreadable message refuses without leaking awk (chmod 000 doesn't stop this user)"
+else
+  out=$(echo ans | HOME="$W/home-i1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+    "$SH" "$CLI" send i2 reply-unr - --in-reply-to "$rsrcb" 2>&1); rc=$?
+  [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "can't read .*$rsrcb (pass --context to send anyway)" &&
+    ! printf '%s\n' "$out" | grep -qi 'awk:' && [ -z "$(ls "$T/store/mailbox/inbox/i2" | grep -- -reply-unr)" ] &&
+    ok "send --in-reply-to unreadable message refuses cleanly without leaking awk" ||
+    no "send --in-reply-to unreadable message didn't refuse cleanly (exit $rc)" "$out"
+  expect "send --in-reply-to unreadable message succeeds when --context is explicit" 0 "^sent" \
+    sh -c "echo ans | HOME='$W/home-i1' '$SH' '$CLI' send i2 reply-ctx - --in-reply-to '$rsrcb' --context custom"
+  expect "and carries the explicit context" 0 "^context: custom$" block i2 reply-ctx
+  chmod 644 "$T/store/$rsrc"
+fi
+mkdir -p "$T/store/mailbox/inbox/i1/20260101T000000Z-i2-reply-dir.md"
+out=$(echo ans | HOME="$W/home-i1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+  "$SH" "$CLI" send i2 reply-dir - --in-reply-to 20260101T000000Z-i2-reply-dir.md 2>&1); rc=$?
+[ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "isn't a file (pass --context to send anyway)" &&
+  [ -z "$(ls "$T/store/mailbox/inbox/i2" | grep -- -reply-dir)" ] &&
+  ok "send --in-reply-to non-file refuses cleanly" ||
+  no "send --in-reply-to non-file didn't refuse cleanly (exit $rc)" "$out"
+rmdir "$T/store/mailbox/inbox/i1/20260101T000000Z-i2-reply-dir.md"
+ln -s "$T/b" "$T/store/mailbox/inbox/i1/20260101T000000Z-i2-reply-sym.md"
+out=$(echo ans | HOME="$W/home-i1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+  "$SH" "$CLI" send i2 reply-sym - --in-reply-to 20260101T000000Z-i2-reply-sym.md 2>&1); rc=$?
+[ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "refusing to read through a symlink" &&
+  [ -z "$(ls "$T/store/mailbox/inbox/i2" | grep -- -reply-sym)" ] &&
+  ok "send --in-reply-to symlink refuses cleanly" ||
+  no "send --in-reply-to symlink didn't refuse cleanly (exit $rc)" "$out"
+rm -f "$T/store/mailbox/inbox/i1/20260101T000000Z-i2-reply-sym.md"
 }
 section send-stdin sec_send_stdin
 
@@ -9664,15 +9699,26 @@ if [ -n "$SSH" ]; then
     no "a send that was still signing overwrote the other's message" "$(cat "$T/a.out"; echo ---; cat "$f" 2>&1)"
   expect "and the kept message verifies" 0 "cl3-clob-g.md \[verified" as cl2 read
   # mixed: A signs and pauses at its message after its .sig landed, while B (the same name, with no key) sends unsigned
-  # in full: B's message lands beside A's .sig, then A finds the name taken and removes only its own .sig
+  # in full: B finds A's .sig already at that name and stops with 'exists'; A's signed pair lands whole and verifies
   race cl3 clob-x md AGENT_MAILBOX_KEY="$T/no-such-key"
   f="$T/store/mailbox/inbox/cl2/20260101T000000Z-cl3-clob-x.md"
-  grep -q from-b "$f" 2>/dev/null && [ ! -e "$f.sig" ] && lost "$T/a.out" && [ "$(tail -n 1 "$T/b.out")" = "exit 0" ] &&
-    ok "an unsigned send that lands while a signed one waits is kept, with no .sig beside it; the signed one stops" ||
+  grep -q from-a "$f" 2>/dev/null && [ -f "$f.sig" ] && lost "$T/b.out" && [ "$(tail -n 1 "$T/a.out")" = "exit 0" ] &&
+    ok "an unsigned send stops with 'exists' when a signed send's .sig already landed; the signed pair is kept" ||
     no "a mixed race left the wrong pair" "$(cat "$T/a.out"; echo ---; cat "$T/b.out"; echo ---; ls -A "$T/store/mailbox/inbox/cl2")"
+  expect "and the signed message verifies" 0 "cl3-clob-x.md \[verified" as cl2 read
   [ -z "$(ls -A "$T/store/mailbox/inbox/cl2" | grep '\.tmp\.')" ] && ok "and no temp file is left in the inbox" ||
     no "a race left temp files in the inbox" "$(ls -A "$T/store/mailbox/inbox/cl2")"
 fi
+# an unsigned send never lands beside an orphan .sig: on a pinned clock it refuses and leaves the orphan .sig alone
+printf 'stale sig\n' > "$T/store/mailbox/inbox/cl2/20260101T000000Z-cl1-orph.md.sig"
+out=$(printf 'unsigned\n' | HOME="$W/home-cl1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+  PATH="$T/cs:$PATH" "$SH" "$CLI" send cl2 orph - 2>&1); rc=$?
+[ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q 'orph\.md\.sig exists' &&
+  [ ! -e "$T/store/mailbox/inbox/cl2/20260101T000000Z-cl1-orph.md" ] &&
+  [ "$(cat "$T/store/mailbox/inbox/cl2/20260101T000000Z-cl1-orph.md.sig")" = "stale sig" ] &&
+  ok "unsigned send refuses when an orphan .sig sits at the target name, leaving the .sig alone" ||
+  no "unsigned send attached to or removed an orphan .sig (exit $rc)" "$out; $(ls -A "$T/store/mailbox/inbox/cl2")"
+rm -f "$T/store/mailbox/inbox/cl2/20260101T000000Z-cl1-orph.md.sig"
 # a send whose file name the store already has in this second (another sender's whose name and topic join to it, or
 # a message moved there) waits for the next second once, rather than failing (a dir store, where a file planted
 # lands at once)
@@ -9685,6 +9731,16 @@ out=$(echo hi | as da send db t1 - 2>&1); rc=$?
 [ "$rc" = 0 ] && [ "$(cat "$T/store/mailbox/inbox/db/$s1-da-t1.md")" = taken ] &&
   [ "$(ls "$T/store/mailbox/inbox/db/" | grep -c -- '-da-t1\.md$')" = 2 ] &&
   ok "a send whose name is taken in this second waits for the next one" || no "a send whose name was taken failed (exit $rc)" "$out"
+# same when only an orphan .sig sits at this second's name: unsigned send bumps to the next second and reads [unsigned]
+s0=$(date -u +%Y%m%dT%H%M%SZ); while [ "$(date -u +%Y%m%dT%H%M%SZ)" = "$s0" ]; do sleep 0.05; done
+s1=$(date -u +%Y%m%dT%H%M%SZ); printf 'stale\n' > "$T/store/mailbox/inbox/db/$s1-da-t2.md.sig"
+out=$(echo hi | as da send db t2 - 2>&1); rc=$?
+t2f=$(ls "$T/store/mailbox/inbox/db/" | grep -- '-da-t2\.md$' | tail -n 1)
+[ "$rc" = 0 ] && [ -n "$t2f" ] && [ "$t2f" != "$s1-da-t2.md" ] && [ ! -e "$T/store/mailbox/inbox/db/$s1-da-t2.md" ] &&
+  [ "$(cat "$T/store/mailbox/inbox/db/$s1-da-t2.md.sig")" = stale ] &&
+  as db read "$t2f" 2>&1 | grep -q '\[unsigned\]' &&
+  ok "an unsigned send whose name has an orphan .sig in this second waits for the next one and reads unsigned" ||
+  no "an unsigned send didn't avoid an orphan .sig in this second (exit $rc, got $t2f)" "$out; $(as db read "$t2f" 2>&1)"
 }
 section dir-name-race sec_dir_name_race dir
 
