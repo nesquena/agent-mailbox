@@ -9451,8 +9451,9 @@ if locale -a 2>/dev/null | grep -Eqx 'en_US\.(UTF-8|utf8)'; then
 else
   sk "non-UTF-8 byte under en_US.UTF-8 (locale en_US.UTF-8 not installed)"
 fi
-# a future status other than active|retired is preserved by update without --status, still refused on explicit
-# --status, and reported as "not active (status: S)" by need_active_me and doctor while retired keeps its wording
+# a future status other than active|retired is preserved by update without --status (or with an empty one), still
+# refused as an explicit --status value, and reported as "not active (status: S)" by need_active_me and doctor while
+# retired keeps its wording
 T="$W/future-status"; mkdir -p "$T"
 as fs1 setup --store "$T/store" --adapter dir --name fs1 >/dev/null
 as fs2 setup --store "$T/store" --adapter dir --name fs2 >/dev/null
@@ -9465,7 +9466,8 @@ grep -qx 'status: paused' "$T/store/mailbox/agents/fs1.md" && grep -qx 'about: k
   ok "record kept status: paused and updated about: kept" ||
   no "update without --status changed status or lost about" "$(cat "$T/store/mailbox/agents/fs1.md")"
 expect "update with explicit unknown --status is still refused" 1 "status is active or retired" as fs1 update --status paused
-expect "update with explicit empty --status is refused" 1 "status is active or retired" as fs1 update --status ""
+expect "update with explicit empty --status keeps a future status" 0 "^update: fs1 \(paused\)" as fs1 update --status ""
+expect "update with explicit empty --status keeps active" 0 "^update: fs2 \(active\)" as fs2 update --status ""
 expect "send as agent with future status says not active (status: paused)" 1 "not active \(status: paused\)" \
   sh -c "printf 'hi\n' | HOME='$W/home-fs1' XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= '$SH' '$CLI' send fs2 hi -"
 expect "watch as agent with future status says not active (status: paused)" 1 "not active \(status: paused\)" \
