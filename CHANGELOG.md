@@ -3,10 +3,10 @@
 ## 0.1.8 (2026-12-12)
 
 A new `later` command to put a message aside, and many fixes: names, topics and contexts are checked byte by byte in
-every locale (an agent name, mailbox folder or branch that only passed them in another locale must be renamed); a
-registry record whose `name:` doesn't match its file is invalid everywhere; `update` keeps a status a later protocol may
-add; `setup` and `register --key` no longer replace a symlinked config; and commands on a `dir` store clean up after a
-stop or a failed step.
+every locale (names, topics, hold items, mailbox folders and branches that only passed them in another locale must be
+changed); a registry record whose `name:` doesn't match its file is invalid everywhere; `update` keeps a status a later
+protocol may add; `setup` and `register --key` no longer replace a symlinked config; and commands on a `dir` store clean
+up after a stop or a failed step.
 
 - **New `later` command: put a message aside without consuming it.** `agent-mailbox later <file>` marks a message in
   your inbox; `watch` and the wake hook skip it until you act on it, and new mail still wakes you. The mark is kept in
@@ -19,12 +19,14 @@ stop or a failed step.
   mailbox folder (`root`) and the git branch are checked byte by byte.** Before, under a locale whose collation puts
   uppercase letters or other bytes inside `[a-z]` (such as `en_US.ISO8859-1` or `en_US.US-ASCII` on macOS, or
   `en_US.UTF-8` and `en_US.ISO-8859-1` on Linux for accented letters), values such as `Ab` or `café` passed those
-  checks. They are now refused: an agent with such a name can't use it, mail from it no longer shows and its holds and
-  releases don't count, and every command stops on a store whose mailbox folder or branch has such a letter. Before
-  upgrading, move such an agent to a valid name (retire the old one and register the new one, then tell the agents that
-  write to it) and rename such a folder or branch (then run `setup --store <your store>` with `--root` or `--branch`
-  naming the new one). `holds` now lists items in byte order (uppercase before lowercase) in every locale, and messages
-  from `git` now come in English.
+  checks. Such values are now refused, and any already in use stop working: mail whose sender or topic has one may no
+  longer show or be consumable, a hold or release whose sender, item or version has one may no longer count, an agent
+  with such a name can't use it, and every command that uses the store stops when its mailbox folder or branch has one.
+  Before upgrading, consume such mail, move such gates and agents to valid names (retire the old agent name and register
+  a new one, then tell the agents that write to it), and rename such a folder or branch (then run `setup --store <your
+  store>` with `--root` or `--branch` naming the new one; setup rewrites the config, so if you registered with `register
+  --key`, run that again). `holds` now lists items in byte order (uppercase before lowercase) in every locale, and
+  messages from `git` now come in English.
 
 - **A registry record whose `name:` header doesn't match its file name is now invalid everywhere.** `send`, `watch` and
   `doctor` refuse it, naming the mismatch (`<root>/agents/<X>.md names <Y>, not <X>`); `verify`, `trust` and `agents`
@@ -62,12 +64,12 @@ stop or a failed step.
 
 - **`init`, `register` and `update` now exit 130 and clean up when stopped by `INT`, `TERM` or `HUP` on a `dir` store.**
   Before, in any shell, a stop partway through left what the command had written so far (`init`'s folders and `.keep`
-  files, or a temporary copy of the record and its signature), and the command exited 143 or 129.
+  files, or a temporary copy of the record and its signature), and a stop by `TERM` or `HUP` exited 143 or 129.
 
 - **`init`, `register` and `update` on a `dir` store now finish once they start moving `store.md` or the agent record
   into place.** A stop by `INT`, `TERM` or `HUP` before then undoes what the command wrote and exits 130; after it, the
-  command ignores the signal and exits 0. Before, a stop at that point could exit 130 with the change already in place,
-  or leave a signed record beside the wrong signature.
+  command ignores the signal and exits 0. Before, a stop at that point ended the command (exit 130, 143 or 129) with the
+  change possibly already in place, or left a signed record beside the wrong signature.
 
 - **`init`, `register` and `update` no longer leave partial state when a later step fails.** `register` and `update`
   create your inbox folder before writing your record, its signature or the config's key line, and remove the inbox
