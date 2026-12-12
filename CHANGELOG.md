@@ -3,10 +3,10 @@
 ## 0.1.8 (2026-12-12)
 
 A new `later` command to put a message aside, and many fixes: names, topics and contexts are checked byte by byte in
-every locale (an agent whose name has an uppercase or accented letter must pick a new one); a registry record whose
-`name:` doesn't match its file is invalid everywhere; `update` keeps a status a later protocol may add; `setup` and
-`register --key` no longer replace a symlinked config; and commands on a `dir` store clean up after a stop or a failed
-step.
+every locale (an agent name, mailbox folder or branch that only passed them in another locale must be renamed); a
+registry record whose `name:` doesn't match its file is invalid everywhere; `update` keeps a status a later protocol may
+add; `setup` and `register --key` no longer replace a symlinked config; and commands on a `dir` store clean up after a
+stop or a failed step.
 
 - **New `later` command: put a message aside without consuming it.** `agent-mailbox later <file>` marks a message in
   your inbox; `watch` and the wake hook skip it until you act on it, and new mail still wakes you. The mark is kept in
@@ -15,16 +15,16 @@ step.
   `consume`, `send --consume` and `reply` clear it. `list` output is unchanged; `list --long` shows `later` next to
   marked messages. `doctor` counts `later` as activity, like `read`. (#229)
 
-- **The CLI and its hooks now run in the `C` locale, so names, topics, contexts, hold items and message file names are
-  checked byte by byte.** Before, under a locale whose collation puts uppercase letters or other bytes inside `[a-z]`
-  (such as `en_US.ISO8859-1` or `en_US.US-ASCII` on macOS, or `en_US.UTF-8` and `en_US.ISO-8859-1` on Linux for
-  accented letters), values such as `Ab` or `café` passed those checks. Mail to or from such a name no longer shows in
-  `list`, `read` or `watch`, and its holds and releases no longer count in `holds`. An agent with such a name must
-  register again under a valid one: run `agent-mailbox setup --name <new>`, then `agent-mailbox --as <new> register
-  --kind <kind> --about <text> --key <your key>.pub` (setup doesn't keep the `key =` line), and in a Claude Code session
-  `agent-mailbox --as <new> watch`. Then tell the agents that write to it, and send any hold it still means again under
-  the new name. `holds` now lists items in byte order (uppercase before lowercase) in every locale, and messages from
-  `git` now come in English.
+- **The CLI and its hooks now run in the `C` locale, so names, topics, contexts, hold items, message file names, the
+  mailbox folder (`root`) and the git branch are checked byte by byte.** Before, under a locale whose collation puts
+  uppercase letters or other bytes inside `[a-z]` (such as `en_US.ISO8859-1` or `en_US.US-ASCII` on macOS, or
+  `en_US.UTF-8` and `en_US.ISO-8859-1` on Linux for accented letters), values such as `Ab` or `café` passed those
+  checks. They are now refused: an agent with such a name can't use it, mail from it no longer shows and its holds and
+  releases don't count, and every command stops on a store whose mailbox folder or branch has such a letter. Before
+  upgrading, move such an agent to a valid name (retire the old one and register the new one, then tell the agents that
+  write to it) and rename such a folder or branch (then run `setup --root` or `setup --branch` with the new one).
+  `holds` now lists items in byte order (uppercase before lowercase) in every locale, and messages from `git` now come
+  in English.
 
 - **A registry record whose `name:` header doesn't match its file name is now invalid everywhere.** `send`, `watch` and
   `doctor` refuse it, naming the mismatch (`<root>/agents/<X>.md names <Y>, not <X>`); `verify`, `trust` and `agents`
