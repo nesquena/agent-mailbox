@@ -3,9 +3,10 @@
 ## 0.1.8 (2026-12-12)
 
 A new `later` command to put a message aside, and many fixes: names, topics and contexts are checked byte by byte in
-every locale; a registry record whose `name:` doesn't match its file is invalid everywhere; `update` keeps a status a
-later protocol may add; `setup` and `register --key` no longer replace a symlinked config; and commands on a `dir`
-store clean up after a stop or a failed step.
+every locale (an agent whose name has an uppercase or accented letter must pick a new one); a registry record whose
+`name:` doesn't match its file is invalid everywhere; `update` keeps a status a later protocol may add; `setup` and
+`register --key` no longer replace a symlinked config; and commands on a `dir` store clean up after a stop or a failed
+step.
 
 - **New `later` command: put a message aside without consuming it.** `agent-mailbox later <file>` marks a message in
   your inbox; `watch` and the wake hook skip it until you act on it, and new mail still wakes you. The mark is kept in
@@ -16,26 +17,27 @@ store clean up after a stop or a failed step.
 
 - **The CLI and its hooks now run in the `C` locale, so names, topics, contexts, hold items and message file names are
   checked byte by byte.** Before, under a locale whose collation puts uppercase letters or other bytes inside `[a-z]`
-  (such as `en_US.ISO8859-1` or `en_US.US-ASCII` on macOS, or `en_US.ISO-8859-1` on Linux for accented letters), values
-  such as `Ab` or `café` passed those checks. An agent set up with such a name must run `setup --name` again with a
-  valid one. `holds` now lists items in byte order (uppercase before lowercase) in every locale, and messages from `git`
-  now come in English.
+  (such as `en_US.ISO8859-1` or `en_US.US-ASCII` on macOS, or `en_US.UTF-8` and `en_US.ISO-8859-1` on Linux for
+  accented letters), values such as `Ab` or `café` passed those checks. An agent set up with such a name must pick a
+  valid one: run `setup --name <new>`, then `register --key <your key>.pub` (setup doesn't keep the `key =` line), and
+  tell the agents that write to it; mail already sent to the old name no longer shows. `holds` now lists items in byte
+  order (uppercase before lowercase) in every locale, and messages from `git` now come in English.
 
 - **A registry record whose `name:` header doesn't match its file name is now invalid everywhere.** `send`, `watch` and
   `doctor` refuse it, naming the mismatch (`<root>/agents/<X>.md names <Y>, not <X>`); `verify`, `trust` and `agents`
   don't treat its `key:` as usable, and mail from that agent reads `nokey` in `read`, `reply` and `holds` (on a store
-  that requires signatures, its holds and releases stop counting). `<X>` can run `update` to rewrite the record with
+  that requires signatures, its holds and releases block the gate for a reader that pinned that agent's key, and stop
+  counting for one that didn't). `<X>` can run `update` to rewrite the record with
   `name: <X>` when the record has no key or carries `<X>`'s own key; when it names a key this machine can't confirm,
   `update` refuses, and `send`, `watch` and `doctor` say what to check instead of suggesting `update`. A record with
-  CRLF line endings or an unclosed header now reports that its header can't be read (instead of `names <none>`), and a
-  `name:` line that differs only by spaces around the name says so (instead of `names rx, not rx`).
+  CRLF line endings or an unclosed header now reports that its header can't be read (before, the agent read as retired
+  or not active), and a `name:` line with a space before or after the name, which was accepted before, now fails with a
+  message saying so.
 
 - **A registry status other than `active` or `retired` (one a later protocol version may add) is now kept by `update`
   and reported by name.** `update` without `--status`, or with an empty one, keeps the record's status (a `--status`
-  value must still be `active` or `retired`), and `send`, `watch` and `doctor` say `not active (status: <status>)`
-  instead of calling the agent retired. `doctor` also prints a mismatched record name escaped in every shell; before,
-  a name holding a backslash sequence could come out raw or cut short in shells whose `echo` reads backslashes, such as
-  `dash` and macOS's `/bin/sh`.
+  value must still be `active` or `retired`), and for your own record `send`, `watch` and `doctor` say `not active
+  (status: <status>)` instead of calling you retired.
 
 - **`setup` and `register --key` now refuse a config file that is a symlink or isn't a regular file, instead of
   replacing it, and `register --key` refuses a config it can't read.** Before, a symlinked config was replaced by a
@@ -48,23 +50,22 @@ store clean up after a stop or a failed step.
 - **`setup` now refuses a bad root (such as `../x`, `.git/x` or a part starting with `-`) or an unknown or malformed
   adapter before writing the config, with the error `init` gives, and leaves an existing config as it was.** This
   covers a value already in the config or set by `AGENT_MAILBOX_ROOT` or `AGENT_MAILBOX_ADAPTER`, as well as `--root`
-  and `--adapter`; pass `--root` or `--adapter` to replace it. An empty `--root ""` or `--adapter ""` still selects the
-  default.
+  and `--adapter`; pass `--root` or `--adapter` to replace a config value, or unset the variable. An empty `--root ""`
+  or `--adapter ""` still selects the default.
 
 - **`watch` in a Claude Code session now warns when no config path is set** (no `HOME`, `XDG_CONFIG_HOME` or
   `AGENT_MAILBOX_CONFIG`, or `--config ""`). The wake hook then re-arms the watch without `--config`, so it uses the
   default config, if any, and Claude Code's own environment, which can name another store. The watch still starts; pass
   `--config` with a config file that names the store to make the warning go away.
 
-- **`init`, `register` and `update` on a `dir` store now finish once they start moving `store.md` or the agent record
-  into place.** A stop by `INT`, `TERM` or `HUP` before then still undoes what the command wrote and exits 130; after
-  it, the command ignores the signal and exits 0. Before, a stop at that point could exit 130 with the change already in
-  place, leave a store that `init` couldn't set up again, or leave a signed record beside the wrong signature.
-
 - **`init`, `register` and `update` now exit 130 and clean up when stopped by `INT`, `TERM` or `HUP` on a `dir` store.**
-  Before, in shells that skip the exit cleanup on a stop signal (such as `dash`, Debian's and Ubuntu's `/bin/sh`), a
-  stop partway through left behind the folders and `.keep` files the command had just made, and the command exited 143
-  or 129.
+  Before, in any shell, a stop partway through left what the command had written so far (`init`'s folders and `.keep`
+  files, or a temporary copy of the record and its signature), and the command exited 143 or 129.
+
+- **`init`, `register` and `update` on a `dir` store now finish once they start moving `store.md` or the agent record
+  into place.** A stop by `INT`, `TERM` or `HUP` before then undoes what the command wrote and exits 130; after it, the
+  command ignores the signal and exits 0. Before, a stop at that point could exit 130 with the change already in place,
+  or leave a signed record beside the wrong signature.
 
 - **`init`, `register` and `update` no longer leave partial state when a later step fails.** `register` and `update`
   create your inbox folder before writing your record, its signature or the config's key line, and remove the inbox
@@ -109,7 +110,7 @@ store clean up after a stop or a failed step.
   means `general`.
 
 - **`verify` and `trust <name>` now refuse a mailbox whose `store.md` is missing, unclosed, has no valid protocol or
-  names a newer one, as other commands do.** A protocol version must be a positive integer without a leading zero.
+  names a newer one, as other commands do.** Every command now refuses a `protocol` of `0` or one with a leading zero.
 
 - **`send`, `setup`, `register` and `update` now report an unknown option or an extra argument as `unknown option ...`
   instead of `... needs a value`, and `send` gives the "goes before the command" message for a misplaced `--as` or
