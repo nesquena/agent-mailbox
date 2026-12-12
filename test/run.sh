@@ -9551,12 +9551,53 @@ if [ -n "$SSH" ]; then
   [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "can't confirm as yours" && grep -qx 'name: ry' "$T/store/mailbox/agents/rx2.md" &&
     ok "update refuses to rewrite a mismatched record naming a key this machine can't confirm" ||
     no "update adopted another agent's key on mismatched record (exit $rc)" "$out; $(cat "$T/store/mailbox/agents/rx2.md")"
+  # bad_record_hint: own key suggests update, another agent's key refuses update, passphrase key missing .pub says restore .pub
+  cp "$T/store/mailbox/agents/rx.md" "$T/rx.korig"
+  sed 's/^name: rx$/name: ry/' "$T/rx.korig" > "$T/store/mailbox/agents/rx.md"
+  expect "doctor suggests update when mismatched record names this machine's key" 1 "agents/rx\.md names ry, not rx: run 'update' to fix it" as rx doctor
+  expect "doctor refuses update when mismatched record names another agent's key" 1 "agents/rx\.md names ry, not rx: the record names a key this machine can't confirm as yours" \
+    env HOME="$W/home-ry" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+      AGENT_MAILBOX_KEY="$W/home-ry/.config/agent-mailbox/keys/ry" "$SH" "$CLI" --as rx doctor
+  ssh-keygen -q -t ed25519 -N secret -f "$T/rxpp" >/dev/null 2>&1
+  pppub=$(cut -d' ' -f1,2 "$T/rxpp.pub"); rm -f "$T/rxpp.pub"
+  awk -v k="$pppub" '/^key:/ { print "key: " k; next } { print }' "$T/store/mailbox/agents/rx.md" > "$T/rx.pp" && mv "$T/rx.pp" "$T/store/mailbox/agents/rx.md"
+  expect "doctor with passphrase key missing .pub tells owner how to restore .pub" 1 \
+    "can't read the public half of .*rxpp.*ssh-keygen -y -f .*rxpp > .*rxpp\.pub.*run 'update'" \
+    env HOME="$W/home-rx" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+      AGENT_MAILBOX_KEY="$T/rxpp" "$SH" "$CLI" doctor
+  mv "$T/rx.korig" "$T/store/mailbox/agents/rx.md"
 fi
-# failure 2: a trailing space or CR on name: doesn't contradict itself ("names rx, not rx")
+# bad_record_hint: keyless record on non-strict store suggests update; keyless record on strict store says remove and register with a key
+as rxk setup --store "$T/store" --adapter dir --name rxk >/dev/null
+as rxk register --kind t --about rxk --no-key >/dev/null
+sed 's/^name: rxk$/name: ry/' "$T/store/mailbox/agents/rxk.md" > "$T/rxk.bad" && mv "$T/rxk.bad" "$T/store/mailbox/agents/rxk.md"
+expect "doctor suggests update for keyless mismatched record on non-strict store" 1 "agents/rxk\.md names ry, not rxk: run 'update' to fix it" as rxk doctor
+TS="$W/rec-name-strict"; mkdir -p "$TS"
+as rxs setup --store "$TS/store" --adapter dir --name rxs >/dev/null
+as rxs init --require-signatures >/dev/null
+mkdir -p "$TS/store/mailbox/agents"
+printf -- '---\nname: other\nkind: t\nabout: x\nruns_on: \nwatch: \nstatus: active\nkey: \nregistered: 2026-01-01T00:00:00Z\n---\n' > "$TS/store/mailbox/agents/rxs.md"
+out=$(as rxs doctor 2>&1); rc=$?
+[ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "this store requires signatures and the record has no key; remove .*agents/rxs\.md from the store and run 'register' with a key" &&
+  ! printf '%s\n' "$out" | grep -q "run 'update' to fix it" &&
+  ok "doctor on strict store doesn't suggest update for keyless mismatched record" ||
+  no "doctor on strict store gave wrong hint for keyless mismatched record (exit $rc)" "$out"
+# failure 2: leading/trailing spaces, tabs, or invisible characters on name: don't contradict themselves ("names rx, not rx")
 cp "$T/store/mailbox/agents/rx.md" "$T/rx.orig"
 sed 's/^name: rx$/name: rx /' "$T/rx.orig" > "$T/store/mailbox/agents/rx.md"
-expect "send to agent with trailing space on name: reports exact-name mismatch" 1 "name: line isn't exactly rx \(a trailing space or carriage return\)" \
+expect "send to agent with trailing space on name: reports exact-name mismatch" 1 "name: line isn't exactly rx \(extra spaces or tabs\)" \
   sh -c "printf 'hi\n' | HOME='$W/home-ry' XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= '$SH' '$CLI' send rx sp -"
+sed 's/^name: rx$/name:  rx/' "$T/rx.orig" > "$T/store/mailbox/agents/rx.md"
+expect "doctor with leading space on name: reports extra spaces or tabs, not trailing" 1 "name: line isn't exactly rx \(extra spaces or tabs\)" as rx doctor
+tab=$(printf '\t')
+sed "s/^name: rx\$/name: ${tab}rx/" "$T/rx.orig" > "$T/store/mailbox/agents/rx.md"
+expect "doctor with leading tab on name: reports extra spaces or tabs" 1 "name: line isn't exactly rx \(extra spaces or tabs\)" as rx doctor
+awk '/^name:/ { printf "name: rx\302\240\n"; next } { print }' "$T/rx.orig" > "$T/store/mailbox/agents/rx.md"
+expect "doctor with trailing NBSP on name: reports invisible characters, not 'names rx, not rx'" 1 \
+  "name: line isn't exactly rx \(extra spaces or invisible characters\)" as rx doctor
+awk '/^name:/ { printf "name: rx\342\200\213\n"; next } { print }' "$T/rx.orig" > "$T/store/mailbox/agents/rx.md"
+expect "doctor with trailing ZWSP on name: reports invisible characters, not 'names rx, not rx'" 1 \
+  "name: line isn't exactly rx \(extra spaces or invisible characters\)" as rx doctor
 cr=$(printf '\r')
 sed "s/^name: rx\$/name: rx$cr/" "$T/rx.orig" > "$T/store/mailbox/agents/rx.md"
 out=$(printf 'hi\n' | HOME="$W/home-ry" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$SH" "$CLI" send rx cr - 2>&1); rc=$?
