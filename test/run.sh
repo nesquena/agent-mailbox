@@ -10107,6 +10107,60 @@ out=$(run_dpid dw2 "$T/rmbin" "$T/p4" send dw1 sc-ans "$T/m" --consume "$m2" 2>&
   no "dir: send --consume TERMed before consume split or failed silently (exit $rc)" "$out"
 expect "and dw2's consumed message is gone" 3 "no mail for dw2" as dw2 list
 expect "and dw1 received sc-ans" 0 "-dw2-sc-ans\.md$" as dw1 list
+# 7. read (and sibling temp-dir commands: list --long, sent, holds) remove their tmp.<cmd>.<pid> folder on TERM while
+# preserving signal exit codes (143 on dir, 130 on git)
+clean_inboxes
+as dw1 send dw2 tmp-clean "$T/m" --hold "item/x 1" >/dev/null 2>&1
+REAL_CAT=$(command -v cat)
+mkdir -p "$T/slowcat"
+cat > "$T/slowcat/cat" <<EOF
+#!/bin/sh
+case "\$*" in (*"/inbox/dw2/"*tmp-clean*)
+  if [ ! -e "\$CAT_PID_FILE" ]; then
+    echo "\$\$" > "\$CAT_PID_FILE"
+    exec sleep 10
+  fi ;;
+esac
+exec '$REAL_CAT' "\$@"
+EOF
+chmod +x "$T/slowcat/cat"
+check_tmp_term() {
+  desc=$1 who=$2 pref=$3 want_rc=$4; shift 4
+  rm -f "$T/catpid"
+  ( HOME="$W/home-$who" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+      CAT_PID_FILE="$T/catpid" PATH="$T/slowcat:$PATH" exec "$SH" "$CLI" "$@" ) >/dev/null 2>&1 & rp=$!
+  i=0; while [ ! -s "$T/catpid" ] && [ $i -lt 100 ]; do sleep 0.05; i=$((i+1)); done
+  cpid=$(cat "$T/catpid" 2>/dev/null)
+  kill -TERM "$rp" ${cpid:+"$cpid"} 2>/dev/null || :
+  wait "$rp"; rc=$?
+  left=$(ls -d "$W/home-$who/.local/state/agent-mailbox/$pref".* 2>/dev/null)
+  [ -n "$cpid" ] && [ "$rc" = "$want_rc" ] && [ -z "$left" ] &&
+    ok "$desc" || no "$desc (rc=$rc want=$want_rc cpid=${cpid:-none} left=$left)"
+}
+check_tmp_term "dir: read stopped by TERM cleans up tmp.read.* and exits 143" dw2 tmp.read 143 read
+check_tmp_term "dir: list --long stopped by TERM cleans up tmp.list.* and exits 143" dw2 tmp.list 143 list --long
+check_tmp_term "dir: sent stopped by TERM cleans up tmp.sent.* and exits 143" dw1 tmp.sent 143 sent
+check_tmp_term "dir: holds stopped by TERM cleans up tmp.holds.* and exits 143" dw2 tmp.holds 143 holds
+git init --bare -q -b main "$T/gstore.git"
+as dwg setup --store "$T/gstore.git" --adapter git --name dwg >/dev/null
+as dwg init >/dev/null
+as dwg register --kind t --about t --no-key >/dev/null
+as dwg send dwg tmp-clean "$T/m" >/dev/null 2>&1
+cat > "$T/slowcat/cat" <<EOF
+#!/bin/sh
+case "\$*" in (*"/inbox/dwg/"*tmp-clean*)
+  if [ ! -e "\$CAT_PID_FILE" ]; then
+    echo "\$\$" > "\$CAT_PID_FILE"
+    exec sleep 10
+  fi ;;
+esac
+exec '$REAL_CAT' "\$@"
+EOF
+chmod +x "$T/slowcat/cat"
+check_tmp_term "git: read stopped by TERM cleans up tmp.read.* and exits 130" dwg tmp.read 130 read
+[ -z "$(ls "$W/home-dwg/.local/state/agent-mailbox/locks/"*/lock 2>/dev/null)" ] &&
+  ok "git: read stopped by TERM also releases its clone lock" ||
+  no "git: read stopped by TERM left its clone lock behind"
 }
 section dir-interrupted-write sec_dir_interrupted_write dir
 sec_second_watcher() {

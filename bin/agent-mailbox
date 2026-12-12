@@ -770,6 +770,25 @@ keep_pin() { [ -n "$2" ] || die "can't work out the fingerprint of $3 (is sha256
   { rm -f "$kp_t" && ( trap '' XFSZ; set -C; printf '%s\n' "$2" > "$kp_t" ) >/dev/null 2>&1 && plain "$kp_t" &&
     mv -f "$kp_t" "$1" 2>/dev/null; } ||
     { rm -f "$kp_t"; die "can't record $3 ($1): check that the state folder can be written${4:+; $4}"; }; }
+# tmp_trap <dir> / tmp_untrap: remove a command's private temp folder on every exit (normal, die, or INT/TERM/HUP),
+# keeping ad_unlock and each adapter's signal exit code (130 under git's lock, native signal death otherwise)
+TMP_DIR=""
+tmp_trap() {
+  TMP_DIR=$1
+  trap '[ -z "$TMP_DIR" ] || rm -rf "$TMP_DIR"; ad_unlock' EXIT
+  if [ -n "${AD_LOCK:-}" ]; then trap 'trap "" INT TERM HUP; exit 130' INT TERM HUP
+  else
+    trap '[ -z "$TMP_DIR" ] || rm -rf "$TMP_DIR"; ad_unlock; trap - EXIT INT; kill -INT $$' INT
+    trap '[ -z "$TMP_DIR" ] || rm -rf "$TMP_DIR"; ad_unlock; trap - EXIT TERM; kill -TERM $$' TERM
+    trap '[ -z "$TMP_DIR" ] || rm -rf "$TMP_DIR"; ad_unlock; trap - EXIT HUP; kill -HUP $$' HUP
+  fi
+}
+tmp_untrap() {
+  [ -z "$TMP_DIR" ] || rm -rf "$TMP_DIR"; TMP_DIR=""
+  trap ad_unlock EXIT
+  if [ -n "${AD_LOCK:-}" ]; then trap 'exit 130' INT TERM HUP
+  else trap - INT TERM HUP; fi
+}
 # copy_in <to> <what> <command...>: the command's output (a message or its .sig, from the store) into <to>, a file in
 # this run's temp folder in the state folder: 0 when it's there; 1 when the source has none (the command, run again
 # with its output thrown away, exits 1, as ad_show does only for a file that isn't there). A copy that fails while its
@@ -1444,7 +1463,7 @@ list)
   # it can be passed to read; from, topic and sent are bounded by their patterns). Each message goes to awk as six
   # lines (path, from, topic, sent, needs, and ok, bad or mismatch), so no header value can shift another; a header
   # that isn't plain (hdr_ok) is read as no values
-  rt="$STATE/tmp.list.$$"; mkdir -p "$rt" || die "can't create $rt"
+  rt="$STATE/tmp.list.$$"; tmp_trap "$rt"; mkdir -p "$rt" || die "can't create $rt"
   rows=$(printf '%s\n' "$mail" | while IFS= read -r p; do [ -n "$p" ] || continue
     copy_in "$rt/m" "$(rel "$p")" cat -- "$p" ||
       { ! there "$p" || die "can't read $(rel "$p") (consume it to list the rest)"; continue; }
@@ -1456,8 +1475,8 @@ list)
       matches "$NAME_RE" "$tp" || tp=""
       printf '%s\n%s\n%s\n%s\n%s\n%s\n' "$(rel "$p")" "$fr" "$tp" "$s" "$(field needs "$rt/m" | LC_ALL=C sed "$CAP")" "$mk"
     else printf '%s\n\n\n?\n\nbad\n' "$(rel "$p")"; fi
-  done) || { rm -rf "$rt"; exit 1; }
-  rm -rf "$rt"
+  done) || exit 1
+  tmp_untrap
   [ -n "$rows" ] || no_mail "$(filter_note)"
   [ -n "$long" ] || { printf '%s\n' "$rows" | clean; exit; }
   printf '%s\n' "$rows" | LAT=" $lat " LC_ALL=C awk -v now="$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$AGE_AWK"'
@@ -1477,7 +1496,7 @@ sent)
   # isn't plain (hdr_ok) is marked bad, with none of its values parsed
   no_link "$M/inbox" read
   listable "$M/inbox"
-  st_t="$STATE/tmp.sent.$$"; mkdir -p "$st_t" || die "can't create $st_t"
+  st_t="$STATE/tmp.sent.$$"; tmp_trap "$st_t"; mkdir -p "$st_t" || die "can't create $st_t"
   rows=$(for d in "$M"/inbox/*; do r=${d##*/}
       [ -z "$to" ] || [ "$r" = "$to" ] || continue
       [ -d "$d" ] && matches "$NAME_RE" "$r" || continue
@@ -1497,8 +1516,8 @@ sent)
           printf '%s %s %s ? bad \n' "$b" "$(rel "$p")" "$r"
         fi
       done || echo '!'
-    done) || { rm -rf "$st_t"; exit 1; }
-  rm -rf "$st_t"
+    done) || exit 1
+  tmp_untrap
   [ -z "$rows" ] || rows=$(printf '%s\n' "$rows" | LC_ALL=C sort)
   case "$NL$rows$NL" in (*"$NL!$NL"*) exit 1 ;; esac
   [ -n "$rows" ] || { echo "no mail from $ME waiting${to:+ for $to}"; exit 3; }
@@ -1526,7 +1545,7 @@ read)
   for b in $ids; do case "$NL$ib$NL" in (*"$NL$M/inbox/$ME/$b$NL"*) ;; (*) die "not in your inbox: $b" ;; esac; done
   # each message is read once, into a private copy (with its .sig), and verified, read and shown from that copy, so a
   # file swapped in the store meanwhile can't be shown under another's status; the filters are checked on that copy too
-  rt="$STATE/tmp.read.$$"; mkdir -p "$rt" || die "can't create $rt"
+  rt="$STATE/tmp.read.$$"; tmp_trap "$rt"; mkdir -p "$rt" || die "can't create $rt"
   # (a sender's record it can't read stops read too, saying how to read the rest, as for a message it can't read. RH is
   # set inside this $(...) only, so a stop after it, as no_mail's on your own record, says nothing of messages)
   shown=$(RH=" (consume its message, or pass --except, to read the rest)"; printf '%s\n' "$ib" | while IFS= read -r p; do [ -n "$p" ] || continue
@@ -1567,9 +1586,9 @@ read)
     # printable ASCII: tabs, other controls and non-ASCII bytes all count, so no invisible character can hide what comes
     # first) is indented; a last line without its newline gets one, and each message ends with its own marker
     clean 's/^[^ -~]*=/ &/' < "$rt/m"; [ -z "$(tail -c 1 < "$rt/m" | tr '\000' x)" ] || echo; printf '===== end %s\n\n' "$(rel "$p")"
-  done) || { rm -rf "$rt"; exit 1; }
+  done) || exit 1
   # (the loop's own status: each message ends with a printf, or a continue, so only a stop in it is a failure)
-  rm -rf "$rt"
+  tmp_untrap
   # (when this name last read its mail here, for doctor: mail a watcher reported and nothing read since may mean the
   # agent didn't wake)
   rec_put "$STATE/run/$ME@$STORE_ID.activity" last_read "$(date +%s)"
@@ -1713,7 +1732,7 @@ holds)
   strict=""; require_sigs && strict=1
   # (an inbox that can't be read stops holds, saying so, rather than reading as one with no records)
   inbox_ok "$ME"
-  tmpd="$STATE/tmp.holds.$$"; mkdir -p "$tmpd" || die "can't create $tmpd"
+  tmpd="$STATE/tmp.holds.$$"; tmp_trap "$tmpd"; mkdir -p "$tmpd" || die "can't create $tmpd"
   # every message ever delivered to you that may carry a hold or release, in delivery order (consumed mail
   # included): <ref> <path>. The pattern lets an adapter skip the rest; each record is still checked below. Files in
   # a subfolder of the inbox aren't messages (PROTOCOL.md section 2), as for read and list.
@@ -1765,10 +1784,10 @@ holds)
       [ -z "$strict" ] || [ "$v" = verified ] || { { [ "$kind" = hold ] || [ "$kind" = malformed ]; } && { [ "$v" = changed ] ||
         { [ "$v" = nokey ] && there "$STATE/pins/$STORE_ID/$from"; }; }; } || continue
       echo "$sent $kind $rec $from $(basename "$p") $v"
-    done) || { rm -rf "$tmpd"; exit 1; }
+    done) || exit 1
   # (as in read: each record ends with an echo or a continue, so only a stop in the loop fails it, and holds never
   # decides on the records before it)
-  rm -rf "$tmpd"
+  tmp_untrap
   case "$NL$records$NL" in (*"$NL!$NL"*) die "can't read this store's full, latest history (check that the store is reachable), so holds can't decide" ;; esac
   # an adapter that doesn't keep every version (or doesn't say) lists only current mail: say so, then decide as usual,
   # since a store without history is a choice (adapters/README.md)
