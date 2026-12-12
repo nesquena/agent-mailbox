@@ -459,7 +459,7 @@ plain() { for pf; do [ -f "$pf" ] && [ ! -L "$pf" ] || return 1; done; }
 # (its caller removes what it wrote first)
 set_cfg() {
   [ -n "$CONFIG" ] || { warn "no config path (set AGENT_MAILBOX_CONFIG, XDG_CONFIG_HOME or HOME, or pass --config)"; return 1; }
-  [ ! -L "$CONFIG" ] || { warn "$CONFIG is a symlink; pass its target file with --config or AGENT_MAILBOX_CONFIG"; return 1; }
+  [ ! -L "$CONFIG" ] || { warn "$CONFIG is a symlink; pass its target file with --config or AGENT_MAILBOX_CONFIG, or replace the link with a copy of its target"; return 1; }
   [ ! -e "$CONFIG" ] || [ -f "$CONFIG" ] || { warn "$CONFIG isn't a file"; return 1; }
   one_line "$1" "$2"; mkdir -p "$(dirname "$CONFIG")" || { warn "can't create $(dirname "$CONFIG")"; return 1; }
   rest=""
@@ -943,6 +943,8 @@ setup)
   [ -z "$root" ] || root_ok "$root" || die "root must be a relative path of letters, digits, '.', '_' and '-' (no part '..' or '.git' in any case, or starting with '-'), not '$root'"
   [ -z "$branch" ] || branch_ok "$branch" || die "bad branch name '$branch': pass --branch <name>"
   [ -n "$CONFIG" ] || die "no config path (set AGENT_MAILBOX_CONFIG, XDG_CONFIG_HOME or HOME, or pass --config)"
+  [ ! -L "$CONFIG" ] || die "$CONFIG is a symlink; pass its target file with --config or AGENT_MAILBOX_CONFIG, or replace the link with a copy of its target"
+  [ ! -e "$CONFIG" ] || [ -f "$CONFIG" ] || die "$CONFIG isn't a file"
   mkdir -p "$(dirname "$CONFIG")" || die "can't create $(dirname "$CONFIG")"
   put "$CONFIG" "$(printf '# agent-mailbox config (one key = value per line)\nstore = %s\nadapter = %s\nroot = %s\nbranch = %s\n%s' \
     "$store" "$adapter" "$root" "$branch" "${name:+name = $name

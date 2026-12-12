@@ -8018,11 +8018,50 @@ if [ -n "$SSH" ]; then
       AGENT_MAILBOX_CONFIG="$T/sgl-link.cfg" AGENT_MAILBOX_NAME= AGENT_MAILBOX_LIB="$ROOTDIR/adapters" \
       "$SH" "$CLI" register --kind t --about t --key "$T/k-sgk.pub" 2>&1); rc=$?
     [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "is a symlink" &&
+      printf '%s\n' "$out" | grep -q "or replace the link with a copy of its target" &&
       printf '%s\n' "$out" | grep -q "couldn't be updated with the key, so nothing was registered" &&
       [ -L "$T/sgl-link.cfg" ] && ! grep -q '^key[[:space:]]*=' "$T/sgl-target.cfg" &&
       [ -z "$(ls -A "$T/sig-sgn/mailbox/agents" | grep '^sgl0\.')" ] && [ ! -e "$T/sig-sgn/mailbox/inbox/sgl0" ] &&
       ok "register --key refuses a symlinked config, keeps the link intact, and registers nothing" ||
       no "register --key replaced a symlinked config or left store files (exit $rc)" "$out; link=$(ls -ld "$T/sgl-link.cfg" 2>&1)"
+    # setup refuses a symlinked config (keeping the link and target intact) and a non-regular-file (FIFO) config
+    printf 'store = /x\n' > "$T/setup-sym-target.cfg"
+    ln -s "$T/setup-sym-target.cfg" "$T/setup-sym-link.cfg"
+    out=$(HOME="$W/home-sgl0" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_CONFIG="$T/setup-sym-link.cfg" \
+      AGENT_MAILBOX_NAME= AGENT_MAILBOX_LIB="$ROOTDIR/adapters" \
+      "$SH" "$CLI" setup --store "$T/sig-sgn" --adapter dir --name sgsym 2>&1); rc=$?
+    [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "is a symlink" &&
+      printf '%s\n' "$out" | grep -q "or replace the link with a copy of its target" &&
+      [ -L "$T/setup-sym-link.cfg" ] && [ "$(cat "$T/setup-sym-target.cfg")" = "store = /x" ] &&
+      ok "setup refuses a symlinked config and leaves the link and target untouched" ||
+      no "setup replaced a symlinked config or changed its target (exit $rc)" "$out; link=$(ls -ld "$T/setup-sym-link.cfg" 2>&1)"
+    mkfifo "$T/setup-fifo.cfg"
+    out=$(HOME="$W/home-sgl0" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_CONFIG="$T/setup-fifo.cfg" \
+      AGENT_MAILBOX_NAME= AGENT_MAILBOX_LIB="$ROOTDIR/adapters" \
+      "$SH" "$CLI" setup --store "$T/sig-sgn" --adapter dir --name sgfifo 2>&1); rc=$?
+    [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "isn't a file" && [ -p "$T/setup-fifo.cfg" ] &&
+      ok "setup refuses a FIFO config and leaves the FIFO intact" ||
+      no "setup overwrote a FIFO config (exit $rc)" "$out; fifo=$(ls -ld "$T/setup-fifo.cfg" 2>&1)"
+    # set_cfg refuses non-regular-file configs (FIFO and directory), registering nothing and leaving them untouched
+    mkfifo "$T/cfg-fifo"
+    out=$(HOME="$W/home-sgf1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+      AGENT_MAILBOX_CONFIG="$T/cfg-fifo" AGENT_MAILBOX_STORE="$T/sig-sgn" AGENT_MAILBOX_ADAPTER=dir \
+      AGENT_MAILBOX_NAME=sgf1 AGENT_MAILBOX_LIB="$ROOTDIR/adapters" \
+      "$SH" "$CLI" register --kind t --about t --key "$T/k-sgk.pub" 2>&1); rc=$?
+    [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "isn't a file" && [ -p "$T/cfg-fifo" ] &&
+      [ -z "$(ls -A "$T/sig-sgn/mailbox/agents" | grep '^sgf1\.')" ] && [ ! -e "$T/sig-sgn/mailbox/inbox/sgf1" ] &&
+      ok "register --key refuses a FIFO config and leaves no record or inbox" ||
+      no "register --key overwrote a FIFO config or left store files (exit $rc)" "$out; fifo=$(ls -ld "$T/cfg-fifo" 2>&1)"
+    mkdir -p "$T/cfg-dir"
+    out=$(HOME="$W/home-sgd1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+      AGENT_MAILBOX_CONFIG="$T/cfg-dir" AGENT_MAILBOX_STORE="$T/sig-sgn" AGENT_MAILBOX_ADAPTER=dir \
+      AGENT_MAILBOX_NAME=sgd1 AGENT_MAILBOX_LIB="$ROOTDIR/adapters" \
+      "$SH" "$CLI" register --kind t --about t --key "$T/k-sgk.pub" 2>&1); rc=$?
+    [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "isn't a file" && [ -d "$T/cfg-dir" ] &&
+      [ -z "$(ls -A "$T/cfg-dir")" ] &&
+      [ -z "$(ls -A "$T/sig-sgn/mailbox/agents" | grep '^sgd1\.')" ] && [ ! -e "$T/sig-sgn/mailbox/inbox/sgd1" ] &&
+      ok "register --key refuses a directory config and leaves no record, inbox or temp file" ||
+      no "register --key wrote into a directory config or left store files (exit $rc)" "$out; dir=$(ls -A "$T/cfg-dir" 2>&1)"
     # when set_cfg fails after another register wrote the same name meanwhile, inb_undo leaves that other record alone
     awk '
       /\[ -z "\$newkey" \] \|\| set_cfg key "\$newkey"/ { print "  echo \"name: other\" > \"$rec\""; print; next }
