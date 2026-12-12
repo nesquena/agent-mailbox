@@ -1131,7 +1131,7 @@ register|update)
               for (i in k) known[k[i]] = 1; opt["human"] = opt["env"] = opt["groups"] = 1 }
       function out(f) { if (!(f in opt) || ENVIRON["F_" f] != "") print f ": " ENVIRON["F_" f] }
       NR == 1 { if ($0 != "---") exit 2; print; next }
-      !closed && $0 == "---" { for (i = 1; i <= 11; i++) if (!(k[i] in done)) out(k[i])
+      !closed && $0 == "---" { for (i = 1; i <= 11; i++) if (!(k[i] in done) && (k[i] != "status" || ENVIRON["F_status"] != "")) out(k[i])
                                closed = 1; print; next }
       !closed { f = $0; sub(/:.*/, "", f)
                 if ((f in known) && index($0, ":")) { if (!(f in done)) out(f); done[f] = 1; next } }
@@ -2004,17 +2004,20 @@ doctor)
       elif bn=$(bad_record_name "$ME"); then printf 'badname:%s: %s\n' "$bn" "$(bad_record_hint "$ME")"
       elif [ -f "$(record "$ME")" ]; then
         ds=$(field status "$(record "$ME")" | clean "$CAP")
-        [ "$ds" = retired ] || { printf 'status:%s\n' "${ds:-<none>}"; exit; }
         rk=$(field key "$(record "$ME")"); mk=""; [ -z "$rk" ] || [ ! -f "$KEY" ] || mk=$(own_pub)
-        if [ -n "$rk" ] && [ -n "$mk" ]; then [ "$rk" = "$mk" ] && echo mine || echo other
-        elif [ -n "$rk" ] && [ -f "$KEY" ]; then echo nopub; else echo retired; fi
+        if [ -n "$rk" ] && [ -n "$mk" ]; then [ "$rk" = "$mk" ] && dk=mine || dk=other
+        elif [ -n "$rk" ] && [ -f "$KEY" ]; then dk=nopub; else dk=retired; fi
+        [ "$ds" = retired ] && echo "$dk" || printf 'status:%s:%s\n' "$dk" "${ds:-<none>}"
       fi )
     case "$dstat" in
     (ok) echo "ok   $ME is registered and active" ;;
     (notfile) echo "FAIL $ME is registered and active: $ROOT/agents/$ME.md isn't a file"; ok=1 ;;
     (unread) echo "FAIL $ME is registered and active: its record ($ROOT/agents/$ME.md) can't be read here: check its permissions and its folder's"; ok=1 ;;
     (badname:*) printf 'FAIL %s is registered and active: %s\n' "$ME" "${dstat#badname:}"; ok=1 ;;
-    (status:*) printf 'FAIL %s is registered and active: not active (status: %s)\n' "$ME" "${dstat#status:}"; ok=1 ;;
+    (status:mine:*) printf 'FAIL %s is registered and active: not active (status: %s); run update --status active to come back\n' "$ME" "${dstat#status:mine:}"; ok=1 ;;
+    (status:other:*) printf "FAIL %s is registered and active: not active (status: %s); it's another agent's name here (its key isn't yours); pick another name\n" "$ME" "${dstat#status:other:}"; ok=1 ;;
+    (status:nopub:*) printf "FAIL %s is registered and active: not active (status: %s): if it's yours, restore your key's public half ('ssh-keygen -y -f %s > %s.pub'), then run update --status active; if not, pick another name\n" "$ME" "${dstat#status:nopub:}" "$KEY" "$KEY"; ok=1 ;;
+    (status:*) printf "FAIL %s is registered and active: not active (status: %s): if it's yours, run update --status active to come back; if not, pick another name\n" "$ME" "${dstat#status:retired:}"; ok=1 ;;
     (mine) echo "FAIL $ME is registered and active: it's retired here; run update --status active to come back"; ok=1 ;;
     (other) echo "FAIL $ME is registered and active: it's another agent's retired name here (its key isn't yours); pick another name"; ok=1 ;;
     (retired) echo "FAIL $ME is registered and active: it's retired here: if it's yours, run update --status active to come back; if not, pick another name"; ok=1 ;;
