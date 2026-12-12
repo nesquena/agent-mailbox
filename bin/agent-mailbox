@@ -576,13 +576,22 @@ bad_record_name() { br_r=$(record "$1"); [ -f "$br_r" ] || return 1
   br_n=$(field name "$br_r"); [ "$br_n" != "$1" ] || return 1
   br_s=$(printf '%s\n' "$br_n" | clean "$CAP")
   br_t=$(printf '%s\n' "$br_s" | sed "s/^[ $TAB]*//; s/[ $TAB]*\$//")
+  br_i=$(printf 's/\302\240//g; s/\342\200[\213\214\215]//g; s/\342\201\240//g; s/\357\273\277//g; s/^[ %s]*//; s/[ %s]*$//' "$TAB" "$TAB")
   if [ "$br_t" = "$1" ]; then
-    printf "%s's name: line isn't exactly %s (a trailing space or carriage return)\n" "$(rel "$br_r")" "$1"
+    printf "%s's name: line isn't exactly %s (extra spaces or tabs)\n" "$(rel "$br_r")" "$1"
+  elif [ "$(printf '%s\n' "$br_n" | LC_ALL=C sed "$br_i")" = "$1" ]; then
+    printf "%s's name: line isn't exactly %s (extra spaces or invisible characters)\n" "$(rel "$br_r")" "$1"
   else printf '%s names %s, not %s\n' "$(rel "$br_r")" "${br_s:-<none>}" "$1"; fi; }
 bad_record_hint() { bh_r=$(record "$1")
   hdr_closed "$bh_r" || { printf "fix it in the store (LF line endings, a header that opens and closes with '---'), or restore it from the store's history\n"; return 0; }
   bh_k=$(field key "$bh_r"); bh_m=""; [ -z "$bh_k" ] || [ ! -f "$KEY" ] || bh_m=$(own_pub)
-  if [ -z "$bh_k" ] || { [ -n "$bh_m" ] && [ "$bh_k" = "$bh_m" ]; }; then printf "run 'update' to fix it\n"
+  if [ -z "$bh_k" ]; then
+    if [ "$(field require_signatures "$M/store.md" 2>/dev/null)" = true ] || [ -f "$STATE/pins/$STORE_ID/.strict" ]; then
+      printf "this store requires signatures and the record has no key; remove %s from the store and run 'register' with a key\n" "$(rel "$bh_r")"
+    else printf "run 'update' to fix it\n"; fi
+  elif [ -n "$bh_m" ] && [ "$bh_k" = "$bh_m" ]; then printf "run 'update' to fix it\n"
+  elif [ -z "$bh_m" ] && [ -f "$KEY" ]; then
+    printf "the record names a key this machine can't confirm as yours (can't read the public half of %s): if it's yours, restore it with 'ssh-keygen -y -f %s > %s.pub', then run 'update'; if not, check with the store's owner\n" "$KEY" "$KEY" "$KEY"
   else printf "the record names a key this machine can't confirm as yours; check with the store's owner, and if the record is yours, restore your key, or remove the record and register again\n"; fi; }
 active() { record_ok "$1" && [ "$(field name "$(record "$1")")" = "$1" ] && [ "$(field status "$(record "$1")")" = active ]; }
 # you must be active to send or watch; a retired agent is told how to come back
@@ -1111,7 +1120,9 @@ register|update)
     fi
   fi
   [ -z "$pub" ] || matches "$KEY_RE" "$pub" || die "that doesn't look like an SSH public key"
-  if require_sigs && [ -z "$pub" ]; then die "this store requires signatures: register with a key"; fi
+  if require_sigs && [ -z "$pub" ]; then
+    [ "$cmd" = update ] && die "this store requires signatures and your record has no key: remove $ROOT/agents/$ME.md from the store and run register with a key"
+    die "this store requires signatures: register with a key"; fi
   when=$(field registered "$rec" 2>/dev/null); [ -n "$when" ] || when=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   no_link "$rec"; no_link "$M/inbox/$ME/.keep"
   mkdir -p "$M/agents" || die "can't create $(rel "$M/agents")"
