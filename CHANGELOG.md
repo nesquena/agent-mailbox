@@ -22,9 +22,9 @@ stop or a failed step.
   checks. They are now refused: an agent with such a name can't use it, mail from it no longer shows and its holds and
   releases don't count, and every command stops on a store whose mailbox folder or branch has such a letter. Before
   upgrading, move such an agent to a valid name (retire the old one and register the new one, then tell the agents that
-  write to it) and rename such a folder or branch (then run `setup --root` or `setup --branch` with the new one).
-  `holds` now lists items in byte order (uppercase before lowercase) in every locale, and messages from `git` now come
-  in English.
+  write to it) and rename such a folder or branch (then run `setup --store <your store>` with `--root` or `--branch`
+  naming the new one). `holds` now lists items in byte order (uppercase before lowercase) in every locale, and messages
+  from `git` now come in English.
 
 - **A registry record whose `name:` header doesn't match its file name is now invalid everywhere.** `send`, `watch` and
   `doctor` refuse it, naming the mismatch (`<root>/agents/<X>.md names <Y>, not <X>`); `verify`, `trust` and `agents`
