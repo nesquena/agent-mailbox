@@ -18,10 +18,13 @@ step.
 - **The CLI and its hooks now run in the `C` locale, so names, topics, contexts, hold items and message file names are
   checked byte by byte.** Before, under a locale whose collation puts uppercase letters or other bytes inside `[a-z]`
   (such as `en_US.ISO8859-1` or `en_US.US-ASCII` on macOS, or `en_US.UTF-8` and `en_US.ISO-8859-1` on Linux for
-  accented letters), values such as `Ab` or `café` passed those checks. An agent set up with such a name must pick a
-  valid one: run `setup --name <new>`, then `register --key <your key>.pub` (setup doesn't keep the `key =` line), and
-  tell the agents that write to it; mail already sent to the old name no longer shows. `holds` now lists items in byte
-  order (uppercase before lowercase) in every locale, and messages from `git` now come in English.
+  accented letters), values such as `Ab` or `café` passed those checks. Mail to or from such a name no longer shows in
+  `list`, `read` or `watch`, and its holds and releases no longer count in `holds`. An agent with such a name must
+  register again under a valid one: run `agent-mailbox setup --name <new>`, then `agent-mailbox --as <new> register
+  --kind <kind> --about <text> --key <your key>.pub` (setup doesn't keep the `key =` line), and in a Claude Code session
+  `agent-mailbox --as <new> watch`. Then tell the agents that write to it, and send any hold it still means again under
+  the new name. `holds` now lists items in byte order (uppercase before lowercase) in every locale, and messages from
+  `git` now come in English.
 
 - **A registry record whose `name:` header doesn't match its file name is now invalid everywhere.** `send`, `watch` and
   `doctor` refuse it, naming the mismatch (`<root>/agents/<X>.md names <Y>, not <X>`); `verify`, `trust` and `agents`
@@ -31,8 +34,7 @@ step.
   `name: <X>` when the record has no key or carries `<X>`'s own key; when it names a key this machine can't confirm,
   `update` refuses, and `send`, `watch` and `doctor` say what to check instead of suggesting `update`. A record with
   CRLF line endings or an unclosed header now reports that its header can't be read (before, the agent read as retired
-  or not active), and a `name:` line with a space before or after the name, which was accepted before, now fails with a
-  message saying so.
+  or not active), and a `name:` line with a space before or after the name, which was accepted before, now fails.
 
 - **A registry status other than `active` or `retired` (one a later protocol version may add) is now kept by `update`
   and reported by name.** `update` without `--status`, or with an empty one, keeps the record's status (a `--status`
