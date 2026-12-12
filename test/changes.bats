@@ -576,3 +576,75 @@ README.md"
   grep -qF -- '- **PR 20.**' "$d/CHANGELOG.md"
   grep -qF -- '- **PR 10.**' "$d/CHANGELOG.md"
 }
+
+@test "refuses a truncated temp CHANGELOG write even when awk exits 0, leaving CHANGELOG.md and fragments untouched" {
+  local d; d=$(mktree trunc-out)
+  printf -- '- **PR 10.**\n' > "$d/changes/10.md"
+  cp "$d/CHANGELOG.md" "$d/before.md"
+  cp "$d/changes/10.md" "$d/before-10.md"
+  local real_awk; real_awk=$(command -v awk)
+  mkdir -p "$d/../trunc-out-bin"
+  cat > "$d/../trunc-out-bin/awk" <<SHIM
+#!/bin/sh
+case " \$* " in
+  (*" -v bf="*) "$real_awk" "\$@" | head -n 3; exit 0 ;;
+esac
+exec "$real_awk" "\$@"
+SHIM
+  chmod +x "$d/../trunc-out-bin/awk"
+
+  run env PATH="$d/../trunc-out-bin:$PATH" sh -c 'cd "$1" && shift && exec "$@"' sh "$d" "$SH" "$SCRIPT"
+  [ "$status" -ne 0 ]
+  printf '%s\n' "$output" | grep -qi 'incomplete\|write'
+  cmp -s "$d/CHANGELOG.md" "$d/before.md"
+  cmp -s "$d/changes/10.md" "$d/before-10.md"
+  [ -z "$(find "$d" -maxdepth 1 -name '.*.tmp.*')" ]
+}
+
+@test "refuses a truncated fragment block write even when awk exits 0, leaving CHANGELOG.md and fragments untouched" {
+  local d; d=$(mktree trunc-block)
+  printf -- '- **PR 10 line 1.**\n  PR 10 line 2.\n' > "$d/changes/10.md"
+  cp "$d/CHANGELOG.md" "$d/before.md"
+  cp "$d/changes/10.md" "$d/before-10.md"
+  local real_awk; real_awk=$(command -v awk)
+  mkdir -p "$d/../trunc-block-bin"
+  : > "$d/../trunc-block-bin/seen"
+  cat > "$d/../trunc-block-bin/awk" <<SHIM
+#!/bin/sh
+case " \$* " in
+  (*" changes/10.md "*)
+    echo x >> "$d/../trunc-block-bin/seen"
+    if [ "\$(grep -c . < "$d/../trunc-block-bin/seen")" -ge 2 ]; then
+      "$real_awk" "\$@" | head -n 1
+      exit 0
+    fi ;;
+esac
+exec "$real_awk" "\$@"
+SHIM
+  chmod +x "$d/../trunc-block-bin/awk"
+
+  run env PATH="$d/../trunc-block-bin:$PATH" sh -c 'cd "$1" && shift && exec "$@"' sh "$d" "$SH" "$SCRIPT"
+  [ "$status" -ne 0 ]
+  printf '%s\n' "$output" | grep -qi 'incomplete\|write'
+  cmp -s "$d/CHANGELOG.md" "$d/before.md"
+  cmp -s "$d/changes/10.md" "$d/before-10.md"
+  [ -z "$(find "$d" -maxdepth 1 -name '.*.tmp.*')" ]
+}
+
+@test "leaves CHANGELOG.md and fragments untouched under a file-size limit (ulimit -f 1)" {
+  local d; d=$(mktree fsize-limit)
+  local i=0
+  while [ "$i" -lt 40 ]; do
+    printf -- '- **Old entry %02d padding text for size limit.**\n' "$i" >> "$d/CHANGELOG.md"
+    i=$((i + 1))
+  done
+  printf -- '- **PR 10.**\n' > "$d/changes/10.md"
+  cp "$d/CHANGELOG.md" "$d/before.md"
+  cp "$d/changes/10.md" "$d/before-10.md"
+
+  run sh -c 'cd "$1" && shift && ( trap "" XFSZ; ulimit -f 1 && exec "$@" ) 2>&1' sh "$d" "$SH" "$SCRIPT"
+  [ "$status" -ne 0 ]
+  cmp -s "$d/CHANGELOG.md" "$d/before.md"
+  cmp -s "$d/changes/10.md" "$d/before-10.md"
+  [ -z "$(find "$d" -maxdepth 1 -name '.*.tmp.*')" ]
+}
