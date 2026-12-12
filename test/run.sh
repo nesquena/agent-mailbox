@@ -9452,6 +9452,51 @@ grep -qx 'name: rx' "$T/store/mailbox/agents/rx.md" &&
 expect "doctor passes once update repairs the record name" 0 "^ok   rx is registered and active$" as rx doctor
 expect "send to X succeeds once update repairs the record name" 0 "^sent " \
   sh -c "printf 'hi\n' | HOME='$W/home-ry' XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= '$SH' '$CLI' send rx after-fix -"
+# failure 1: when a mismatched record names a key this machine can't confirm (e.g. another agent's record copied over
+# rx's after rx lost its private key), doctor/need_active_me don't suggest update and update refuses to adopt that key
+if [ -n "$SSH" ]; then
+  as rx2 setup --store "$T/store" --adapter dir --name rx2 >/dev/null
+  as rx2 register --kind t --about rx2 >/dev/null
+  cp "$T/store/mailbox/agents/ry.md" "$T/store/mailbox/agents/rx2.md"
+  cp "$T/store/mailbox/agents/ry.md.sig" "$T/store/mailbox/agents/rx2.md.sig"
+  rm -f "$W/home-rx2/.config/agent-mailbox/keys/rx2" "$W/home-rx2/.config/agent-mailbox/keys/rx2.pub"
+  out=$(as rx2 doctor 2>&1); rc=$?
+  [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "agents/rx2\.md names ry, not rx2" &&
+    printf '%s\n' "$out" | grep -q "can't confirm as yours" && ! printf '%s\n' "$out" | grep -q "run '*update" &&
+    ok "doctor doesn't suggest update when mismatched record names an unconfirmed key" ||
+    no "doctor suggested update or wrong message for unconfirmed-key mismatch (exit $rc)" "$out"
+  out=$(as rx2 watch 1 1 2>&1); rc=$?
+  [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "can't confirm as yours" && ! printf '%s\n' "$out" | grep -q "run '*update" &&
+    ok "need_active_me doesn't suggest update when mismatched record names an unconfirmed key" ||
+    no "need_active_me suggested update for unconfirmed-key mismatch (exit $rc)" "$out"
+  out=$(as rx2 update --about x 2>&1); rc=$?
+  [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "can't confirm as yours" && grep -qx 'name: ry' "$T/store/mailbox/agents/rx2.md" &&
+    ok "update refuses to rewrite a mismatched record naming a key this machine can't confirm" ||
+    no "update adopted another agent's key on mismatched record (exit $rc)" "$out; $(cat "$T/store/mailbox/agents/rx2.md")"
+fi
+# failure 2: a trailing space or CR on name: doesn't contradict itself ("names rx, not rx")
+cp "$T/store/mailbox/agents/rx.md" "$T/rx.orig"
+sed 's/^name: rx$/name: rx /' "$T/rx.orig" > "$T/store/mailbox/agents/rx.md"
+expect "send to agent with trailing space on name: reports exact-name mismatch" 1 "name: line isn't exactly rx \(a trailing space or carriage return\)" \
+  sh -c "printf 'hi\n' | HOME='$W/home-ry' XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= '$SH' '$CLI' send rx sp -"
+cr=$(printf '\r')
+sed "s/^name: rx\$/name: rx$cr/" "$T/rx.orig" > "$T/store/mailbox/agents/rx.md"
+out=$(printf 'hi\n' | HOME="$W/home-ry" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$SH" "$CLI" send rx cr - 2>&1); rc=$?
+[ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "can't read the header of .*agents/rx\.md" && ! printf '%s\n' "$out" | grep -q "names rx, not rx" &&
+  ok "send to agent with CR on name: reports unreadable header, not 'names rx, not rx'" ||
+  no "send to agent with CR on name: gave contradictory message (exit $rc)" "$out"
+# failure 3: CRLF throughout or missing closing '---' reports unreadable header, not "names <none>"
+sed "s/\$/$cr/" "$T/rx.orig" > "$T/store/mailbox/agents/rx.md"
+expect "send to agent with CRLF header reports unreadable header, not names <none>" 1 "can't read the header of .*agents/rx\.md" \
+  sh -c "printf 'hi\n' | HOME='$W/home-ry' XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= '$SH' '$CLI' send rx crlf -"
+out=$(as rx doctor 2>&1); rc=$?
+[ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "can't read the header of .*agents/rx\.md" && ! printf '%s\n' "$out" | grep -q "names <none>" &&
+  ok "doctor on CRLF record reports unreadable header, not names <none>" ||
+  no "doctor on CRLF record gave wrong message (exit $rc)" "$out"
+sed '$d' "$T/rx.orig" > "$T/store/mailbox/agents/rx.md"
+expect "send to agent with unclosed header reports unreadable header, not names <none>" 1 "can't read the header of .*agents/rx\.md" \
+  sh -c "printf 'hi\n' | HOME='$W/home-ry' XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= '$SH' '$CLI' send rx unclosed -"
+mv "$T/rx.orig" "$T/store/mailbox/agents/rx.md"
 }
 section cli-hardening sec_cli_hardening
 sec_dir_name_race() {
