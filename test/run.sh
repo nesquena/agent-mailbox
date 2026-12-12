@@ -9490,6 +9490,68 @@ for c in "update --about esc" "watch 1 1" doctor; do
   printf '%s\n' "$out" | grep -q 'pa\\x1b\[31mused' && ! printf '%s\n' "$out" | grep -q "$(printf '\033')" &&
     ok "$c prints a kept status escaped" || no "$c printed a kept status unescaped" "$out"
 done
+# a record with no status: line keeps having none on update without --status, and gets status: active with --status active
+grep -v '^status:' "$T/store/mailbox/agents/fs1.md" > "$T/fs1.ns" && mv "$T/fs1.ns" "$T/store/mailbox/agents/fs1.md"
+expect "update without --status on record with no status line prints <none>" 0 "^update: fs1 \(<none>\)$" as fs1 update --about nostat
+! grep -q '^status:' "$T/store/mailbox/agents/fs1.md" && grep -qx 'about: nostat' "$T/store/mailbox/agents/fs1.md" &&
+  ok "update without --status keeps a missing status line absent" ||
+  no "update without --status wrote a status line into a record that had none" "$(cat "$T/store/mailbox/agents/fs1.md")"
+expect "doctor for keyless record with missing status gives next step" 1 \
+  "not active \(status: <none>\): if it's yours, run update --status active to come back; if not, pick another name" as fs1 doctor
+expect "update --status active adds status: active to a record with no status line" 0 "^update: fs1 \(active\)$" as fs1 update --status active
+grep -qx 'status: active' "$T/store/mailbox/agents/fs1.md" &&
+  ok "record gained status: active after explicit --status active" ||
+  no "update --status active didn't write status: active" "$(cat "$T/store/mailbox/agents/fs1.md")"
+# doctor with an unknown status gives key-aware next-step advice (matching the retired arms)
+if [ -n "$SSH" ]; then
+  as fs3 setup --store "$T/store" --adapter dir --name fs3 >/dev/null
+  as fs4 setup --store "$T/store" --adapter dir --name fs4 >/dev/null
+  as fs3 register --kind t --about init >/dev/null
+  as fs4 register --kind t --about init >/dev/null
+  sed 's/^status: active$/status: paused/' "$T/store/mailbox/agents/fs3.md" > "$T/fs3.p" && mv "$T/fs3.p" "$T/store/mailbox/agents/fs3.md"
+  expect "doctor with unknown status and own key tells owner to run update --status active" 1 \
+    "not active \(status: paused\); run update --status active to come back" as fs3 doctor
+  ssh-keygen -q -t ed25519 -N secret -f "$T/ppkey" >/dev/null 2>&1 && rm -f "$T/ppkey.pub"
+  expect "doctor with unknown status and passphrase key missing .pub tells owner to restore .pub" 1 \
+    "not active \(status: paused\): if it's yours, restore your key's public half .*run update --status active" \
+    env HOME="$W/home-fs3" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+      AGENT_MAILBOX_KEY="$T/ppkey" "$SH" "$CLI" doctor
+  expect "doctor with unknown status and another key says pick another name" 1 \
+    "not active \(status: paused\); it's another agent's name here \(its key isn't yours\); pick another name" \
+    env HOME="$W/home-fs4" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+      AGENT_MAILBOX_KEY="$W/home-fs4/.config/agent-mailbox/keys/fs4" "$SH" "$CLI" --as fs3 doctor
+else sk "doctor unknown-status key-aware hints (needs ssh-keygen -Y)"; fi
+# git store: update's nothing-to-update and nothing-new-to-update branches with future, escaped, and absent statuses
+TG="$W/future-status-git"; mkdir -p "$TG"
+git init --bare -q -b main "$TG/store.git"
+as fsg setup --store "$TG/store.git" --adapter git --name fsg >/dev/null
+as fsg init >/dev/null
+as fsg register --kind t --about init --no-key >/dev/null
+git clone -q "$TG/store.git" "$TG/w"
+sed 's/^status: active$/status: paused/' "$TG/w/mailbox/agents/fsg.md" > "$TG/fsg.p" && mv "$TG/fsg.p" "$TG/w/mailbox/agents/fsg.md"
+git -C "$TG/w" -c user.name=t -c user.email=t@t commit -qam paused && git -C "$TG/w" push -q origin main
+expect "git: no-op update with future status prints nothing to update" 0 "^update: nothing to update for fsg \(paused\)$" as fsg update --about init
+awk '/^status:/ { printf "status: pa\033[31mused\n"; next } { print }' "$TG/w/mailbox/agents/fsg.md" > "$TG/fsg.e" && mv "$TG/fsg.e" "$TG/w/mailbox/agents/fsg.md"
+git -C "$TG/w" -c user.name=t -c user.email=t@t commit -qam esc && git -C "$TG/w" push -q origin main
+out=$(as fsg update --about init 2>&1); rc=$?
+[ "$rc" = 0 ] && printf '%s\n' "$out" | grep -qx 'update: nothing to update for fsg (pa\\x1b\[31mused)' && ! printf '%s\n' "$out" | grep -q "$(printf '\033')" &&
+  ok "git: no-op update prints escaped status in nothing to update" ||
+  no "git: no-op update with escaped status failed (exit $rc)" "$out"
+grep -v '^status:' "$TG/w/mailbox/agents/fsg.md" > "$TG/fsg.ns" && mv "$TG/fsg.ns" "$TG/w/mailbox/agents/fsg.md"
+git -C "$TG/w" -c user.name=t -c user.email=t@t commit -qam nostat && git -C "$TG/w" push -q origin main
+expect "git: no-op update on record with no status line prints nothing to update (<none>)" 0 "^update: nothing to update for fsg \(<none>\)$" as fsg update --about init
+git -C "$TG/w" pull -q --rebase origin main
+awk '/^about: init$/ { print; print "status: paused"; next } { print }' "$TG/w/mailbox/agents/fsg.md" > "$TG/fsg.p2" && mv "$TG/fsg.p2" "$TG/w/mailbox/agents/fsg.md"
+git -C "$TG/w" -c user.name=t -c user.email=t@t commit -qam paused2 && git -C "$TG/w" push -q origin main
+mkdir -p "$TG/failpush"
+printf '#!/bin/sh\ncase " $* " in (*" push "*) exit 1 ;; esac\nexec "%s" "$@"\n' "$(command -v git)" > "$TG/failpush/git"
+chmod +x "$TG/failpush/git"
+env HOME="$W/home-fsg" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+  PATH="$TG/failpush:$PATH" "$SH" "$CLI" update --about left >/dev/null 2>&1; lrc=$?
+[ "$lrc" = 4 ] && ok "git: failed push leaves unpublished update commit for nothing-new check" ||
+  no "git: expected exit 4 leaving unpublished update commit (got $lrc)"
+expect "git: no-op update after publishing leftover commit prints nothing new to update" 0 \
+  "^update: nothing new to update for fsg \(paused\): the earlier change is now published$" as fsg update --about left
 # a registry record agents/X.md whose name: header names Y is invalid everywhere (not active, no usable key), reported
 # clearly by send/watch/doctor, and repairable by X running update
 T="$W/rec-name"; mkdir -p "$T"
