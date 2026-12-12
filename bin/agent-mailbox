@@ -1120,7 +1120,9 @@ register|update)
     fi
   fi
   [ -z "$pub" ] || matches "$KEY_RE" "$pub" || die "that doesn't look like an SSH public key"
-  if require_sigs && [ -z "$pub" ]; then die "this store requires signatures: register with a key"; fi
+  if require_sigs && [ -z "$pub" ]; then
+    [ "$cmd" = update ] && die "this store requires signatures and your record has no key: remove $ROOT/agents/$ME.md from the store and run register with a key"
+    die "this store requires signatures: register with a key"; fi
   when=$(field registered "$rec" 2>/dev/null); [ -n "$when" ] || when=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   no_link "$rec"; no_link "$M/inbox/$ME/.keep"
   mkdir -p "$M/agents" || die "can't create $(rel "$M/agents")"

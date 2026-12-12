@@ -9582,6 +9582,9 @@ out=$(as rxs doctor 2>&1); rc=$?
   ! printf '%s\n' "$out" | grep -q "run 'update' to fix it" &&
   ok "doctor on strict store doesn't suggest update for keyless mismatched record" ||
   no "doctor on strict store gave wrong hint for keyless mismatched record (exit $rc)" "$out"
+sed 's/^name: other$/name: rxs/' "$TS/store/mailbox/agents/rxs.md" > "$TS/rxs.ok" && mv "$TS/rxs.ok" "$TS/store/mailbox/agents/rxs.md"
+expect "update of a keyless record on a strict store says to remove it and register with a key" 1 \
+  "requires signatures and your record has no key: remove mailbox/agents/rxs\.md from the store and run register with a key" as rxs update --about y
 # failure 2: leading/trailing spaces, tabs, or invisible characters on name: don't contradict themselves ("names rx, not rx")
 cp "$T/store/mailbox/agents/rx.md" "$T/rx.orig"
 sed 's/^name: rx$/name: rx /' "$T/rx.orig" > "$T/store/mailbox/agents/rx.md"
