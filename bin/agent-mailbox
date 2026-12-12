@@ -1968,6 +1968,9 @@ doctor)
   [ $# -eq 0 ] || unknown "$1"
   ok=0
   chk() { if eval "$2" >/dev/null 2>&1; then echo "ok   $1"; else echo "FAIL $1${3:+: $3}"; ok=1; fi; }
+  # (only the lock's own failure is busy: the last line, starting with the lock's words; earlier lines, and the rest of
+  # a failure line, can quote the store or its host)
+  lock_busy() { case $(printf '%s\n' "$1" | tail -n 1) in ("agent-mailbox: another agent-mailbox command (pid "*) return 0 ;; (*) return 1 ;; esac; }
   chk "shell parses this script" 'sh -n "$0"'
   chk "git is installed" "command -v git" "the git adapter needs it"
   chk "ssh-keygen -Y is available" have_ssh "needed only to sign and verify mail (OpenSSH 8.1+)"
@@ -1983,14 +1986,12 @@ doctor)
     then echo "ok   the store is reachable and initialized"; sok=1
       # what the sync said on the way (a lost init dropped, earlier commits published) is shown, not swallowed
       [ -z "$derr" ] || printf '%s\n' "$derr" | LC_ALL=C sed -n 's/^agent-mailbox: /warn /p'
-    # (only the lock's own failure is busy: the last line, starting with the lock's words; earlier lines, and the
-    # rest of a failure line, can quote the store or its host)
-    else case $(printf '%s\n' "$derr" | tail -n 1) in
-      ("agent-mailbox: another agent-mailbox command (pid "*) echo "busy the store wasn't checked: another agent-mailbox command is working in this name's copy of it; run doctor again once it's done" ;;
-      (*) echo "FAIL the store is reachable and initialized: run agents to see why"; ok=1
-          # (the agent-mailbox: lines before the last one, which is the failure; a failure can span lines)
-          printf '%s\n' "$derr" | LC_ALL=C awk '{ l[NR] = $0; if (index($0, "agent-mailbox: ") == 1) last = NR }
-            END { for (i = 1; i < last; i++) if (index(l[i], "agent-mailbox: ") == 1) print "warn " substr(l[i], 16) }' ;; esac
+    elif lock_busy "$derr"; then
+      echo "busy the store wasn't checked: another agent-mailbox command is working in this name's copy of it; run doctor again once it's done"
+    else echo "FAIL the store is reachable and initialized: run agents to see why"; ok=1
+      # (the agent-mailbox: lines before the last one, which is the failure; a failure can span lines)
+      printf '%s\n' "$derr" | LC_ALL=C awk '{ l[NR] = $0; if (index($0, "agent-mailbox: ") == 1) last = NR }
+        END { for (i = 1; i < last; i++) if (index(l[i], "agent-mailbox: ") == 1) print "warn " substr(l[i], 16) }'
     fi
   fi
   # the name's line needs the store: after that line fails, a stale copy (or none) would give a wrong hint. A name whose
@@ -1998,7 +1999,10 @@ doctor)
   # should, so the hint says so: by key when the record's key and this agent's can be compared, otherwise in words
   # (a record that isn't a file or can't be read is said so, once, rather than leaking record_ok's message from inside this $(...))
   [ -z "$ME" ] || [ -z "$sok" ] || { dstat=$( AGENT_MAILBOX_LOCK_WAIT=5; export AGENT_MAILBOX_LOCK_WAIT
-      load_adapter >/dev/null 2>&1 || exit 1
+      exec 4>&1
+      die() { trap '' INT TERM HUP; lock_busy "agent-mailbox: $*" && echo busy >&4 || echo unavail >&4; exit 1; }
+      load_adapter >/dev/null 2>&1 || { echo unavail >&4; exit 1; }
+      exec 4>&-; die() { trap '' INT TERM HUP; exit 1; }
       if [ -e "$(record "$ME")" ] && [ ! -f "$(record "$ME")" ]; then echo notfile; exit; fi
       [ -z "$(record_ok "$ME" 2>&1 >/dev/null)" ] || { echo unread; exit; }
       if active "$ME"; then echo ok
@@ -2009,10 +2013,11 @@ doctor)
         rk=$(field key "$(record "$ME")"); mk=""; [ -z "$rk" ] || [ ! -f "$KEY" ] || mk=$(own_pub)
         if [ -n "$rk" ] && [ -n "$mk" ]; then [ "$rk" = "$mk" ] && echo mine || echo other
         elif [ -n "$rk" ] && [ -f "$KEY" ]; then echo nopub; else echo retired; fi
-      fi ) || dstat=busy
+      fi ) || [ -n "$dstat" ] || dstat=unavail
     case "$dstat" in
     (ok) echo "ok   $ME is registered and active" ;;
-    (busy) echo "FAIL $ME is registered and active: the store is busy or can't be reached; run doctor again"; ok=1 ;;
+    (busy) echo "busy $ME's registration wasn't checked: another agent-mailbox command is working in this name's copy of the store; run doctor again once it's done" ;;
+    (unavail) echo "FAIL $ME is registered and active: the store can't be reached; run doctor again"; ok=1 ;;
     (notfile) echo "FAIL $ME is registered and active: $ROOT/agents/$ME.md isn't a file"; ok=1 ;;
     (unread) echo "FAIL $ME is registered and active: its record ($ROOT/agents/$ME.md) can't be read here: check its permissions and its folder's"; ok=1 ;;
     (badname:*) printf 'FAIL %s is registered and active: %s\n' "$ME" "${dstat#badname:}"; ok=1 ;;
