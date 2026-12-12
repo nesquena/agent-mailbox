@@ -11199,8 +11199,16 @@ else
   [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "^agent-mailbox: can't list mailbox/inbox" &&
     ok "watch with the mailbox's inbox folder not searchable stops at once, saying so" || no "watch with an inbox it can't search didn't stop, saying so (exit $rc)" "$out"
   expect "and so does holds" 1 "^agent-mailbox: can't list mailbox/inbox" as ub holds "u#1" --version v1
-  st=$( (AD_DIR=$T/store ROOT=mailbox; die() { :; }; warn() { :; }; . "$ROOTDIR/adapters/dir.sh"; ad_peek mailbox/inbox/ub >/dev/null; printf '%s' $?) )
-  [ "$st" = 1 ] && ok "and the dir adapter's peek fails there, rather than listing no files" || no "the dir peek read an inbox it can't search as empty (exit $st)"
+  out=$(AD_DIR=$T/store ROOT=mailbox "$SH" -c 'die() { :; }; warn() { :; }; . "$1"; ad_peek mailbox/inbox/ub' sh "$ROOTDIR/adapters/dir.sh" 2>&1); st=$?
+  [ "$st" = 1 ] && [ "$out" = "agent-mailbox: can't read mailbox/inbox/ub" ] &&
+    ok "and the dir adapter's peek fails there, saying which folder can't be read" ||
+    no "the dir peek read an inbox it can't search as empty or gave unexpected output (exit $st)" "$out"
+  chmod 755 "$I"; chmod 000 "$I/ub"
+  out=$(AD_DIR=$T/store ROOT=mailbox "$SH" -c 'die() { :; }; warn() { :; }; . "$1"; ad_peek mailbox/inbox/ub' sh "$ROOTDIR/adapters/dir.sh" 2>&1); st=$?
+  [ "$st" = 1 ] && [ "$out" = "agent-mailbox: can't read mailbox/inbox/ub" ] &&
+    ok "dir ad_peek on an unreadable inbox folder reports one line naming the folder, not raw find text" ||
+    no "dir ad_peek on an unreadable inbox folder gave no reason or unexpected output (exit $st)" "$out"
+  chmod 755 "$I/ub"; chmod 600 "$I"
   chmod 000 "$I"
   expect "and watch at 000" 1 "^agent-mailbox: can't list mailbox/inbox" as ub watch 1 5
   # an agent with no inbox folder, where the mailbox's inbox can be searched but not listed (100) or not read (300),
