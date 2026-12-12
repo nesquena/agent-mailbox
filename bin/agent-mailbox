@@ -1972,7 +1972,8 @@ doctor)
   # record isn't active (retired) comes back with update, not register, which would refuse it; but only its own agent
   # should, so the hint says so: by key when the record's key and this agent's can be compared, otherwise in words
   # (a record that isn't a file or can't be read is said so, once, rather than leaking record_ok's message from inside this $(...))
-  [ -z "$ME" ] || [ -z "$sok" ] || { dstat=$( load_adapter >/dev/null 2>&1 || exit
+  [ -z "$ME" ] || [ -z "$sok" ] || { dstat=$( AGENT_MAILBOX_LOCK_WAIT=5; export AGENT_MAILBOX_LOCK_WAIT
+      load_adapter >/dev/null 2>&1 || exit 1
       if [ -e "$(record "$ME")" ] && [ ! -f "$(record "$ME")" ]; then echo notfile; exit; fi
       [ -z "$(record_ok "$ME" 2>&1 >/dev/null)" ] || { echo unread; exit; }
       if active "$ME"; then echo ok
@@ -1981,9 +1982,10 @@ doctor)
         rk=$(field key "$(record "$ME")"); mk=""; [ -z "$rk" ] || [ ! -f "$KEY" ] || mk=$(own_pub)
         if [ -n "$rk" ] && [ -n "$mk" ]; then [ "$rk" = "$mk" ] && echo mine || echo other
         elif [ -n "$rk" ] && [ -f "$KEY" ]; then echo nopub; else echo retired; fi
-      fi )
+      fi ) || dstat=busy
     case "$dstat" in
     (ok) echo "ok   $ME is registered and active" ;;
+    (busy) echo "FAIL $ME is registered and active: the store is busy or can't be reached; run doctor again"; ok=1 ;;
     (notfile) echo "FAIL $ME is registered and active: $ROOT/agents/$ME.md isn't a file"; ok=1 ;;
     (unread) echo "FAIL $ME is registered and active: its record ($ROOT/agents/$ME.md) can't be read here: check its permissions and its folder's"; ok=1 ;;
     (badname:*) echo "FAIL $ME is registered and active: ${dstat#badname:} (run update to fix it)"; ok=1 ;;
