@@ -1505,6 +1505,20 @@ for AD in $ADAPTERS; do section "adapter-$AD" sec_adapter "$AD"; done
      ! printf '%s\n' "$out" | grep -q "can't clone"; then
     ok "doctor's registration check fails (not busy) when the store vanishes after its sync"
   else no "doctor's registration check gave wrong status when the store vanished after its sync (exit $rc, $(grep -c . < "$T/revs2v") opens)" "$out"; fi
+  # a warning on stderr from load_adapter on success doesn't corrupt doctor's registration status line
+  : > "$T/revs2w"
+  mkdir -p "$T/lk2w"; printf '%s\n' '#!/bin/sh' 'case " $* " in (*" rev-parse --local-env-vars "*) echo x >> "$LOCKT/revs2w"' \
+    '  [ "$(grep -c . < "$LOCKT/revs2w")" != 2 ] || echo "agent-mailbox: test warning" >&2 ;; esac' \
+    'exec "$REAL_GIT" "$@"' > "$T/lk2w/git"
+  chmod +x "$T/lk2w/git"
+  out=$(time_cap 25 alp PATH="$T/lk2w:$PATH" REAL_GIT="$(command -v git)" LOCKT="$T" AGENT_MAILBOX_LOCK_WAIT= "$SH" "$CLI" doctor 2>&1); rc=$?
+  fl=$(printf '%s\n' "$out" | grep '^FAIL ')
+  if [ "$(grep -c . < "$T/revs2w")" -ge 2 ] &&
+     { [ "$rc" = 0 ] || { [ "$rc" = 1 ] && [ -z "$SSH" ] && [ "$(printf '%s\n' "$fl" | wc -l | tr -d ' ')" = 1 ] &&
+       case $fl in ("FAIL ssh-keygen -Y is available"*) true ;; (*) false ;; esac; }; } &&
+     printf '%s\n' "$out" | grep -q '^ok   lp is registered and active$'; then
+    ok "doctor's registration check still parses its status when load_adapter warns on stderr"
+  else no "doctor's registration check broke when load_adapter warned on stderr (exit $rc, $(grep -c . < "$T/revs2w") opens)" "$out"; fi
   # a lock that can't be made, or a stale one that can't be removed, stops the command, saying so, instead of waiting
   chmod a-w "$ld"
   if (true > "$ld/probe") 2>/dev/null; then rm -f "$ld/probe"; chmod u+w "$ld"

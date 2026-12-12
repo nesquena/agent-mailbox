@@ -1998,22 +1998,22 @@ doctor)
   # record isn't active (retired) comes back with update, not register, which would refuse it; but only its own agent
   # should, so the hint says so: by key when the record's key and this agent's can be compared, otherwise in words
   # (a record that isn't a file or can't be read is said so, once, rather than leaking record_ok's message from inside this $(...))
-  [ -z "$ME" ] || [ -z "$sok" ] || { dstat=$( AGENT_MAILBOX_LOCK_WAIT=5; export AGENT_MAILBOX_LOCK_WAIT
-      exec 4>&1
-      die() { trap '' INT TERM HUP; lock_busy "agent-mailbox: $*" && echo busy >&4 || echo unavail >&4; exit 1; }
-      load_adapter >/dev/null 2>&1 || { echo unavail >&4; exit 1; }
-      exec 4>&-; die() { trap '' INT TERM HUP; exit 1; }
-      if [ -e "$(record "$ME")" ] && [ ! -f "$(record "$ME")" ]; then echo notfile; exit; fi
-      [ -z "$(record_ok "$ME" 2>&1 >/dev/null)" ] || { echo unread; exit; }
-      if active "$ME"; then echo ok
-      elif bn=$(bad_record_name "$ME"); then printf 'badname:%s: %s\n' "$bn" "$(bad_record_hint "$ME")"
-      elif [ -f "$(record "$ME")" ]; then
-        ds=$(field status "$(record "$ME")" | clean "$CAP")
-        [ "$ds" = retired ] || { printf 'status:%s\n' "${ds:-<none>}"; exit; }
-        rk=$(field key "$(record "$ME")"); mk=""; [ -z "$rk" ] || [ ! -f "$KEY" ] || mk=$(own_pub)
-        if [ -n "$rk" ] && [ -n "$mk" ]; then [ "$rk" = "$mk" ] && echo mine || echo other
-        elif [ -n "$rk" ] && [ -f "$KEY" ]; then echo nopub; else echo retired; fi
-      fi ) || [ -n "$dstat" ] || dstat=unavail
+  [ -z "$ME" ] || [ -z "$sok" ] || {
+    if dstat=$( AGENT_MAILBOX_LOCK_WAIT=5; export AGENT_MAILBOX_LOCK_WAIT
+        load_adapter 2>&1 >/dev/null || exit 1
+        if [ -e "$(record "$ME")" ] && [ ! -f "$(record "$ME")" ]; then echo notfile; exit; fi
+        [ -z "$(record_ok "$ME" 2>&1 >/dev/null)" ] || { echo unread; exit; }
+        if active "$ME"; then echo ok
+        elif bn=$(bad_record_name "$ME"); then printf 'badname:%s: %s\n' "$bn" "$(bad_record_hint "$ME")"
+        elif [ -f "$(record "$ME")" ]; then
+          ds=$(field status "$(record "$ME")" | clean "$CAP")
+          [ "$ds" = retired ] || { printf 'status:%s\n' "${ds:-<none>}"; exit; }
+          rk=$(field key "$(record "$ME")"); mk=""; [ -z "$rk" ] || [ ! -f "$KEY" ] || mk=$(own_pub)
+          if [ -n "$rk" ] && [ -n "$mk" ]; then [ "$rk" = "$mk" ] && echo mine || echo other
+          elif [ -n "$rk" ] && [ -f "$KEY" ]; then echo nopub; else echo retired; fi
+        else echo none
+        fi ); then dstat=${dstat##*"$NL"}
+    else lock_busy "$dstat" && dstat=busy || dstat=unavail; fi
     case "$dstat" in
     (ok) echo "ok   $ME is registered and active" ;;
     (busy) echo "busy $ME's registration wasn't checked: another agent-mailbox command is working in this name's copy of the store; run doctor again once it's done" ;;
