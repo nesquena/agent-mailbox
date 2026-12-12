@@ -1191,11 +1191,12 @@ register|update)
   # pin your own name only to a key you hold
   [ -z "$pub" ] || { [ "$cmd" = update ] && [ -z "$own" ]; } || keep_pin "$STATE/pins/$STORE_ID/$ME" "$(printf '%s\n' "$pub" | sha)" \
     "your own key" "your record is published; once it can, update records the pin"
-  # (a kept status is whatever the record held, so it's printed escaped, like every record field)
+  # (a kept status is whatever the record held, so it's printed escaped, like every record field, and with printf: an
+  # echo that reads backslashes, as macOS's sh does, would turn the escapes back into the bytes)
   kst=$(printf '%s\n' "$status" | clean "$CAP"); kst=${kst:-<none>}
-  if [ -n "$unchanged" ] && [ -n "$AD_PUBLISHED" ]; then echo "update: nothing new to update for $ME ($kst): the earlier change is now published"
-  elif [ -n "$unchanged" ]; then echo "update: nothing to update for $ME ($kst)"
-  else echo "$cmd: $ME ($kst)${signed:+, signing key $(printf '%s' "$pub" | cut -c1-24)...}"; fi ;;
+  if [ -n "$unchanged" ] && [ -n "$AD_PUBLISHED" ]; then printf 'update: nothing new to update for %s (%s): the earlier change is now published\n' "$ME" "$kst"
+  elif [ -n "$unchanged" ]; then printf 'update: nothing to update for %s (%s)\n' "$ME" "$kst"
+  else printf '%s: %s (%s)%s\n' "$cmd" "$ME" "$kst" "${signed:+, signing key $(printf '%s' "$pub" | cut -c1-24)...}"; fi ;;
 agents)
   # filters: each given must match (a --group each, for several); a field that isn't well formed matches none
   fh="" fe="" fg="" names="" seen=""
@@ -1994,8 +1995,8 @@ doctor)
     (ok) echo "ok   $ME is registered and active" ;;
     (notfile) echo "FAIL $ME is registered and active: $ROOT/agents/$ME.md isn't a file"; ok=1 ;;
     (unread) echo "FAIL $ME is registered and active: its record ($ROOT/agents/$ME.md) can't be read here: check its permissions and its folder's"; ok=1 ;;
-    (badname:*) echo "FAIL $ME is registered and active: ${dstat#badname:} (run update to fix it)"; ok=1 ;;
-    (status:*) echo "FAIL $ME is registered and active: not active (status: ${dstat#status:})"; ok=1 ;;
+    (badname:*) printf 'FAIL %s is registered and active: %s (run update to fix it)\n' "$ME" "${dstat#badname:}"; ok=1 ;;
+    (status:*) printf 'FAIL %s is registered and active: not active (status: %s)\n' "$ME" "${dstat#status:}"; ok=1 ;;
     (mine) echo "FAIL $ME is registered and active: it's retired here; run update --status active to come back"; ok=1 ;;
     (other) echo "FAIL $ME is registered and active: it's another agent's retired name here (its key isn't yours); pick another name"; ok=1 ;;
     (retired) echo "FAIL $ME is registered and active: it's retired here: if it's yours, run update --status active to come back; if not, pick another name"; ok=1 ;;

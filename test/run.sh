@@ -9494,6 +9494,13 @@ sed -e 's/^name: fs1$/name: fs2/' -e 's/^status: .*/status: paused/' "$W/future-
   mv "$W/future-status/fs1.n" "$W/future-status/store/mailbox/agents/fs1.md"
 expect "doctor reports a mismatched name before a future status" 1 "agents/fs1\.md names fs2, not fs1" as fs1 doctor
 expect "watch reports a mismatched name before a future status" 1 "agents/fs1\.md names fs2, not fs1" as fs1 watch 1 1
+# doctor prints a mismatched name escaped (it and update print with printf: an echo that reads backslashes, as macOS's
+# sh does, would turn the escapes back into the bytes)
+awk '/^name:/ { printf "name: fs\033[31m2\n"; next } { print }' "$W/future-status/store/mailbox/agents/fs1.md" > "$W/future-status/fs1.n" &&
+  mv "$W/future-status/fs1.n" "$W/future-status/store/mailbox/agents/fs1.md"
+out=$(as fs1 doctor 2>&1)
+printf '%s\n' "$out" | grep -q 'names fs\\x1b\[31m2, not fs1' && ! printf '%s\n' "$out" | grep -q "$(printf '\033')" &&
+  ok "doctor prints a mismatched record name escaped" || no "doctor printed a mismatched record name unescaped" "$out"
 }
 section cli-hardening sec_cli_hardening
 sec_dir_name_race() {
