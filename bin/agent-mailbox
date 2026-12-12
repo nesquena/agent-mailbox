@@ -504,15 +504,39 @@ clean() { LC_ALL=C tr '\000' '\377' | LC_ALL=C sed -e "$ESC" ${1:+-e "$1"}; }
 CAP=$(printf '/^.\\{201\\}/{\ns/^\\(.\\{200\\}\\).*/\\1/\ns/[\300-\337]$//\ns/[\340-\357][\200-\277]\\{0,1\\}$//\ns/[\360-\367][\200-\277]\\{0,2\\}$//\ns/$/.../\n}')
 
 # --- the store, through its adapter (contract: adapters/README.md) --------------------------------------------------
+# val_note <root|adapter|branch> <from-flag> <in-setup> [<extra>]: "(from <where>[; <extra>])[: <fix>]"
+val_note() {
+  case "$1" in
+    (root)    vn_f=--root    vn_p='<dir>'  vn_e=AGENT_MAILBOX_ROOT    vn_ev=${AGENT_MAILBOX_ROOT:-}    vn_k= ;;
+    (adapter) vn_f=--adapter vn_p='<name>' vn_e=AGENT_MAILBOX_ADAPTER vn_ev=${AGENT_MAILBOX_ADAPTER:-} vn_k=adapter ;;
+    (branch)  vn_f=--branch  vn_p='<name>' vn_e=AGENT_MAILBOX_BRANCH  vn_ev=${AGENT_MAILBOX_BRANCH:-}  vn_k= ;;
+  esac
+  if [ -n "$2" ]; then
+    vn_w="from $vn_f" vn_h="pass $vn_f $vn_p"
+  elif [ -n "$vn_ev" ]; then
+    vn_w="from $vn_e, which overrides the config"
+    if [ -n "$3" ]; then vn_h="pass $vn_f $vn_p or unset $vn_e"
+    else vn_h="unset $vn_e"; fi
+  elif [ -n "$vn_k" ] && [ -z "$(cfg "$vn_k")" ]; then
+    vn_w="from the default"
+    if [ -n "$3" ]; then vn_h="pass $vn_f $vn_p"
+    else vn_h=""; fi
+  else
+    vn_w="from the config"
+    if [ -n "$3" ]; then vn_h="pass $vn_f $vn_p"
+    else vn_h="run 'agent-mailbox setup $vn_f $vn_p'"; fi
+  fi
+  printf '(%s%s)%s' "$vn_w" "${4:+; $4}" "${vn_h:+: $vn_h}"
+}
 adapter_ok() {
-  matches '^[a-z0-9-]+$' "$1" || die "bad adapter name '$1'"
+  matches '^[a-z0-9-]+$' "$1" || die "bad adapter name '$1' $(val_note adapter "${2:-}" "${3:-}")"
   lib_ok || die "can't find the folder this script is in ($0); set AGENT_MAILBOX_LIB"
-  [ -f "$LIB_DIR/$1.sh" ] || die "no adapter '$1' (looked in $LIB_DIR)"
+  [ -f "$LIB_DIR/$1.sh" ] || die "no adapter '$1' $(val_note adapter "${2:-}" "${3:-}" "looked in $LIB_DIR")"
 }
 load_adapter() {
   lib_ok || die "can't find the folder this script is in ($0); set AGENT_MAILBOX_LIB"
-  root_ok || die "root must be a relative path of letters, digits, '.', '_' and '-' (no part '..' or '.git' in any case, or starting with '-'), not '$ROOT'"
-  branch_ok "$BRANCH" || die "bad branch name '$BRANCH' (from ${AGENT_MAILBOX_BRANCH:+AGENT_MAILBOX_BRANCH, which overrides }the config)"
+  root_ok || die "root must be a relative path of letters, digits, '.', '_' and '-' (no part '..' or '.git' in any case, or starting with '-'), not '$ROOT' $(val_note root "" "")"
+  branch_ok "$BRANCH" || die "bad branch name '$BRANCH' $(val_note branch "" "")"
   [ -n "$STORE" ] || die "no store configured: run 'agent-mailbox setup --store <url|path>' (or set AGENT_MAILBOX_STORE)"
   one_line "the store (from ${AGENT_MAILBOX_STORE:+AGENT_MAILBOX_STORE, which overrides }the config)" "$STORE"
   adapter_ok "$ADAPTER"
@@ -941,13 +965,13 @@ if [ "$cmd" = reply ]; then
 fi
 case "$cmd" in
 setup)
-  store="$STORE" adapter="$ADAPTER" root="$ROOT" branch="$BRANCH" name="${AS:-$(cfg name)}" human=$(cfg human) hset="" seen=""
+  store="$STORE" adapter="$ADAPTER" root="$ROOT" branch="$BRANCH" name="${AS:-$(cfg name)}" human=$(cfg human) hset="" aset="" rset="" bset="" seen=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --store|--adapter|--root|--branch|--name|--human) [ $# -ge 2 ] || die "$1 needs a value"; once "$1" ;;
       *) unknown "$1" ;;
     esac
-    case "$1" in --store) store=$2 ;; --adapter) adapter=$2 ;; --root) root=$2 ;; --branch) branch=$2 ;;
+    case "$1" in --store) store=$2 ;; --adapter) adapter=$2 aset=1 ;; --root) root=$2 rset=1 ;; --branch) branch=$2 bset=1 ;;
                  --name) name=$2 ;; --human) human=$2 hset=1 ;; esac; shift 2
   done
   [ -n "$store" ] || die "usage: setup --store <url|path> [--adapter git|dir] [--root <dir>] [--branch <b>] [--name <me>] [--human <h>]"
@@ -956,9 +980,9 @@ setup)
   if [ -n "${hset:-}" ]; then valid_claim --human "$human"
   elif [ -n "$human" ] && ! matches "$NAME_RE" "$human"; then warn "dropping the config's human '$human': it isn't a name (set one with --human)"; human=""; fi
   for v in store:"$store" adapter:"$adapter" root:"$root" branch:"$branch"; do one_line "${v%%:*}" "${v#*:}"; done
-  [ -z "$adapter" ] || adapter_ok "$adapter"
-  [ -z "$root" ] || root_ok "$root" || die "root must be a relative path of letters, digits, '.', '_' and '-' (no part '..' or '.git' in any case, or starting with '-'), not '$root'"
-  [ -z "$branch" ] || branch_ok "$branch" || die "bad branch name '$branch': pass --branch <name>"
+  [ -z "$adapter" ] || adapter_ok "$adapter" "$aset" 1
+  [ -z "$root" ] || root_ok "$root" || die "root must be a relative path of letters, digits, '.', '_' and '-' (no part '..' or '.git' in any case, or starting with '-'), not '$root' $(val_note root "$rset" 1)"
+  [ -z "$branch" ] || branch_ok "$branch" || die "bad branch name '$branch' $(val_note branch "$bset" 1)"
   [ -n "$CONFIG" ] || die "no config path (set AGENT_MAILBOX_CONFIG, XDG_CONFIG_HOME or HOME, or pass --config)"
   [ ! -L "$CONFIG" ] || die "$CONFIG is a symlink; pass its target file with --config or AGENT_MAILBOX_CONFIG, or replace the link with a copy of its target"
   [ ! -e "$CONFIG" ] || [ -f "$CONFIG" ] || die "$CONFIG isn't a file"
@@ -1973,7 +1997,7 @@ doctor)
   chk "ssh-keygen -Y is available" have_ssh "needed only to sign and verify mail (OpenSSH 8.1+)"
   chk "a store is configured" '[ -n "$STORE" ]' "run setup --store"
   chk "an agent name is set" '[ -n "$ME" ]' "run setup --name, or pass --as"
-  chk "the mailbox folder (root) is valid" root_ok "set it with setup --root: letters, digits, '.', '_' and '-'; no part '..' or '.git' in any case, or starting with '-'"
+  chk "the mailbox folder (root) is valid" root_ok "set it with setup --root${AGENT_MAILBOX_ROOT:+ and unset AGENT_MAILBOX_ROOT}: letters, digits, '.', '_' and '-'; no part '..' or '.git' in any case, or starting with '-'"
   chk "the branch name is valid" 'branch_ok "$BRANCH"' "set it with setup --branch${AGENT_MAILBOX_BRANCH:+ and unset AGENT_MAILBOX_BRANCH}: a name git accepts, of letters, digits, '.', '_', '-' and '/'"
   chk "the CLI finds its adapter" 'matches "^[a-z0-9-]+\$" "$ADAPTER" && lib_ok && [ -f "$LIB_DIR/$ADAPTER.sh" ]' "run it by its path or through install.sh's link, or set AGENT_MAILBOX_LIB"
   sok=""
