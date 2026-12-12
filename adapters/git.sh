@@ -6,7 +6,8 @@
 # - Never `git pull`: it reads FETCH_HEAD, which a watcher fetching in the same clone can rewrite mid-pull. Fetch
 #   into a CLI-owned ref explicitly, rebase onto it, and advance origin/<branch> only once the rebase completes.
 # - A rejected push (someone pushed first) fetches, rebases and retries, with a random pause.
-# - A commit left unpublished by an earlier failure is published by the next command; nothing is resent.
+# - A commit left unpublished by an earlier failure is published by the next command that syncs this clone; nothing is
+#   resent.
 # - A rebase that stops part-way is aborted, so the clone is never left mid-rebase. One that publishes what an earlier
 #   command left, stopped by a conflict with the store, goes on instead (ad_unstick): that commit can't wedge the clone.
 # - The watcher's peek fetch and holds' history fetch write only their own refs (`--refmap=`): git updates a ref only
