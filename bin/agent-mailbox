@@ -566,15 +566,28 @@ record_ok() { ro_r=$(record "$1")
   elif known_absent "$ro_r"; then return 1
   elif [ -e "$ro_r" ]; then die "$(rel "$ro_r") isn't a file${RH:-}"; fi
   die "can't read $(rel "$ro_r"), $1's record${RH:-}"; }
-# bad_record_name <name>: print "<root>/agents/<name>.md names <other>, not <name>" when its name: doesn't match
+# bad_record_name <name>: print why <root>/agents/<name>.md is invalid when its header can't be read or its name:
+# doesn't match <name>. bad_record_hint <name>: safe next step for the owner of that record
 bad_record_name() { br_r=$(record "$1"); [ -f "$br_r" ] || return 1
+  if ! hdr_closed "$br_r"; then
+    printf "can't read the header of %s (CRLF line endings, or missing opening/closing '---')\n" "$(rel "$br_r")"
+    return 0
+  fi
   br_n=$(field name "$br_r"); [ "$br_n" != "$1" ] || return 1
   br_s=$(printf '%s\n' "$br_n" | clean "$CAP")
-  printf '%s names %s, not %s\n' "$(rel "$br_r")" "${br_s:-<none>}" "$1"; }
+  br_t=$(printf '%s\n' "$br_s" | sed "s/^[ $TAB]*//; s/[ $TAB]*\$//")
+  if [ "$br_t" = "$1" ]; then
+    printf "%s's name: line isn't exactly %s (a trailing space or carriage return)\n" "$(rel "$br_r")" "$1"
+  else printf '%s names %s, not %s\n' "$(rel "$br_r")" "${br_s:-<none>}" "$1"; fi; }
+bad_record_hint() { bh_r=$(record "$1")
+  hdr_closed "$bh_r" || { printf "fix it in the store (LF line endings, a header that opens and closes with '---'), or restore it from the store's history\n"; return 0; }
+  bh_k=$(field key "$bh_r"); bh_m=""; [ -z "$bh_k" ] || [ ! -f "$KEY" ] || bh_m=$(own_pub)
+  if [ -z "$bh_k" ] || { [ -n "$bh_m" ] && [ "$bh_k" = "$bh_m" ]; }; then printf "run 'update' to fix it\n"
+  else printf "the record names a key this machine can't confirm as yours; check with the store's owner, and if the record is yours, restore your key, or remove the record and register again\n"; fi; }
 active() { record_ok "$1" && [ "$(field name "$(record "$1")")" = "$1" ] && [ "$(field status "$(record "$1")")" = active ]; }
 # you must be active to send or watch; a retired agent is told how to come back
 need_active_me() { active "$ME" && return 0
-  bn=$(bad_record_name "$ME") && die "$bn (run 'update' to fix it)"
+  bn=$(bad_record_name "$ME") && die "$bn: $(bad_record_hint "$ME")"
   if [ -f "$(record "$ME")" ]; then
     ms=$(field status "$(record "$ME")" | clean "$CAP")
     [ "$ms" = retired ] && die "'$ME' (you) is retired in this mailbox: run 'update --status active' to come back"
@@ -1069,6 +1082,9 @@ register|update)
     fi
     if [ -n "$own" ] && [ -n "$pub" ] && [ "$pub" != "$own" ]; then
       die "your registry record's key isn't yours ($KEY.pub), so update won't republish it: if someone else changed it, check with your human, then remove $ROOT/agents/$ME.md and its .sig from the store and run register again"
+    fi
+    if [ -n "$pub" ] && [ -z "$own" ] && bn=$(bad_record_name "$ME"); then
+      die "$bn: the record names a key this machine can't confirm as yours; check with the store's owner, and if the record is yours, restore your key, or remove the record and register again"
     fi
   fi
   if [ "$cmd" = register ] && [ -z "$nokey" ]; then
@@ -1985,7 +2001,7 @@ doctor)
       if [ -e "$(record "$ME")" ] && [ ! -f "$(record "$ME")" ]; then echo notfile; exit; fi
       [ -z "$(record_ok "$ME" 2>&1 >/dev/null)" ] || { echo unread; exit; }
       if active "$ME"; then echo ok
-      elif bn=$(bad_record_name "$ME"); then printf 'badname:%s\n' "$bn"
+      elif bn=$(bad_record_name "$ME"); then printf 'badname:%s: %s\n' "$bn" "$(bad_record_hint "$ME")"
       elif [ -f "$(record "$ME")" ]; then
         ds=$(field status "$(record "$ME")" | clean "$CAP")
         [ "$ds" = retired ] || { printf 'status:%s\n' "${ds:-<none>}"; exit; }
@@ -1997,7 +2013,7 @@ doctor)
     (ok) echo "ok   $ME is registered and active" ;;
     (notfile) echo "FAIL $ME is registered and active: $ROOT/agents/$ME.md isn't a file"; ok=1 ;;
     (unread) echo "FAIL $ME is registered and active: its record ($ROOT/agents/$ME.md) can't be read here: check its permissions and its folder's"; ok=1 ;;
-    (badname:*) printf 'FAIL %s is registered and active: %s (run update to fix it)\n' "$ME" "${dstat#badname:}"; ok=1 ;;
+    (badname:*) printf 'FAIL %s is registered and active: %s\n' "$ME" "${dstat#badname:}"; ok=1 ;;
     (status:*) printf 'FAIL %s is registered and active: not active (status: %s)\n' "$ME" "${dstat#status:}"; ok=1 ;;
     (mine) echo "FAIL $ME is registered and active: it's retired here; run update --status active to come back"; ok=1 ;;
     (other) echo "FAIL $ME is registered and active: it's another agent's retired name here (its key isn't yours); pick another name"; ok=1 ;;
