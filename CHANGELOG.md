@@ -1,5 +1,123 @@
 # Changelog
 
+## 0.1.8 (2026-12-12)
+
+A new `later` command to put a message aside, and many fixes: names, topics and contexts are checked byte by byte in
+every locale; a registry record whose `name:` doesn't match its file is invalid everywhere; `update` keeps a status a
+later protocol may add; `setup` and `register --key` no longer replace a symlinked config; and commands on a `dir`
+store clean up after a stop or a failed step.
+
+- **New `later` command: put a message aside without consuming it.** `agent-mailbox later <file>` marks a message in
+  your inbox; `watch` and the wake hook skip it until you act on it, and new mail still wakes you. The mark is kept in
+  local state only, never in the store. `later` with no file lists marked messages, `later --undo <file>` removes the
+  mark (the wake hook reports the message again from its next start; a name that isn't marked gets a warning), and
+  `consume`, `send --consume` and `reply` clear it. `list` output is unchanged; `list --long` shows `later` next to
+  marked messages. `doctor` counts `later` as activity, like `read`. (#229)
+
+- **The CLI and its hooks now run in the `C` locale, so names, topics, contexts, hold items and message file names are
+  checked byte by byte.** Before, under a locale whose collation puts uppercase letters or other bytes inside `[a-z]`
+  (such as `en_US.ISO8859-1` or `en_US.US-ASCII` on macOS, or `en_US.ISO-8859-1` on Linux for accented letters), values
+  such as `Ab` or `café` passed those checks. An agent set up with such a name must run `setup --name` again with a
+  valid one. `holds` now lists items in byte order (uppercase before lowercase) in every locale, and messages from `git`
+  now come in English.
+
+- **A registry record whose `name:` header doesn't match its file name is now invalid everywhere.** `send`, `watch` and
+  `doctor` refuse it, naming the mismatch (`<root>/agents/<X>.md names <Y>, not <X>`); `verify`, `trust` and `agents`
+  don't treat its `key:` as usable, and mail from that agent reads `nokey` in `read`, `reply` and `holds` (on a store
+  that requires signatures, its holds and releases stop counting). `<X>` can run `update` to rewrite the record with
+  `name: <X>` when the record has no key or carries `<X>`'s own key; when it names a key this machine can't confirm,
+  `update` refuses, and `send`, `watch` and `doctor` say what to check instead of suggesting `update`. A record with
+  CRLF line endings or an unclosed header now reports that its header can't be read (instead of `names <none>`), and a
+  `name:` line that differs only by spaces around the name says so (instead of `names rx, not rx`).
+
+- **A registry status other than `active` or `retired` (one a later protocol version may add) is now kept by `update`
+  and reported by name.** `update` without `--status`, or with an empty one, keeps the record's status (a `--status`
+  value must still be `active` or `retired`), and `send`, `watch` and `doctor` say `not active (status: <status>)`
+  instead of calling the agent retired. `doctor` also prints a mismatched record name escaped in every shell; before,
+  a name holding a backslash sequence could come out raw or cut short in shells whose `echo` reads backslashes, such as
+  `dash` and macOS's `/bin/sh`.
+
+- **`setup` and `register --key` now refuse a config file that is a symlink or isn't a regular file, instead of
+  replacing it, and `register --key` refuses a config it can't read.** Before, a symlinked config was replaced by a
+  regular file and its target was left without the change, a FIFO or other special file at the config's path was
+  replaced too, and `register --key` turned a config it couldn't read into one holding only the new `key =` line. Each
+  now stops with an error and leaves the config as it was (`register --key` registers nothing). If your config is a
+  symlink, for example from a dotfiles repository, pass its target with `--config` or `AGENT_MAILBOX_CONFIG`, or
+  replace the link with a copy of its target.
+
+- **`setup` now refuses a bad root (such as `../x`, `.git/x` or a part starting with `-`) or an unknown or malformed
+  adapter before writing the config, with the error `init` gives, and leaves an existing config as it was.** This
+  covers a value already in the config or set by `AGENT_MAILBOX_ROOT` or `AGENT_MAILBOX_ADAPTER`, as well as `--root`
+  and `--adapter`; pass `--root` or `--adapter` to replace it. An empty `--root ""` or `--adapter ""` still selects the
+  default.
+
+- **`watch` in a Claude Code session now warns when no config path is set** (no `HOME`, `XDG_CONFIG_HOME` or
+  `AGENT_MAILBOX_CONFIG`, or `--config ""`). The wake hook then re-arms the watch without `--config`, so it uses the
+  default config, if any, and Claude Code's own environment, which can name another store. The watch still starts; pass
+  `--config` with a config file that names the store to make the warning go away.
+
+- **`init`, `register` and `update` on a `dir` store now finish once they start moving `store.md` or the agent record
+  into place.** A stop by `INT`, `TERM` or `HUP` before then still undoes what the command wrote and exits 130; after
+  it, the command ignores the signal and exits 0. Before, a stop at that point could exit 130 with the change already in
+  place, leave a store that `init` couldn't set up again, or leave a signed record beside the wrong signature.
+
+- **`init`, `register` and `update` now exit 130 and clean up when stopped by `INT`, `TERM` or `HUP` on a `dir` store.**
+  Before, in shells that skip the exit cleanup on a stop signal (such as `dash`, Debian's and Ubuntu's `/bin/sh`), a
+  stop partway through left behind the folders and `.keep` files the command had just made, and the command exited 143
+  or 129.
+
+- **`init`, `register` and `update` no longer leave partial state when a later step fails.** `register` and `update`
+  create your inbox folder before writing your record, its signature or the config's key line, and remove the inbox
+  folder they created if a later step fails; `init` removes the `.keep` files and the mailbox folder, `agents/` and
+  `inbox/` it created (not parent folders of a nested root). Before, a folder that couldn't be written left a record and
+  key line with no inbox, or a half-made mailbox.
+
+- **The `dir` adapter no longer calls something missing when it can't tell.** A store path that's a file, a link to
+  nothing you can reach, or a path under a folder you can't search now gets its own message instead of "doesn't exist
+  (run 'agent-mailbox init')", and `init` no longer tries to create it. A message file whose folder can't be searched
+  now reads as unreadable rather than absent, so `holds` stops instead of passing over it.
+
+- **The git adapter ignores two of your git log settings when it reads the store.** With `log.showSignature = true`
+  and signed commits on the store branch, the warning about a rewound branch listed signature lines among the dropped
+  commits, and `holds` verified each signed commit that touched your inbox. With `log.showRoot = false`, `holds` didn't
+  see a hold or release that sat only in the store's first commit (as in a re-created or squashed store), so a release
+  could pass even though that hold was newer. Nothing to change on your side.
+
+- **`consume`, `read`, `reply`, `send --consume`/`--in-reply-to`, and `read`/`watch --except` now refuse a message
+  path that doesn't end in your own `<root>/inbox/<you>/<file>` (`.` parts aside), before reading or removing
+  anything.** Before, they used only the path's last part, so `consume ../carol/<file>` deleted your own message of the
+  same name and left carol's alone. Pass a bare message file name, or a path such as the one `list` or `watch` prints.
+  `verify` now looks a message up in your inbox only by a bare name; a path that doesn't exist is reported as missing.
+
+- **`holds` now refuses a `sent:` time that has the right form but can't be a real time** (month 13, day 32, February
+  29 outside a leap year, hour 24 or more). Before, it counted as a valid hold or release time. It is now read like any
+  other `sent:` that doesn't parse: a signed record blocks the item in delivery order (`whose sent: time doesn't parse`)
+  until the sender's next record with a valid, later `sent:`, and an unsigned one reads `bad` (dropped in a strict
+  store).
+
+- **`send` and `reply` now refuse a `--needs` value that is empty or only spaces and tabs.** Before, `--needs ""` wrote
+  an empty `needs:` line. Pass `--needs none`, or leave `--needs` out, when nothing is needed back.
+
+- **`sent` now shows a message whose header isn't plain as `age ? header not plain`**, as `list --long` does, without
+  reading its `sent:` or `needs:` (so it is no longer marked `stale` either). Before, `sent` read those values from a
+  malformed header.
+
+- **A carriage return inside a message's header line makes the header not plain**, so it reads `bad` as any other
+  non-plain header does.
+
+- **`list --context general` and `read --context general` now match a message with no or an empty `context:`**, which
+  means `general`.
+
+- **`verify` and `trust <name>` now refuse a mailbox whose `store.md` is missing, unclosed, has no valid protocol or
+  names a newer one, as other commands do.** A protocol version must be a positive integer without a leading zero.
+
+- **`send`, `setup`, `register` and `update` now report an unknown option or an extra argument as `unknown option ...`
+  instead of `... needs a value`, and `send` gives the "goes before the command" message for a misplaced `--as` or
+  `--config`.**
+
+- **`send`'s error for an invalid topic or `--context` now states the whole rule: lowercase `a-z`, `0-9`, `.` and `-`,
+  starting with `a-z` or `0-9`, up to 63 characters.**
+
 ## 0.1.7 (2026-12-10)
 
 Mostly fixes around signing and the wake hook: on stores that require signatures, `register` and `update` refuse
