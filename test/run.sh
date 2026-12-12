@@ -1469,6 +1469,21 @@ for AD in $ADAPTERS; do section "adapter-$AD" sec_adapter "$AD"; done
   else no "doctor's count of reported mail waited long for a lock taken after its sync (exit $rc, $(grep -c . < "$T/revs") opens)" "$out"; fi
   kill "$sp" 2>/dev/null; wait "$sp" 2>/dev/null; rm -f "$lk" "$hr/lp@$sid.health" "$hr/lp@$sid.activity"
   [ -z "$hm" ] || as lp consume "$hm" >/dev/null 2>&1
+  # doctor's registration check (its second look at the store) waits only briefly for a lock taken after its sync, then
+  # exits 1 saying the store is busy or can't be reached rather than waiting 2 minutes or suggesting 'run register'
+  sleep 120 & sp=$!; printf '%s %s %s %s\n' "$sp" "$(date +%s)" "$host" "$(started "$sp")" > "$T/lockline2"; : > "$T/revs2"
+  mkdir -p "$T/lk2"; printf '%s\n' '#!/bin/sh' 'case " $* " in (*" rev-parse --local-env-vars "*) echo x >> "$LOCKT/revs2"' \
+    '  [ "$(grep -c . < "$LOCKT/revs2")" != 2 ] || cp "$LOCKT/lockline2" "$LK" ;; esac' 'exec "$REAL_GIT" "$@"' > "$T/lk2/git"
+  chmod +x "$T/lk2/git"
+  out=$(time_cap 25 alp PATH="$T/lk2:$PATH" REAL_GIT="$(command -v git)" LOCKT="$T" LK="$lk" AGENT_MAILBOX_LOCK_WAIT= "$SH" "$CLI" doctor 2>&1); rc=$?
+  if [ "$(grep -c . < "$T/revs2")" -ge 2 ] && [ "$rc" = 1 ] &&
+     printf '%s\n' "$out" | grep -q '^ok   the store is reachable' &&
+     printf '%s\n' "$out" | grep -q "^FAIL lp is registered and active: the store is busy or can't be reached; run doctor again\$" &&
+     ! printf '%s\n' "$out" | grep -q 'run register' &&
+     ! printf '%s\n' "$out" | grep -q 'has been working'; then
+    ok "doctor's registration check waits only briefly for a lock taken after its sync and reports busy"
+  else no "doctor's registration check waited long or gave wrong advice for a lock taken after its sync (exit $rc, $(grep -c . < "$T/revs2") opens)" "$out"; fi
+  kill "$sp" 2>/dev/null; wait "$sp" 2>/dev/null; rm -f "$lk"
   # a lock that can't be made, or a stale one that can't be removed, stops the command, saying so, instead of waiting
   chmod a-w "$ld"
   if (true > "$ld/probe") 2>/dev/null; then rm -f "$ld/probe"; chmod u+w "$ld"
