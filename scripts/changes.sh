@@ -23,29 +23,7 @@ elif [ $# -ne 0 ]; then
 fi
 
 [ -f CHANGELOG.md ] && [ ! -L CHANGELOG.md ] && [ -r CHANGELOG.md ] || die "can't read CHANGELOG.md"
-cl_info=$(LC_ALL=C awk '
-  {
-    raw = $0
-    chk = raw; sub(/\r$/, "", chk)
-    if (chk == "## Unreleased") {
-      n++
-      if (!done) {
-        lines += 2; bytes += length(raw) + 2
-        done = 1; skip_blank = 1; next
-      }
-    }
-    if (skip_blank) {
-      if (chk ~ /^[ \t]*$/) next
-      lines++; bytes++
-      skip_blank = 0
-    }
-    lines++; bytes += length(raw) + 1
-  }
-  END { print n + 0, lines + 0, bytes + 0 }
-' CHANGELOG.md) || die "can't read CHANGELOG.md"
-IFS=' ' read -r unrel_n cl_lines cl_bytes <<EOF
-$cl_info
-EOF
+unrel_n=$(LC_ALL=C awk '{ sub(/\r$/, "") } $0 == "## Unreleased" { n++ } END { print n + 0 }' CHANGELOG.md)
 heading_problem=""
 if [ "$unrel_n" -eq 0 ]; then
   heading_problem="CHANGELOG.md has no '## Unreleased' heading (add one, followed by a blank line, above the newest release's heading)"
@@ -68,9 +46,6 @@ fi
 # one entry (and refused)
 [ -r changes ] && [ -x changes ] || die "can't read changes/"
 list=""
-want_bl=0
-want_bb=0
-frag_n=0
 for entry in changes/* changes/.[!.]* changes/..?*; do
   [ -e "$entry" ] || [ -L "$entry" ] || continue
   b=${entry#changes/}
@@ -89,13 +64,10 @@ for entry in changes/* changes/.[!.]* changes/..?*; do
     END {
       while (n > 0 && lines[n] ~ /^[ \t]*$/) n--
       if (n == 0) { print "empty"; exit 1 }
-      b = 0
       for (i = 1; i <= n; i++) {
         if (substr(lines[i], 1, 1) == "#") { print "heading"; exit 1 }
-        b += length(lines[i]) + 1
       }
       if (substr(lines[1], 1, 2) != "- ") { print "bullet"; exit 1 }
-      print n, b
     }
   ' "$entry" 2>/dev/null) || {
     case "$why" in
@@ -105,12 +77,6 @@ for entry in changes/* changes/.[!.]* changes/..?*; do
       (*) die "can't validate changes/$b" ;;
     esac
   }
-  IFS=' ' read -r fl fb <<EOF
-$why
-EOF
-  want_bl=$((want_bl + fl))
-  want_bb=$((want_bb + fb))
-  frag_n=$((frag_n + 1))
   list="${list:+$list
 }$num $b"
 done
@@ -144,11 +110,15 @@ rm -f "$tmp_block" "$tmp_out"
   set -C
   : > "$tmp_block"
 ) || die "can't create temporary file $tmp_block"
+ends_nl() { [ -s "$1" ] && [ "$(tail -c 1 "$1" | wc -l | tr -d ' \t')" = 1 ]; }
+
 first=1
+last_b=""
 while IFS= read -r b; do
   [ -n "$b" ] || continue
   [ "$first" -eq 1 ] || printf '\n' >> "$tmp_block" || die "can't write temporary file"
   first=0
+  last_b=$b
   LC_ALL=C awk '
     { sub(/\r$/, ""); lines[++n] = $0 }
     END {
@@ -159,11 +129,12 @@ while IFS= read -r b; do
 done <<EOF
 $ordered
 EOF
-want_bl=$((want_bl + frag_n - 1))
-want_bb=$((want_bb + frag_n - 1))
-got_bl=$(LC_ALL=C wc -l < "$tmp_block" | tr -d ' \t')
-got_bb=$(LC_ALL=C wc -c < "$tmp_block" | tr -d ' \t')
-[ "$got_bl" = "$want_bl" ] && [ "$got_bb" = "$want_bb" ] || die "incomplete write to temporary file $tmp_block"
+want_bl_last=$(LC_ALL=C awk '
+  { sub(/\r$/, ""); lines[++n] = $0 }
+  END { while (n > 0 && lines[n] ~ /^[ \t]*$/) n--; if (n > 0) print lines[n] }
+' "changes/$last_b") || die "can't read changes/$last_b"
+ends_nl "$tmp_block" && [ "$(tail -n 1 "$tmp_block")" = "$want_bl_last" ] ||
+  die "incomplete write to temporary file $tmp_block"
 
 (
   set -C
@@ -194,11 +165,18 @@ got_bb=$(LC_ALL=C wc -c < "$tmp_block" | tr -d ' \t')
     END { if (!done) exit 3 }
   ' CHANGELOG.md > "$tmp_out"
 ) || die "can't write temporary CHANGELOG.md"
-want_ol=$((cl_lines + want_bl))
-want_ob=$((cl_bytes + want_bb))
-got_ol=$(LC_ALL=C wc -l < "$tmp_out" | tr -d ' \t')
-got_ob=$(LC_ALL=C wc -c < "$tmp_out" | tr -d ' \t')
-[ "$got_ol" = "$want_ol" ] && [ "$got_ob" = "$want_ob" ] || die "incomplete write to temporary CHANGELOG.md"
+has_tail=$(LC_ALL=C awk '
+  { chk = $0; sub(/\r$/, "", chk) }
+  done && chk !~ /^[ \t]*$/ { f = 1; exit }
+  !done && chk == "## Unreleased" { done = 1 }
+  END { print f + 0 }
+' CHANGELOG.md)
+if [ "$has_tail" -eq 1 ]; then want_out_last=$(tail -n 1 CHANGELOG.md)
+else want_out_last=$want_bl_last; fi
+orig_nb=$(LC_ALL=C grep -c '[^[:space:]]' CHANGELOG.md || true)
+got_nb=$(LC_ALL=C grep -c '[^[:space:]]' "$tmp_out" || true)
+ends_nl "$tmp_out" && [ "$(tail -n 1 "$tmp_out")" = "$want_out_last" ] && [ "$got_nb" -gt "$orig_nb" ] ||
+  die "incomplete write to temporary CHANGELOG.md"
 
 mv -f "$tmp_out" CHANGELOG.md || die "can't replace CHANGELOG.md"
 rm -f "$tmp_block"

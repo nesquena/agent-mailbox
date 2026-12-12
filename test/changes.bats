@@ -614,7 +614,7 @@ SHIM
 case " \$* " in
   (*" changes/10.md "*)
     echo x >> "$d/../trunc-block-bin/seen"
-    if [ "\$(grep -c . < "$d/../trunc-block-bin/seen")" -ge 2 ]; then
+    if [ "\$(grep -c . < "$d/../trunc-block-bin/seen")" -eq 2 ]; then
       "$real_awk" "\$@" | head -n 1
       exit 0
     fi ;;
@@ -647,4 +647,45 @@ SHIM
   cmp -s "$d/CHANGELOG.md" "$d/before.md"
   cmp -s "$d/changes/10.md" "$d/before-10.md"
   [ -z "$(find "$d" -maxdepth 1 -name '.*.tmp.*')" ]
+}
+
+@test "folds a CHANGELOG.md whose last line also appears earlier, and still catches truncation at the earlier line" {
+  local d; d=$(mktree repeat-tail)
+  cat > "$d/CHANGELOG.md" <<'EOF'
+# Changelog
+
+## Unreleased
+
+- **Repeated line.**
+
+## 0.1.5 (2026-01-01)
+
+- **Older release.**
+- **Repeated line.**
+EOF
+  printf -- '- **PR 30.**\n' > "$d/changes/30.md"
+  cp "$d/CHANGELOG.md" "$d/before.md"
+  cp "$d/changes/30.md" "$d/before-30.md"
+  # truncation stopping right at the first occurrence of the repeated last line must still be refused
+  local real_awk; real_awk=$(command -v awk)
+  mkdir -p "$d/../repeat-tail-bin"
+  cat > "$d/../repeat-tail-bin/awk" <<SHIM
+#!/bin/sh
+case " \$* " in
+  (*" -v bf="*) "$real_awk" "\$@" | head -n 7; exit 0 ;;
+esac
+exec "$real_awk" "\$@"
+SHIM
+  chmod +x "$d/../repeat-tail-bin/awk"
+  run env PATH="$d/../repeat-tail-bin:$PATH" sh -c 'cd "$1" && shift && exec "$@"' sh "$d" "$SH" "$SCRIPT"
+  [ "$status" -ne 0 ]
+  cmp -s "$d/CHANGELOG.md" "$d/before.md"
+  cmp -s "$d/changes/30.md" "$d/before-30.md"
+
+  # normal fold succeeds and keeps both occurrences plus the folded fragment
+  run_changes "$d"
+  [ "$status" -eq 0 ]
+  [ ! -e "$d/changes/30.md" ]
+  [ "$(grep -cxF -- '- **Repeated line.**' "$d/CHANGELOG.md")" -eq 2 ]
+  grep -qxF -- '- **PR 30.**' "$d/CHANGELOG.md"
 }
