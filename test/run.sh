@@ -8018,11 +8018,50 @@ if [ -n "$SSH" ]; then
       AGENT_MAILBOX_CONFIG="$T/sgl-link.cfg" AGENT_MAILBOX_NAME= AGENT_MAILBOX_LIB="$ROOTDIR/adapters" \
       "$SH" "$CLI" register --kind t --about t --key "$T/k-sgk.pub" 2>&1); rc=$?
     [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "is a symlink" &&
+      printf '%s\n' "$out" | grep -q "or replace the link with a copy of its target" &&
       printf '%s\n' "$out" | grep -q "couldn't be updated with the key, so nothing was registered" &&
       [ -L "$T/sgl-link.cfg" ] && ! grep -q '^key[[:space:]]*=' "$T/sgl-target.cfg" &&
       [ -z "$(ls -A "$T/sig-sgn/mailbox/agents" | grep '^sgl0\.')" ] && [ ! -e "$T/sig-sgn/mailbox/inbox/sgl0" ] &&
       ok "register --key refuses a symlinked config, keeps the link intact, and registers nothing" ||
       no "register --key replaced a symlinked config or left store files (exit $rc)" "$out; link=$(ls -ld "$T/sgl-link.cfg" 2>&1)"
+    # setup refuses a symlinked config (keeping the link and target intact) and a non-regular-file (FIFO) config
+    printf 'store = /x\n' > "$T/setup-sym-target.cfg"
+    ln -s "$T/setup-sym-target.cfg" "$T/setup-sym-link.cfg"
+    out=$(HOME="$W/home-sgl0" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_CONFIG="$T/setup-sym-link.cfg" \
+      AGENT_MAILBOX_NAME= AGENT_MAILBOX_LIB="$ROOTDIR/adapters" \
+      "$SH" "$CLI" setup --store "$T/sig-sgn" --adapter dir --name sgsym 2>&1); rc=$?
+    [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "is a symlink" &&
+      printf '%s\n' "$out" | grep -q "or replace the link with a copy of its target" &&
+      [ -L "$T/setup-sym-link.cfg" ] && [ "$(cat "$T/setup-sym-target.cfg")" = "store = /x" ] &&
+      ok "setup refuses a symlinked config and leaves the link and target untouched" ||
+      no "setup replaced a symlinked config or changed its target (exit $rc)" "$out; link=$(ls -ld "$T/setup-sym-link.cfg" 2>&1)"
+    mkfifo "$T/setup-fifo.cfg"
+    out=$(HOME="$W/home-sgl0" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_CONFIG="$T/setup-fifo.cfg" \
+      AGENT_MAILBOX_NAME= AGENT_MAILBOX_LIB="$ROOTDIR/adapters" \
+      "$SH" "$CLI" setup --store "$T/sig-sgn" --adapter dir --name sgfifo 2>&1); rc=$?
+    [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "isn't a file" && [ -p "$T/setup-fifo.cfg" ] &&
+      ok "setup refuses a FIFO config and leaves the FIFO intact" ||
+      no "setup overwrote a FIFO config (exit $rc)" "$out; fifo=$(ls -ld "$T/setup-fifo.cfg" 2>&1)"
+    # set_cfg refuses non-regular-file configs (FIFO and directory), registering nothing and leaving them untouched
+    mkfifo "$T/cfg-fifo"
+    out=$(HOME="$W/home-sgf1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+      AGENT_MAILBOX_CONFIG="$T/cfg-fifo" AGENT_MAILBOX_STORE="$T/sig-sgn" AGENT_MAILBOX_ADAPTER=dir \
+      AGENT_MAILBOX_NAME=sgf1 AGENT_MAILBOX_LIB="$ROOTDIR/adapters" \
+      "$SH" "$CLI" register --kind t --about t --key "$T/k-sgk.pub" 2>&1); rc=$?
+    [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "isn't a file" && [ -p "$T/cfg-fifo" ] &&
+      [ -z "$(ls -A "$T/sig-sgn/mailbox/agents" | grep '^sgf1\.')" ] && [ ! -e "$T/sig-sgn/mailbox/inbox/sgf1" ] &&
+      ok "register --key refuses a FIFO config and leaves no record or inbox" ||
+      no "register --key overwrote a FIFO config or left store files (exit $rc)" "$out; fifo=$(ls -ld "$T/cfg-fifo" 2>&1)"
+    mkdir -p "$T/cfg-dir"
+    out=$(HOME="$W/home-sgd1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+      AGENT_MAILBOX_CONFIG="$T/cfg-dir" AGENT_MAILBOX_STORE="$T/sig-sgn" AGENT_MAILBOX_ADAPTER=dir \
+      AGENT_MAILBOX_NAME=sgd1 AGENT_MAILBOX_LIB="$ROOTDIR/adapters" \
+      "$SH" "$CLI" register --kind t --about t --key "$T/k-sgk.pub" 2>&1); rc=$?
+    [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "isn't a file" && [ -d "$T/cfg-dir" ] &&
+      [ -z "$(ls -A "$T/cfg-dir")" ] &&
+      [ -z "$(ls -A "$T/sig-sgn/mailbox/agents" | grep '^sgd1\.')" ] && [ ! -e "$T/sig-sgn/mailbox/inbox/sgd1" ] &&
+      ok "register --key refuses a directory config and leaves no record, inbox or temp file" ||
+      no "register --key wrote into a directory config or left store files (exit $rc)" "$out; dir=$(ls -A "$T/cfg-dir" 2>&1)"
     # when set_cfg fails after another register wrote the same name meanwhile, inb_undo leaves that other record alone
     awk '
       /\[ -z "\$newkey" \] \|\| set_cfg key "\$newkey"/ { print "  echo \"name: other\" > \"$rec\""; print; next }
@@ -9412,6 +9451,45 @@ if locale -a 2>/dev/null | grep -Eqx 'en_US\.(UTF-8|utf8)'; then
 else
   sk "non-UTF-8 byte under en_US.UTF-8 (locale en_US.UTF-8 not installed)"
 fi
+# a future status other than active|retired is preserved by update without --status (or with an empty one), still
+# refused as an explicit --status value, and reported as "not active (status: S)" by need_active_me and doctor while
+# retired keeps its wording
+T="$W/future-status"; mkdir -p "$T"
+as fs1 setup --store "$T/store" --adapter dir --name fs1 >/dev/null
+as fs2 setup --store "$T/store" --adapter dir --name fs2 >/dev/null
+as fs1 init >/dev/null
+as fs1 register --kind t --about init --no-key >/dev/null
+as fs2 register --kind t --about init --no-key >/dev/null
+sed 's/^status: active$/status: paused/' "$T/store/mailbox/agents/fs1.md" > "$T/fs1.p" && mv "$T/fs1.p" "$T/store/mailbox/agents/fs1.md"
+expect "update without --status keeps a future status" 0 "^update: fs1 \(paused\)" as fs1 update --about kept
+grep -qx 'status: paused' "$T/store/mailbox/agents/fs1.md" && grep -qx 'about: kept' "$T/store/mailbox/agents/fs1.md" &&
+  ok "record kept status: paused and updated about: kept" ||
+  no "update without --status changed status or lost about" "$(cat "$T/store/mailbox/agents/fs1.md")"
+expect "update with explicit unknown --status is still refused" 1 "status is active or retired" as fs1 update --status paused
+expect "update with explicit empty --status keeps a future status" 0 "^update: fs1 \(paused\)" as fs1 update --status ""
+expect "update with explicit empty --status keeps active" 0 "^update: fs2 \(active\)" as fs2 update --status ""
+expect "send as agent with future status says not active (status: paused)" 1 "not active \(status: paused\)" \
+  sh -c "printf 'hi\n' | HOME='$W/home-fs1' XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= '$SH' '$CLI' send fs2 hi -"
+expect "watch as agent with future status says not active (status: paused)" 1 "not active \(status: paused\)" \
+  as fs1 watch 1 1
+expect "doctor for agent with future status says not active (status: paused)" 1 "not active \(status: paused\)" \
+  as fs1 doctor
+expect "send to agent with future status refuses" 1 "'fs1' isn't an active agent in this mailbox" \
+  sh -c "printf 'hi\n' | HOME='$W/home-fs2' XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= '$SH' '$CLI' send fs1 hi -"
+expect "update --status active restores an agent from a future status" 0 "^update: fs1 \(active\)" as fs1 update --status active
+expect "doctor passes once restored to active" 0 "^ok   fs1 is registered and active$" as fs1 doctor
+as fs1 update --status retired >/dev/null
+expect "retired keeps existing wording in need_active_me" 1 "'fs1' \(you\) is retired in this mailbox" as fs1 watch 1 1
+expect "retired keeps existing wording in doctor" 1 "it's retired here" as fs1 doctor
+# a kept status is printed escaped by update, watch and doctor (a store writer can put any bytes in a record)
+awk '/^status:/ { printf "status: pa\033[31mused\n"; next } { print }' "$T/store/mailbox/agents/fs1.md" > "$T/fs1.e" &&
+  mv "$T/fs1.e" "$T/store/mailbox/agents/fs1.md"
+for c in "update --about esc" "watch 1 1" doctor; do
+  # shellcheck disable=SC2086
+  out=$(as fs1 $c 2>&1)
+  printf '%s\n' "$out" | grep -q 'pa\\x1b\[31mused' && ! printf '%s\n' "$out" | grep -q "$(printf '\033')" &&
+    ok "$c prints a kept status escaped" || no "$c printed a kept status unescaped" "$out"
+done
 # a registry record agents/X.md whose name: header names Y is invalid everywhere (not active, no usable key), reported
 # clearly by send/watch/doctor, and repairable by X running update
 T="$W/rec-name"; mkdir -p "$T"
@@ -9497,6 +9575,18 @@ sed '$d' "$T/rx.orig" > "$T/store/mailbox/agents/rx.md"
 expect "send to agent with unclosed header reports unreadable header, not names <none>" 1 "can't read the header of .*agents/rx\.md" \
   sh -c "printf 'hi\n' | HOME='$W/home-ry' XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= '$SH' '$CLI' send rx unclosed -"
 mv "$T/rx.orig" "$T/store/mailbox/agents/rx.md"
+# a record whose name: doesn't match its file and whose status is a future one reports the name, not the status
+sed -e 's/^name: fs1$/name: fs2/' -e 's/^status: .*/status: paused/' "$W/future-status/store/mailbox/agents/fs1.md" > "$W/future-status/fs1.n" &&
+  mv "$W/future-status/fs1.n" "$W/future-status/store/mailbox/agents/fs1.md"
+expect "doctor reports a mismatched name before a future status" 1 "agents/fs1\.md names fs2, not fs1" as fs1 doctor
+expect "watch reports a mismatched name before a future status" 1 "agents/fs1\.md names fs2, not fs1" as fs1 watch 1 1
+# doctor prints a mismatched name escaped (it and update print with printf: an echo that reads backslashes, as macOS's
+# sh does, would turn the escapes back into the bytes)
+awk '/^name:/ { printf "name: fs\033[31m2\n"; next } { print }' "$W/future-status/store/mailbox/agents/fs1.md" > "$W/future-status/fs1.n" &&
+  mv "$W/future-status/fs1.n" "$W/future-status/store/mailbox/agents/fs1.md"
+out=$(as fs1 doctor 2>&1)
+printf '%s\n' "$out" | grep -q 'names fs\\x1b\[31m2, not fs1' && ! printf '%s\n' "$out" | grep -q "$(printf '\033')" &&
+  ok "doctor prints a mismatched record name escaped" || no "doctor printed a mismatched record name unescaped" "$out"
 }
 section cli-hardening sec_cli_hardening
 sec_dir_name_race() {
