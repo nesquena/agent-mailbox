@@ -9440,6 +9440,15 @@ expect "doctor passes once restored to active" 0 "^ok   fs1 is registered and ac
 as fs1 update --status retired >/dev/null
 expect "retired keeps existing wording in need_active_me" 1 "'fs1' \(you\) is retired in this mailbox" as fs1 watch 1 1
 expect "retired keeps existing wording in doctor" 1 "it's retired here" as fs1 doctor
+# a kept status is printed escaped by update, watch and doctor (a store writer can put any bytes in a record)
+awk '/^status:/ { printf "status: pa\033[31mused\n"; next } { print }' "$T/store/mailbox/agents/fs1.md" > "$T/fs1.e" &&
+  mv "$T/fs1.e" "$T/store/mailbox/agents/fs1.md"
+for c in "update --about esc" "watch 1 1" doctor; do
+  # shellcheck disable=SC2086
+  out=$(as fs1 $c 2>&1)
+  printf '%s\n' "$out" | grep -q 'pa\\x1b\[31mused' && ! printf '%s\n' "$out" | grep -q "$(printf '\033')" &&
+    ok "$c prints a kept status escaped" || no "$c printed a kept status unescaped" "$out"
+done
 # a registry record agents/X.md whose name: header names Y is invalid everywhere (not active, no usable key), reported
 # clearly by send/watch/doctor, and repairable by X running update
 T="$W/rec-name"; mkdir -p "$T"
@@ -9481,7 +9490,7 @@ expect "doctor passes once update repairs the record name" 0 "^ok   rx is regist
 expect "send to X succeeds once update repairs the record name" 0 "^sent " \
   sh -c "printf 'hi\n' | HOME='$W/home-ry' XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= '$SH' '$CLI' send rx after-fix -"
 # a record whose name: doesn't match its file and whose status is a future one reports the name, not the status
-sed -e 's/^name: fs1$/name: fs2/' -e 's/^status: retired$/status: paused/' "$W/future-status/store/mailbox/agents/fs1.md" > "$W/future-status/fs1.n" &&
+sed -e 's/^name: fs1$/name: fs2/' -e 's/^status: .*/status: paused/' "$W/future-status/store/mailbox/agents/fs1.md" > "$W/future-status/fs1.n" &&
   mv "$W/future-status/fs1.n" "$W/future-status/store/mailbox/agents/fs1.md"
 expect "doctor reports a mismatched name before a future status" 1 "agents/fs1\.md names fs2, not fs1" as fs1 doctor
 expect "watch reports a mismatched name before a future status" 1 "agents/fs1\.md names fs2, not fs1" as fs1 watch 1 1

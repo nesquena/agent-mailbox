@@ -1191,9 +1191,11 @@ register|update)
   # pin your own name only to a key you hold
   [ -z "$pub" ] || { [ "$cmd" = update ] && [ -z "$own" ]; } || keep_pin "$STATE/pins/$STORE_ID/$ME" "$(printf '%s\n' "$pub" | sha)" \
     "your own key" "your record is published; once it can, update records the pin"
-  if [ -n "$unchanged" ] && [ -n "$AD_PUBLISHED" ]; then echo "update: nothing new to update for $ME ($status): the earlier change is now published"
-  elif [ -n "$unchanged" ]; then echo "update: nothing to update for $ME ($status)"
-  else echo "$cmd: $ME ($status)${signed:+, signing key $(printf '%s' "$pub" | cut -c1-24)...}"; fi ;;
+  # (a kept status is whatever the record held, so it's printed escaped, like every record field)
+  kst=$(printf '%s\n' "$status" | clean "$CAP"); kst=${kst:-<none>}
+  if [ -n "$unchanged" ] && [ -n "$AD_PUBLISHED" ]; then echo "update: nothing new to update for $ME ($kst): the earlier change is now published"
+  elif [ -n "$unchanged" ]; then echo "update: nothing to update for $ME ($kst)"
+  else echo "$cmd: $ME ($kst)${signed:+, signing key $(printf '%s' "$pub" | cut -c1-24)...}"; fi ;;
 agents)
   # filters: each given must match (a --group each, for several); a field that isn't well formed matches none
   fh="" fe="" fg="" names="" seen=""
