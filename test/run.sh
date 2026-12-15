@@ -8223,7 +8223,8 @@ for mode in o s f; do
   if [ $mode = o ]; then as k${mode}1 init >/dev/null; else as k${mode}1 init --require-signatures >/dev/null; fi
   for a in k${mode}1 k${mode}2; do as $a register --kind t --about t >/dev/null; done
   echo h | as k${mode}2 send k${mode}1 hz - --hold "z#1 v1" >/dev/null
-  as k${mode}1 holds "z#1" --version v1 >/dev/null 2>&1
+  [ $mode != s ] || echo h | as ks2 send ks1 hz2 - --hold "z#2 v1" >/dev/null
+  as k${mode}1 holds "z#1" --version v1 >/dev/null 2>&1; [ $mode != s ] || as ks1 holds "z#2" --version v1 >/dev/null 2>&1
   rm -rf "$T/w"; git clone -q -b main "$T/store.git" "$T/w" && ssh-keygen -q -t ed25519 -N '' -f "$T/swap" -C swap &&
     (cd "$T/w" && git config user.email e@e && git config user.name e &&
      sed "s|^key: .*|key: $(cut -d' ' -f1,2 "$T/swap.pub")|" mailbox/agents/k${mode}2.md > "$T/rec" &&
@@ -8236,8 +8237,15 @@ for mode in o s f; do
   elif [ $mode = s ]; then
     expect "strict: the changed-key advice says trusting drops the old key's holds" 5 \
       "z#1 is held by ks2 .*then trust ks2 \(mail signed with its old key, holds included, then stops counting\)" as ks1 holds "z#1" --version v1
+    # the advice's order: the sender re-sends, with its new key, a hold it still means (z#2, not z#1), and the reader
+    # trusts only once holds shows it. The re-sent hold holds before trust (as changed) and after it (as verified)
+    cp "$T/swap" "$W/home-ks2/.config/agent-mailbox/keys/ks2" && cp "$T/swap.pub" "$W/home-ks2/.config/agent-mailbox/keys/ks2.pub"
+    echo h | as ks2 send ks1 hz3 - --hold "z#2 v1" >/dev/null
+    expect "strict: a hold re-sent with the new key holds before trust" 5 "z#2 is held by ks2 at v1 \(.*-ks2-hz3.md, changed" \
+      as ks1 holds "z#2" --version v1
     expect "strict: trust says what the old key signed no longer counts" 0 "earlier key \(holds included\) no longer counts" as ks1 trust ks2
     expect "strict: and after trust, the old hold no longer counts" 5 "nothing recorded for z#1" as ks1 holds "z#1" --version v1
+    expect "strict: while the re-sent one still holds" 5 "z#2 is held by ks2 at v1 \(.*-ks2-hz3.md\)" as ks1 holds "z#2" --version v1
   else
     expect "open: the changed-key advice says the old key's holds still count after trust" 5 \
       "z#1 is held by ko2 .*then trust ko2 \(its old key's holds still count after that, since this store doesn't require signatures: ask it to release them\)" as ko1 holds "z#1" --version v1

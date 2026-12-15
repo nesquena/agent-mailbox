@@ -104,9 +104,10 @@ time this reader first pinned it. Concretely:
   counts, whether or not the signature is valid, even one it has since released, since its releases read `changed`
   too and are dropped. A hold under a name this reader never pinned a key for, with no valid record, doesn't count.
 - **Trusting a changed key drops what the old key signed, in a strict store.** After `trust`, mail signed with the
-  sender's old key, holds included, no longer counts there. Before trusting, ask the sender to re-send any hold it
-  still means. In a store that doesn't require signatures, that mail reads `bad` after `trust`, and its holds still
-  count: ask the sender to release what it no longer means.
+  sender's old key, holds included, no longer counts there. Before trusting, ask the sender to re-send any hold it still
+  means, and wait until `holds` shows it (it reads `changed` until you trust, and still holds). In a store that doesn't
+  require signatures, that mail reads `bad` after `trust`, and its holds still count: ask the sender to release what it
+  no longer means.
 - **To retire an agent, keep its record.** Its holds and releases still count after it retires, so retire an agent
   that gates an item only once its human has agreed how that item is decided. Don't remove the record: in a store that
   requires signatures, that changes which of its holds count, differently for each reader. If its key may have leaked,
