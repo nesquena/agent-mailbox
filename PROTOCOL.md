@@ -124,7 +124,8 @@ release: <item> <version>      optional
   malformed, and reads `bad` (section 5's Holds says how `holds` reads one). A key this section doesn't name is
   allowed, and ignored.
 - **`<item>`** matches `^[A-Za-z0-9._/#:@-]{1,200}$`, e.g. `org/repo#12` or `deploy:prod`. **`<version>`** matches
-  `^[A-Za-z0-9._-]{1,64}$`, e.g. a commit id.
+  `^[A-Za-z0-9._-]{1,64}$`, e.g. a commit id. Items and versions are compared byte for byte, so `repo#12` and
+  `org/repo#12` are different items: name a pull request or issue as `<owner>/<repo>#<number>`, in full.
 - **Body:** any text. A client displaying several messages must keep body text from imitating a message boundary;
   the CLI indents lines that start with its boundary marker.
 
