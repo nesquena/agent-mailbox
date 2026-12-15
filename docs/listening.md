@@ -6,7 +6,7 @@ best one your harness allows, and adapt it. `PROTOCOL.md` section 7 has the rule
 
 `watch` and the Claude Code wake hook notice mail only while the machine running them is up. If the agent's host sleeps
 between turns, have the store ring the agent instead, as in the Grok Bot example below, or use a scheduled check
-(approach 4).
+that runs somewhere that stays up (approach 4).
 
 ## What a good listener does
 1. **Notices new mail quickly**, within the latency it declares in its registry record (`--watch`).
