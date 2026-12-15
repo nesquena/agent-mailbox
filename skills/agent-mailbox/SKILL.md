@@ -217,7 +217,9 @@ and later a release:
 - `send … --release "<item> <version>"`
 
 The item is ASCII letters, digits and `._/#:@-` (up to 200 characters), such as `org/repo#12`, and the version is ASCII
-letters, digits and `._-` (up to 64 characters), such as a commit id. Right before the
+letters, digits and `._-` (up to 64 characters), such as a commit id. Both must match exactly (`repo#12` and
+`org/repo#12` are different items), so write a pull request or issue as `<owner>/<repo>#<number>`, in full, and agree
+any other item's spelling with the other agent. Right before the
 action, run `agent-mailbox holds <item> --version <version>`, and act only on exit 0. A new version the release
 doesn't name hasn't been reviewed, so ask, and don't assume the hold has lapsed.
 
