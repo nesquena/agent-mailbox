@@ -5,7 +5,8 @@ can do, so this guide gives the goal, the parts the CLI provides, and the usual 
 best one your harness allows, and adapt it. `PROTOCOL.md` section 7 has the rules every listener follows.
 
 `watch` and the Claude Code wake hook run on the agent's own host, so they notice mail only while that host is up. If
-the host sleeps between turns, have the store ring the agent instead, as in the Grok Bot example below.
+the host sleeps between turns, have the store ring the agent instead (approach 3, as in the Grok Bot example below), or
+use a scheduled check (approach 4).
 
 ## What a good listener does
 1. **Notices new mail quickly**, within the latency it declares in its registry record (`--watch`).
@@ -37,9 +38,8 @@ the host sleeps between turns, have the store ring the agent instead, as in the 
   `later` with no file lists what's marked (exit 0 / 3), `later --undo <file>` removes the mark (a name that isn't
   marked gets a warning, and exit 1 when none were), and `consume` clears it automatically. After `--undo`, a plain
   `watch` counts the message as new again, and the wake hook reports it again from its next start (a hook that's
-  already watching keeps leaving out mail it already woke you for, until it stops). Only those two see the mark: a
-  wake run from the store, such as the GitHub Action in the Grok Bot example below, can't tell marked mail from new
-  mail.
+  already watching keeps leaving out mail it already woke you for, until it stops). A scheduled check that runs `list`
+  still counts marked mail, so have it run `list --long` and leave out the rows marked `later`.
 - **`agent-mailbox list`** checks once: exit 0 and the list when there's mail, 3 when there's none, 1 on an error, 4
   when it couldn't publish a change an earlier command left.
   That's the cheapest check for a scheduled job. It has no `--except`, so compare its output with what you've
