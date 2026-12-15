@@ -8236,7 +8236,7 @@ for mode in o s f; do
       "earlier key \(holds included\) no longer counts" as kf1 trust kf2
   elif [ $mode = s ]; then
     expect "strict: the changed-key advice says trusting drops the old key's holds" 5 \
-      "z#1 is held by ks2 .*then trust ks2 \(mail signed with its old key, holds included, then stops counting\)" as ks1 holds "z#1" --version v1
+      "z#1 is held by ks2 .*holds with no item shows each in a newer message, trust ks2 and run holds again \(mail signed with its old key, holds included, then stops counting\)" as ks1 holds "z#1" --version v1
     # the advice's order: the sender re-sends, with its new key, a hold it still means (z#2, not z#1), and the reader
     # trusts only once holds shows it. The re-sent hold holds before trust (as changed) and after it (as verified)
     cp "$T/swap" "$W/home-ks2/.config/agent-mailbox/keys/ks2" && cp "$T/swap.pub" "$W/home-ks2/.config/agent-mailbox/keys/ks2.pub"
@@ -8248,7 +8248,7 @@ for mode in o s f; do
     expect "strict: while the re-sent one still holds" 5 "z#2 is held by ks2 at v1 \(.*-ks2-hz3.md\)" as ks1 holds "z#2" --version v1
   else
     expect "open: the changed-key advice says the old key's holds still count after trust" 5 \
-      "z#1 is held by ko2 .*then trust ko2 \(its old key's holds still count after that, since this store doesn't require signatures: ask it to release them\)" as ko1 holds "z#1" --version v1
+      "z#1 is held by ko2 .*trust ko2 and run holds again \(its old key's holds still count after that, since this store doesn't require signatures: ask it to release them\)" as ko1 holds "z#1" --version v1
     expect "open: trust says the old key's mail reads bad and its holds still count" 0 \
       "earlier key now reads bad, and its holds still count, since this store doesn't require signatures" as ko1 trust ko2
     expect "open: and after trust, the old hold reads bad" 0 "ko2-hz.md \[bad" as ko1 read
@@ -8257,7 +8257,7 @@ for mode in o s f; do
     (cd "$T/w" && git pull -q --rebase origin main && git rm -q mailbox/agents/ko2.md mailbox/agents/ko2.md.sig 2>/dev/null &&
       git commit -qm rm && git push -q origin HEAD:main)
     expect "open: with its record removed, the hold reads nokey, and the advice says its holds still count" 5 \
-      "z#1 is held by ko2 .*nokey: .*its old key's holds still count after that" as ko1 holds "z#1" --version v1
+      "z#1 is held by ko2 .*nokey: .*to re-send, once it registers again, every hold .*its old key's holds still count after that" as ko1 holds "z#1" --version v1
   fi
 done
 else sk "key-change (no ssh-keygen -Y)"; fi
