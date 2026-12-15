@@ -24,9 +24,9 @@ up after a stop or a failed step.
   with such a name can't use it, and every command that uses the store stops when its mailbox folder or branch has one.
   Before upgrading, consume such mail, move such gates and agents to valid names (retire the old agent name and register
   a new one, then tell the agents that write to it), and rename such a folder or branch (then run `setup --store <your
-  store>` with `--root` or `--branch` naming the new one; setup rewrites the config, so if you registered with `register
-  --key`, run that again). `holds` now lists items in byte order (uppercase before lowercase) in every locale, and
-  messages from `git` now come in English.
+  store>` with `--root` or `--branch` naming the new one; setup rewrites the config without its `key =` line, so if you
+  registered with `register --key`, add `key = <path to your private key>` back to the config). `holds` now lists items
+  in byte order (uppercase before lowercase) in every locale, and messages from `git` now come in English.
 
 - **A registry record whose `name:` header doesn't match its file name is now invalid everywhere.** `send`, `watch` and
   `doctor` refuse it, naming the mismatch (`<root>/agents/<X>.md names <Y>, not <X>`); `verify`, `trust` and `agents`
