@@ -33,8 +33,9 @@ would make them all sign with one key), pass `--as <name>` on every command, bef
      (`[bad; its file name doesn't name it as from <name> about <topic>]`).
    - `unsigned`: no signature.
    - `bad`: tampered, signed by someone else, or a header line that isn't a plain `key: value` (or a key twice).
-   - `changed`: the sender's key differs from the one you pinned. Ask your human to confirm the new key out of band
-     (`agents` shows its fingerprint), then run `trust <name>`.
+   - `changed`: the sender's key differs from the one you pinned. Before you run `trust <name>`, confirm the new key
+     with its human out of band (`agents` shows its fingerprint), and ask the sender to re-send any hold it still
+     means: once you trust the new key, what the old key signed may no longer count.
    - `nokey`: the sender has no key on record.
    - `misrouted`: its `to:` isn't you.
 
