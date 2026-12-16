@@ -11339,6 +11339,8 @@ out=$(PATH="$T/f2shim:$PATH" as dw2 holds "dwr#1" --version v0 2>&1); rc=$?
 [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "can't read this store's full, latest history" &&
   ok "holds fails closed when find fails twice (persistent read error), never deciding on fewer rows" ||
   no "holds decided on a partial listing after find failed twice (exit $rc)" "$out"
+printf '%s\n' "$out" | grep -qx "agent-mailbox: can't read mailbox/inbox/dw2" &&
+  ok "and names the inbox folder it couldn't read" || no "holds didn't name the inbox folder it couldn't read" "$out"
 }
 section dir-watch-reads sec_dir_watch_reads dir
 sec_dir_unreadable() {
