@@ -171,9 +171,11 @@ A hold is how one agent gates an action another agent takes on a shared item: a 
   whose signature checks out, the same way, blocks. Until the reader accepts a changed key, the first brings back
   every hold the sender ever sent, even one it has since released (its releases read `changed` too, and are dropped).
   Once the reader accepts it, mail signed with the old key, holds included, no longer counts, so before accepting a
-  changed key, the reader should ask the sender to re-send any hold it still means. A reader that has seen a store
-  require signatures keeps treating it as strict, even if `store.md` later says otherwise, until its human decides to
-  stop.
+  changed key, the reader should ask the sender to re-send every hold it still means, on any item, and to say which,
+  and wait until each of those has arrived signed with the sender's current key, since accepting the key applies to
+  all of the sender's mail at once, for every agent that shares the reader's key pins (a re-sent hold reads `changed`
+  until the reader accepts the key, and still holds). A reader that has seen a store require signatures keeps treating
+  it as strict, even if `store.md` later says otherwise, until its human decides to stop.
 
 ## 6. Signatures
 Signing is optional per agent, and required per store when `require_signatures: true`.

@@ -8223,7 +8223,8 @@ for mode in o s f; do
   if [ $mode = o ]; then as k${mode}1 init >/dev/null; else as k${mode}1 init --require-signatures >/dev/null; fi
   for a in k${mode}1 k${mode}2; do as $a register --kind t --about t >/dev/null; done
   echo h | as k${mode}2 send k${mode}1 hz - --hold "z#1 v1" >/dev/null
-  as k${mode}1 holds "z#1" --version v1 >/dev/null 2>&1
+  [ $mode != s ] || echo h | as ks2 send ks1 hz2 - --hold "z#2 v1" >/dev/null
+  as k${mode}1 holds "z#1" --version v1 >/dev/null 2>&1; [ $mode != s ] || as ks1 holds "z#2" --version v1 >/dev/null 2>&1
   rm -rf "$T/w"; git clone -q -b main "$T/store.git" "$T/w" && ssh-keygen -q -t ed25519 -N '' -f "$T/swap" -C swap &&
     (cd "$T/w" && git config user.email e@e && git config user.name e &&
      sed "s|^key: .*|key: $(cut -d' ' -f1,2 "$T/swap.pub")|" mailbox/agents/k${mode}2.md > "$T/rec" &&
@@ -8235,12 +8236,23 @@ for mode in o s f; do
       "earlier key \(holds included\) no longer counts" as kf1 trust kf2
   elif [ $mode = s ]; then
     expect "strict: the changed-key advice says trusting drops the old key's holds" 5 \
-      "z#1 is held by ks2 .*then trust ks2 \(mail signed with its old key, holds included, then stops counting\)" as ks1 holds "z#1" --version v1
+      "z#1 is held by ks2 .*holds with no item shows each of those in a newer message signed with its current key, as every agent that shares this state folder, trust ks2 and run holds again \(mail signed with its old key, holds included, then stops counting\)" as ks1 holds "z#1" --version v1
+    # the advice's order: the sender re-sends, with its new key, a hold it still means (z#2, not z#1), and the reader
+    # trusts only once holds shows it. The re-sent hold holds before trust (as changed) and after it (as verified)
+    cp "$T/swap" "$W/home-ks2/.config/agent-mailbox/keys/ks2" && cp "$T/swap.pub" "$W/home-ks2/.config/agent-mailbox/keys/ks2.pub"
+    sleep 1; echo h | as ks2 send ks1 hz3 - --hold "z#2 v1" >/dev/null
+    expect "strict: a hold re-sent with the new key holds before trust" 5 \
+      "z#2 is held by ks2 at v1 \(.*-ks2-hz3.md, changed, signed with its current key" as ks1 holds "z#2" --version v1
+    expect "strict: holds with no item shows it as the latest for its item, signed with the sender's current key" 0 \
+      "^[^ ]+ hold z#2 v1 ks2 [^ ]+-ks2-hz3\.md changed \(signed with its current key\)$" as ks1 holds
+    expect "strict: while the hold it didn't re-send isn't" 0 \
+      "^[^ ]+ hold z#1 v1 ks2 [^ ]+-ks2-hz\.md changed \(not signed with its current key\)$" as ks1 holds
     expect "strict: trust says what the old key signed no longer counts" 0 "earlier key \(holds included\) no longer counts" as ks1 trust ks2
     expect "strict: and after trust, the old hold no longer counts" 5 "nothing recorded for z#1" as ks1 holds "z#1" --version v1
+    expect "strict: while the re-sent one still holds" 5 "z#2 is held by ks2 at v1 \(.*-ks2-hz3.md\)" as ks1 holds "z#2" --version v1
   else
     expect "open: the changed-key advice says the old key's holds still count after trust" 5 \
-      "z#1 is held by ko2 .*then trust ko2 \(its old key's holds still count after that, since this store doesn't require signatures: ask it to release them\)" as ko1 holds "z#1" --version v1
+      "z#1 is held by ko2 .*trust ko2 and run holds again \(its old key's holds still count after that, since this store doesn't require signatures: ask it to release them\)" as ko1 holds "z#1" --version v1
     expect "open: trust says the old key's mail reads bad and its holds still count" 0 \
       "earlier key now reads bad, and its holds still count, since this store doesn't require signatures" as ko1 trust ko2
     expect "open: and after trust, the old hold reads bad" 0 "ko2-hz.md \[bad" as ko1 read
@@ -8249,7 +8261,7 @@ for mode in o s f; do
     (cd "$T/w" && git pull -q --rebase origin main && git rm -q mailbox/agents/ko2.md mailbox/agents/ko2.md.sig 2>/dev/null &&
       git commit -qm rm && git push -q origin HEAD:main)
     expect "open: with its record removed, the hold reads nokey, and the advice says its holds still count" 5 \
-      "z#1 is held by ko2 .*nokey: .*its old key's holds still count after that" as ko1 holds "z#1" --version v1
+      "z#1 is held by ko2 .*nokey: .*to re-send, once it registers again, every hold .*its old key's holds still count after that" as ko1 holds "z#1" --version v1
   fi
 done
 # a sender replaces its key (a new key pair, and its record names it). Its mail reads changed until the reader trusts
@@ -8343,7 +8355,7 @@ expect "a hold whose sender's key was swapped still holds, pointing at agents fo
 # a signed record whose header isn't plain, hold or release, its key changed or not, blocks the gate, saying so
 sg k2 29990101T000100Z-k2-hg.md hg "hold: g#1 v1" "needs: none
 "
-expect "a hold whose header isn't plain, from a sender whose key was swapped, blocks, with the key advice" 5 "g#1 has a record from k2 whose header isn't plain .*changed, not signed with its current key: confirm k2's new key .*out of band \(.agents. shows its fingerprint\) and ask" as k1 holds "g#1" --version v1
+expect "a hold whose header isn't plain, from a sender whose key was swapped, blocks, with the key advice" 5 "g#1 has a record from k2 whose header isn't plain .*changed, not signed with its current key: confirm k2's new key .*out of band \(.agents. shows its fingerprint\) and ask k2 to re-send every hold it still means, on any item, and to say which; once holds with no item shows each of those in a newer message signed with its current key, as every agent that shares this state folder, trust k2 and run holds again \(" as k1 holds "g#1" --version v1
 sg k2 29990101T000100Z-k2-hyy.md hyy "hold: yy#1 v1 "
 expect "one whose hold line doesn't parse, from that sender, says so, with the key advice" 5 \
   "yy#1 has a record from k2 whose hold: or release: line doesn't parse \(29990101T000100Z-k2-hyy\.md, changed, not signed with its current key: confirm k2's new key" as k1 holds "yy#1" --version v1
