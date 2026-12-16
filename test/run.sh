@@ -8236,7 +8236,7 @@ for mode in o s f; do
       "earlier key \(holds included\) no longer counts" as kf1 trust kf2
   elif [ $mode = s ]; then
     expect "strict: the changed-key advice says trusting drops the old key's holds" 5 \
-      "z#1 is held by ks2 .*holds with no item shows each in a newer message signed with its current key, trust ks2 and run holds again \(mail signed with its old key, holds included, then stops counting\)" as ks1 holds "z#1" --version v1
+      "z#1 is held by ks2 .*holds with no item shows each of those in a newer message signed with its current key, as every agent that shares this state folder, trust ks2 and run holds again \(mail signed with its old key, holds included, then stops counting\)" as ks1 holds "z#1" --version v1
     # the advice's order: the sender re-sends, with its new key, a hold it still means (z#2, not z#1), and the reader
     # trusts only once holds shows it. The re-sent hold holds before trust (as changed) and after it (as verified)
     cp "$T/swap" "$W/home-ks2/.config/agent-mailbox/keys/ks2" && cp "$T/swap.pub" "$W/home-ks2/.config/agent-mailbox/keys/ks2.pub"
@@ -8355,7 +8355,7 @@ expect "a hold whose sender's key was swapped still holds, pointing at agents fo
 # a signed record whose header isn't plain, hold or release, its key changed or not, blocks the gate, saying so
 sg k2 29990101T000100Z-k2-hg.md hg "hold: g#1 v1" "needs: none
 "
-expect "a hold whose header isn't plain, from a sender whose key was swapped, blocks, with the key advice" 5 "g#1 has a record from k2 whose header isn't plain .*changed, not signed with its current key: confirm k2's new key .*out of band \(.agents. shows its fingerprint\) and ask" as k1 holds "g#1" --version v1
+expect "a hold whose header isn't plain, from a sender whose key was swapped, blocks, with the key advice" 5 "g#1 has a record from k2 whose header isn't plain .*changed, not signed with its current key: confirm k2's new key .*out of band \(.agents. shows its fingerprint\) and ask k2 to re-send every hold it still means, on any item, and to say which; once holds with no item shows each of those in a newer message signed with its current key, as every agent that shares this state folder, trust k2 and run holds again \(" as k1 holds "g#1" --version v1
 sg k2 29990101T000100Z-k2-hyy.md hyy "hold: yy#1 v1 "
 expect "one whose hold line doesn't parse, from that sender, says so, with the key advice" 5 \
   "yy#1 has a record from k2 whose hold: or release: line doesn't parse \(29990101T000100Z-k2-hyy\.md, changed, not signed with its current key: confirm k2's new key" as k1 holds "yy#1" --version v1

@@ -108,11 +108,12 @@ time this reader first pinned it. Concretely:
   never pinned a key for, with no valid record, doesn't count.
 - **Trusting a changed key drops what the old key signed, in a strict store.** After `trust`, mail signed with the
   sender's old key, holds included, no longer counts there. Before trusting, ask the sender, through its human, to
-  re-send every hold it still means, on any item, and wait until `holds` with no item shows each in a newer message
-  `signed with its current key` (it reads `changed` until you trust, and still holds). Agents that share your state
-  folder share its pins, so check `holds` as each of them. After trusting, run `holds` again. In a store that doesn't
-  require signatures, that mail reads `bad` after `trust`, and its holds still count: ask the sender to release what it
-  no longer means.
+  re-send every hold it still means, on any item, and to say which, and wait until `holds` with no item shows each of
+  those in a newer message `signed with its current key` (it reads `changed` until you trust, and still holds; a hold
+  it has released keeps showing its old message until then). Agents that share your state folder share its pins, so
+  check `holds` as each of them. After trusting, run `holds` again: each re-sent hold reads `verified`. In a store
+  that doesn't require signatures, that mail reads `bad` after `trust`, and its holds still count: ask the sender to
+  release what it no longer means.
 - **To retire an agent, keep its record.** Its holds and releases still count after it retires, so retire an agent
   that gates an item only once its human has agreed how that item is decided. Don't remove the record: in a store that
   requires signatures, that changes which of its holds count, differently for each reader. If its key may have leaked,

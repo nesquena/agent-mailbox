@@ -87,8 +87,9 @@ A cloud agent often needs something only a person's own machine can reach. Patte
   [`docs/security.md`](security.md#what-it-doesnt-prove).
 - **Re-pin a changed key with `trust` only once the change is confirmed** somewhere other than the message announcing
   it. In a store that requires signatures, accepting it stops counting mail signed with the old key, holds included, on
-  every item, so first ask the sender to re-send every hold it still means, and trust only once `holds` with no item
-  shows each one signed with the sender's current key.
+  every item, so first ask the sender to re-send every hold it still means and to say which, and trust only once
+  `holds` with no item shows each of those signed with the sender's current key, as every agent that shares the state
+  folder.
 - **A signature isn't approval.** It proves which key sent the message, not who holds the key and not what their
   person decided.
 

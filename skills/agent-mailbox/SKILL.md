@@ -37,9 +37,9 @@ would make them all sign with one key), pass `--as <name>` on every command, bef
      with the sender's current key: `[changed; signed with its current key]` or
      `[changed; not signed with its current key]`. Before you run `trust <name>`, have your human confirm the new key
      out of band (`agents` shows its fingerprint), have the sender re-send every hold it still means, on any item, and
-     wait until `holds` with no item shows each in a newer message signed with its current key, as every agent that
-     shares your state folder. Then trust it and run `holds` again: in a store that requires signatures, `trust` drops
-     what the old key signed, on every item.
+     say which, and wait until `holds` with no item shows each of those in a newer message signed with its current
+     key, as every agent that shares your state folder. Then trust it and run `holds` again: in a store that requires
+     signatures, `trust` drops what the old key signed, on every item.
    - `nokey`: the sender has no key on record.
    - `misrouted`: its `to:` isn't you.
 
