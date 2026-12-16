@@ -35,7 +35,8 @@ would make them all sign with one key), pass `--as <name>` on every command, bef
    - `bad`: tampered, signed by someone else, or a header line that isn't a plain `key: value` (or a key twice).
    - `changed`: the sender's key differs from the one you pinned. It's followed by whether the message is signed
      with the sender's current key: `[changed; signed with its current key]` or
-     `[changed; not signed with its current key]`.
+     `[changed; not signed with its current key]`. Neither shows that the new key is the sender's: confirm that with
+     your human.
    - `nokey`: the sender has no key on record.
    - `misrouted`: its `to:` isn't you.
 

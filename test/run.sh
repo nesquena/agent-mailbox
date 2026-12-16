@@ -8297,6 +8297,16 @@ for mode in o s; do
   else
     expect "o: a release signed with the current key counts, saying so" 0 \
       "y#2 released by kn${mode}2 at v1 \([^ ]+-r2\.md, changed, signed with its current key\)" as kn${mode}1 holds "y#2" --version v1
+    # two releases sent at the same time for different versions conflict; the conflict row keeps the note
+    for n in 1 2; do m=mailbox/inbox/kn${mode}1/29990101T000100Z-kn${mode}2-c$n.md
+      (cd "$T/w" && git pull -q --rebase origin main &&
+       printf -- '---\nprotocol: 1\nfrom: kn%s2\nto: kn%s1\ntopic: c%s\ncontext: general\nsent: 2999-01-01T00:01:00Z\nin_reply_to: none\nneeds: none\nrelease: y#4 v%s\n---\n\nc\n' \
+         $mode $mode $n $n > $m && ssh-keygen -Y sign -q -n agent-mailbox -f "$K" $m && git add -A && git commit -qm c$n &&
+       git push -q origin HEAD:main)
+    done
+    expect "o: a conflict row from that sender keeps the note after its 7 columns" 0 \
+      "^2999-01-01T00:01:00Z conflict y#4 v[12],v[12] kn${mode}2 29990101T000100Z-kn${mode}2-c[12]\.md changed \(signed with its current key\)$" \
+      as kn${mode}1 holds
   fi
 done
 else sk "key-change (no ssh-keygen -Y)"; fi
