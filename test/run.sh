@@ -19,7 +19,7 @@ CLI="$ROOTDIR/bin/agent-mailbox"
 SH="${TEST_SHELL:-sh}"
 # each simulated agent's HOME must decide its config and state: clear anything the host sets (CI runners set XDG_*)
 unset XDG_CONFIG_HOME XDG_STATE_HOME AGENT_MAILBOX_CONFIG AGENT_MAILBOX_STATE AGENT_MAILBOX_NAME AGENT_MAILBOX_STORE \
-  AGENT_MAILBOX_ADAPTER AGENT_MAILBOX_ROOT AGENT_MAILBOX_BRANCH AGENT_MAILBOX_KEY AGENT_MAILBOX_SESSION CLAUDE_CODE_SESSION_ID \
+  AGENT_MAILBOX_ADAPTER AGENT_MAILBOX_ROOT AGENT_MAILBOX_BRANCH AGENT_MAILBOX_KEY AGENT_MAILBOX_LIB AGENT_MAILBOX_SESSION CLAUDE_CODE_SESSION_ID \
   AI_AGENT CLAUDE_PID CLAUDE_CODE_ENTRYPOINT RWMAX CLAUDE_CONFIG_DIR
 LIST="" ONLY="" SHARD="" ORDER="" ADAPTERS="" BAD=""
 while [ $# -gt 0 ]; do
@@ -5720,6 +5720,10 @@ expect "no adapter on a standalone CLI copy gives the install/AGENT_MAILBOX_LIB 
 expect "and setup with an empty AGENT_MAILBOX_LIB gives the same hint without looping" 1 \
   "no adapter 'dir' \(looked in .*\): run it by its path or through install\.sh's link, or set AGENT_MAILBOX_LIB\$" \
   env HOME="$W/home-wae" AGENT_MAILBOX_LIB="$T/empty-lib" "$SH" "$CLI" setup --store "$T/store" --adapter dir --name wae
+mkdir -p "$T/badname-lib"; : > "$T/badname-lib/Dir.sh"; mkdir "$T/badname-lib/git.sh"
+expect "and the same when the folder holds only files and folders that aren't adapters" 1 \
+  "no adapter 'dir' \(looked in .*\): run it by its path or through install\.sh's link, or set AGENT_MAILBOX_LIB\$" \
+  env HOME="$W/home-wae" AGENT_MAILBOX_LIB="$T/badname-lib" "$SH" "$CLI" setup --store "$T/store" --adapter dir --name wae
 if [ -n "$SSH" ]; then
   ssh-keygen -q -t ed25519 -N '' -f "$T/own" -C own
   as w2 setup --store "$T/store" --adapter dir --name w2 >/dev/null
@@ -9394,9 +9398,13 @@ expect "a store with no mailbox doesn't tell every agent to init" 1 "if that's w
 expect "update refuses --key, pointing at Replacing your key" 1 "update can't change a key; see JOIN.md's .Replacing your key." \
   as hp1 update --key "$T/any.pub"
 expect "and refuses --no-key the same way" 1 "update can't change a key" as hp1 update --no-key
-expect "setup refuses an adapter with a line break" 1 "adapter can't hold a line break" as hp2 setup --store "$T/store" \
-  --adapter "dir
+expect "setup refuses an adapter with a line break" 1 "adapter can't hold a line break \(from --adapter\): pass --adapter <name>\$" \
+  as hp2 setup --store "$T/store" --adapter "dir
 x" --name hp2
+expect "and a root with one from AGENT_MAILBOX_ROOT, naming it" 1 \
+  "root can't hold a line break \(from AGENT_MAILBOX_ROOT, which overrides the config\): unset AGENT_MAILBOX_ROOT\$" \
+  env HOME="$W/home-hp2" AGENT_MAILBOX_ROOT="a
+b" "$SH" "$CLI" setup --store "$T/store" --name hp2
 expect "a store from AGENT_MAILBOX_STORE with a line break is refused" 1 "store \(from AGENT_MAILBOX_STORE.*can't hold a line break" \
   env HOME="$W/home-hp1" AGENT_MAILBOX_STORE="$T/store
 x" "$SH" "$CLI" list

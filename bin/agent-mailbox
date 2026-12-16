@@ -271,7 +271,7 @@ ME="${AS:-${AGENT_MAILBOX_NAME:-$(session_name || true)}}"; ME="${ME:-$(cfg name
 KEY="${AGENT_MAILBOX_KEY:-$(cfg key)}"; [ -n "$KEY" ] || [ -z "$ME" ] || [ -z "$CONFIG_HOME" ] || KEY="$CONFIG_HOME/keys/$ME"
 
 # --- helpers -------------------------------------------------------------------------------------------------------
-one_line() { [ "$(printf '%s' "$2" | tr -d '\r\n')" = "$2" ] || die "$1 can't hold a line break"; }
+one_line() { [ "$(printf '%s' "$2" | tr -d '\r\n')" = "$2" ] || die "$1 can't hold a line break${3:+ $3}"; }
 one_line "the state folder (from AGENT_MAILBOX_STATE, XDG_STATE_HOME or HOME)" "$STATE"
 valid_name() { one_line name "$1"; matches "$NAME_RE" "$1" || die "'$1' isn't a valid name (lowercase a-z, 0-9, '.', '-'; up to 63)"; }
 need_me() { [ -n "$ME" ] || die "no agent name: run setup --name, set AGENT_MAILBOX_NAME, or pass --as"; valid_name "$ME"; }
@@ -530,7 +530,7 @@ val_note() {
 has_adapters() {
   for ha_f in "$LIB_DIR"/*.sh; do
     [ -f "$ha_f" ] || continue
-    case "$(basename "$ha_f" .sh)" in (*[!a-z0-9-]*|'') continue ;; (*) return 0 ;; esac
+    ha_n=${ha_f##*/}; case "${ha_n%.sh}" in (*[!a-z0-9-]*|'') continue ;; (*) return 0 ;; esac
   done
   return 1
 }
@@ -1012,7 +1012,8 @@ setup)
   # (only a --human given is refused; a config's own that isn't a name is dropped, saying so)
   if [ -n "${hset:-}" ]; then valid_claim --human "$human"
   elif [ -n "$human" ] && ! matches "$NAME_RE" "$human"; then warn "dropping the config's human '$human': it isn't a name (set one with --human)"; human=""; fi
-  for v in store:"$store" adapter:"$adapter" root:"$root" branch:"$branch"; do one_line "${v%%:*}" "${v#*:}"; done
+  one_line store "$store"; one_line adapter "$adapter" "$(val_note adapter "$adapter_src" 1)"
+  one_line root "$root" "$(val_note root "$root_src" 1)"; one_line branch "$branch" "$(val_note branch "$branch_src" 1)"
   [ -z "$adapter" ] || adapter_ok "$adapter" "$adapter_src" 1
   [ -z "$root" ] || root_ok "$root" || die "root must be a relative path of letters, digits, '.', '_' and '-' (no part '..' or '.git' in any case, or starting with '-'), not '$root' $(val_note root "$root_src" 1)"
   [ -z "$branch" ] || branch_ok "$branch" || die "bad branch name '$branch' $(val_note branch "$branch_src" 1)"
