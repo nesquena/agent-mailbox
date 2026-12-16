@@ -98,7 +98,9 @@ mail is read by `read`, and an error by the commands a notice names. It also:
 - keeps a list of the mail it already woke the session for, passing it as `--except`;
 - reports an error once, naming the commands that show why (`agents`, or the watcher's last output, a local file the
   next watch overwrites when it starts, so read it while the session is woken), then retries quietly;
-- wakes the session once a day, before Claude Code's limit on a hook, so a new watcher starts;
+- silently hands off to a new watcher at a later turn end once the current one has been running for a few hours, so
+  the once-a-day limit wake only fires when a session sees no turn end all day (telling the agent there is nothing to
+  do except end the turn so a new watcher starts);
 - runs only one instance per session;
 - acts only where it can tell that Claude Code runs it in the background (a session in a terminal, Claude Code on
   the web, or the Claude desktop app on macOS); a harness that would wait for the hook instead would hang at every
