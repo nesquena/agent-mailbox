@@ -639,7 +639,10 @@ no_link() {
     cur="$cur/$part"; [ -L "$cur" ] && die "refusing to $nl_act through a symlink in the store: $(rel "$cur")"
   done; return 0
 }
-valid_msg() { matches "$MSG_RE" "$1" || die "'$1' isn't a message file name"; }
+valid_msg() {
+  matches "$MSG_RE" "$1" && return 0
+  case "$1" in (*'*'*|*'?'*|*'['*) die "'$1' isn't a message file name (exact names, not globs; run 'agent-mailbox list' to see names)" ;; esac
+  die "'$1' isn't a message file name"; }
 # msg_name_raw <arg>: refuse whitespace (spaces, tabs, line breaks) in <arg> before taking its basename, so a value
 # holding several paths (such as "$(agent-mailbox list)") isn't silently narrowed to its last basename. Sets MSG_NAME.
 msg_name_raw() {
