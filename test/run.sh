@@ -3991,6 +3991,31 @@ EOF
   [ -z "$(ls "$W/home-trc/.local/state/agent-mailbox/locks/"*/lock 2>/dev/null)" ] &&
     ok "git: read stopped by TERM also releases its clone lock" ||
     no "git: read stopped by TERM left its clone lock behind"
+  # read stopped by pid-only TERM during rec_put (after tmp_untrap) keeps exit 130 and releases its clone lock
+  REAL_MV=$(command -v mv)
+  mkdir -p "$T/slowmv"
+  cat > "$T/slowmv/mv" <<EOF
+#!/bin/sh
+case "\$*" in (*.activity*)
+  if [ ! -e "\$MV_PID_FILE" ]; then
+    echo "\$\$" > "\$MV_PID_FILE"
+    sleep 1
+  fi ;;
+esac
+exec '$REAL_MV' "\$@"
+EOF
+  chmod +x "$T/slowmv/mv"
+  mpf="$T/mvpid.git"
+  ( HOME="$W/home-trc" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+      MV_PID_FILE="$mpf" PATH="$T/slowmv:$PATH" exec "$SH" "$CLI" read ) >/dev/null 2>&1 & rp=$!
+  i=0; while [ ! -s "$mpf" ] && kill -0 "$rp" 2>/dev/null && [ $i -lt 1200 ]; do sleep 0.05; i=$((i+1)); done
+  mpid=$(cat "$mpf" 2>/dev/null)
+  kill -TERM "$rp" 2>/dev/null || :
+  wait "$rp"; rc=$?
+  left_lk=$(ls "$W/home-trc/.local/state/agent-mailbox/locks/"*/lock 2>/dev/null)
+  [ -n "$mpid" ] && [ "$rc" = 130 ] && [ -z "$left_lk" ] &&
+    ok "git: read stopped by TERM during rec_put exits 130 and releases its clone lock" ||
+    no "git: read stopped by TERM during rec_put failed (rc=$rc mpid=${mpid:-none} lock=$left_lk)"
   }
   section git-signal-push sec_git_signal_push git
 
@@ -10374,6 +10399,75 @@ EOF
   [ "$rc" = 143 ] && [ -z "$left" ] &&
     ok "dir: read stopped by group TERM during ssh-keygen verify cleans up tmp.read.* and tmp.allowed.*" ||
     no "dir: read stopped by group TERM during ssh-keygen verify left temp files (rc=$rc left=$left)"
+fi
+# 8. Out-of-tree locking adapter without AD_LOCK still releases its lock when read is TERMed during rec_put
+mkdir -p "$T/extlib" "$T/slowmv"
+cat > "$T/extlib/lkdir.sh" <<EOF
+. '$ROOTDIR/adapters/dir.sh'
+_lkdir_open=\$(command -v ad_open)
+ad_unlock() { rm -f "\$STATE/lk.lock"; }
+ad_open() {
+  mkdir -p "\$STATE"; : > "\$STATE/lk.lock"
+  trap ad_unlock EXIT; trap 'exit 130' INT TERM HUP
+  AD_DIR="\$STORE"
+  [ -d "\$AD_DIR" ] || die "dir store doesn't exist: \$AD_DIR"
+}
+EOF
+cat > "$T/slowmv/mv" <<EOF
+#!/bin/sh
+case "\$*" in (*.activity*)
+  if [ ! -e "\$MV_PID_FILE" ]; then
+    echo "\$\$" > "\$MV_PID_FILE"
+    sleep 1
+  fi ;;
+esac
+exec '$REAL_MV' "\$@"
+EOF
+chmod +x "$T/slowmv/mv"
+mpf="$T/mvpid.lkdir"
+( HOME="$W/home-dw2" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+    AGENT_MAILBOX_LIB="$T/extlib" AGENT_MAILBOX_ADAPTER=lkdir \
+    MV_PID_FILE="$mpf" PATH="$T/slowmv:$PATH" exec "$SH" "$CLI" read ) >/dev/null 2>&1 & rp=$!
+i=0; while [ ! -s "$mpf" ] && kill -0 "$rp" 2>/dev/null && [ $i -lt 1200 ]; do sleep 0.05; i=$((i+1)); done
+mpid=$(cat "$mpf" 2>/dev/null)
+kill -TERM "$rp" 2>/dev/null || :
+wait "$rp"; rc=$?
+[ -n "$mpid" ] && [ "$rc" = 143 ] && [ ! -e "$W/home-dw2/.local/state/agent-mailbox/lk.lock" ] &&
+  ok "dir: out-of-tree locking adapter without AD_LOCK releases its lock when read is TERMed during rec_put" ||
+  no "dir: out-of-tree locking adapter leaked lock or wrong rc (rc=$rc mpid=${mpid:-none} lock=$(ls "$W/home-dw2/.local/state/agent-mailbox/lk.lock" 2>/dev/null))"
+# 9. Inherited AD_LOCK and bait TMP_DIR do not alter dir exit 143 or touch bait; INT (130) and HUP (129) clean up too
+if command -v perl >/dev/null 2>&1; then
+  mkdir -p "$T/sigcat" "$T/bait"
+  echo stay > "$T/bait/keep"
+  cat > "$T/sigcat/cat" <<EOF
+#!/bin/sh
+case "\$*" in (*"/inbox/dw2/"*tmp-clean*)
+  if [ -f "\$KILL_PID_FILE" ]; then
+    pg=\$(cat "\$KILL_PID_FILE"); '$REAL_RM' -f "\$KILL_PID_FILE"
+    kill -"\$KILL_SIG" -"\$pg" 2>/dev/null || :; sleep 1
+  fi ;;
+esac
+exec '$REAL_CAT' "\$@"
+EOF
+  chmod +x "$T/sigcat/cat"
+  AD_LOCK=1 TMP_DIR="$T/bait" KILL_SIG=TERM run_dpg dw2 "$T/sigcat" "$T/pgbait" read >/dev/null 2>&1; rc=$?
+  left=$(ls -d "$W/home-dw2/.local/state/agent-mailbox/tmp.read".* 2>/dev/null)
+  [ "$rc" = 143 ] && [ -z "$left" ] && [ -f "$T/bait/keep" ] &&
+    ok "dir: inherited AD_LOCK and bait TMP_DIR keep exit 143, clean tmp.read.*, and leave bait untouched" ||
+    no "dir: inherited AD_LOCK/TMP_DIR check failed (rc=$rc left=$left bait=$(ls "$T/bait/keep" 2>/dev/null))"
+  for sp in INT:130 HUP:129; do
+    sn=${sp%:*} sr=${sp#*:}
+    HOME="$W/home-dw2" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+      AGENT_MAILBOX_NAME= KILL_PID_FILE="$T/pg_$sn" KILL_SIG="$sn" PATH="$T/sigcat:$PATH" \
+      perl -e '$SIG{INT}="DEFAULT"; $SIG{HUP}="DEFAULT"; $p = fork; defined $p or exit 127;
+        if (!$p) { setpgrp(0, 0); exec @ARGV or exit 127 }
+        waitpid $p, 0; exit($? & 127 ? 128 + ($? & 127) : $? >> 8)' \
+      "$SH" -c 'echo $$ > "$KILL_PID_FILE"; exec "$@"' sh "$SH" "$CLI" read >/dev/null 2>&1; rc=$?
+    left=$(ls -d "$W/home-dw2/.local/state/agent-mailbox/tmp.read".* 2>/dev/null)
+    [ "$rc" = "$sr" ] && [ -z "$left" ] &&
+      ok "dir: read stopped by $sn cleans up tmp.read.* and exits $sr" ||
+      no "dir: read stopped by $sn failed (rc=$rc want=$sr left=$left)"
+  done
 fi
 }
 section dir-interrupted-write sec_dir_interrupted_write dir

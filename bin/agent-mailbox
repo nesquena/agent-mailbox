@@ -793,8 +793,7 @@ tmp_trap() {
 tmp_untrap() {
   [ -z "$TMP_DIR" ] || rm -rf "$TMP_DIR"; TMP_DIR=""
   trap ad_unlock EXIT
-  if [ -n "${AD_LOCK:-}" ]; then trap 'exit 130' INT TERM HUP
-  else trap - INT TERM HUP; fi
+  if [ -n "${AD_LOCK:-}" ]; then trap 'exit 130' INT TERM HUP; fi
 }
 # copy_in <to> <what> <command...>: the command's output (a message or its .sig, from the store) into <to>, a file in
 # this run's temp folder in the state folder: 0 when it's there; 1 when the source has none (the command, run again

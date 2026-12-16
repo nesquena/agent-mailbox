@@ -52,13 +52,15 @@ message another send published. Reads go through
 `AD_DIR` too, so an adapter for a remote service (a database, an HTTP API, an MCP server) can mirror the mailbox to a
 local cache directory and translate `ad_commit` into its own writes.
 
-While `init`, `register` and `update` are writing, and while `read`, `list`, `sent` and `holds` hold a temporary folder
-in `STATE`, the CLI replaces the shell's `EXIT` and `INT`/`TERM`/`HUP` traps with its own cleanup and commit-point
-traps, restoring `EXIT` to `ad_unlock` (and `INT`/`TERM`/`HUP` to `exit 130` while `AD_LOCK` is non-empty) once done.
-Any adapter that holds a lock must release it in `ad_unlock` rather than relying on its own traps staying installed
-through those commands. On an adapter that sets `AD_IN_PLACE`, `init`, `register` and `update` ignore `INT`, `TERM` and
-`HUP` from their last rename to the end, `ad_commit` included (as `send` does once its message lands), so an in-place
-`ad_commit` should not wait on anything slow.
+While `init`, `register` and `update` are writing, the CLI replaces the shell's `EXIT` and `INT`/`TERM`/`HUP` traps
+with its own cleanup and commit-point traps, restoring `EXIT` to `ad_unlock` once writing is done (their
+`INT`/`TERM`/`HUP` traps stay `exit 130`, or are ignored from their last rename to the end on an adapter with
+`AD_IN_PLACE`, `ad_commit` included, as `send` does once its message lands, so an in-place `ad_commit` should not wait
+on anything slow). While `read`, `list`, `sent` and `holds` hold a temporary folder in `STATE`, the CLI replaces `EXIT`
+and `INT`/`TERM`/`HUP` with temporary-folder cleanup traps; once done, it restores `EXIT` to `ad_unlock`, and sets
+`INT`/`TERM`/`HUP` back to `exit 130` while `AD_LOCK` is non-empty, or keeps its cleanup-then-re-raise traps otherwise
+so any adapter lock is still released in `ad_unlock`. Any adapter that holds a lock must release it in `ad_unlock`
+rather than relying on its own traps staying installed through those commands.
 
 **Limits.** The contract is file-shaped, which fits stores you can mirror. A service with millions of messages would
 want a query interface instead (list an inbox, fetch one message) rather than a full mirror. That's a protocol
