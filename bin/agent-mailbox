@@ -576,13 +576,22 @@ bad_record_name() { br_r=$(record "$1"); [ -f "$br_r" ] || return 1
   br_n=$(field name "$br_r"); [ "$br_n" != "$1" ] || return 1
   br_s=$(printf '%s\n' "$br_n" | clean "$CAP")
   br_t=$(printf '%s\n' "$br_s" | sed "s/^[ $TAB]*//; s/[ $TAB]*\$//")
+  br_i=$(printf 's/\302\240//g; s/\342\200[\213\214\215]//g; s/\342\201\240//g; s/\357\273\277//g; s/^[ %s]*//; s/[ %s]*$//' "$TAB" "$TAB")
   if [ "$br_t" = "$1" ]; then
-    printf "%s's name: line isn't exactly %s (a trailing space or carriage return)\n" "$(rel "$br_r")" "$1"
+    printf "%s's name: line isn't exactly %s (extra spaces or tabs)\n" "$(rel "$br_r")" "$1"
+  elif [ "$(printf '%s\n' "$br_n" | LC_ALL=C sed "$br_i")" = "$1" ]; then
+    printf "%s's name: line isn't exactly %s (extra spaces or invisible characters)\n" "$(rel "$br_r")" "$1"
   else printf '%s names %s, not %s\n' "$(rel "$br_r")" "${br_s:-<none>}" "$1"; fi; }
 bad_record_hint() { bh_r=$(record "$1")
   hdr_closed "$bh_r" || { printf "fix it in the store (LF line endings, a header that opens and closes with '---'), or restore it from the store's history\n"; return 0; }
   bh_k=$(field key "$bh_r"); bh_m=""; [ -z "$bh_k" ] || [ ! -f "$KEY" ] || bh_m=$(own_pub)
-  if [ -z "$bh_k" ] || { [ -n "$bh_m" ] && [ "$bh_k" = "$bh_m" ]; }; then printf "run 'update' to fix it\n"
+  if [ -z "$bh_k" ]; then
+    if [ "$(field require_signatures "$M/store.md" 2>/dev/null)" = true ] || [ -f "$STATE/pins/$STORE_ID/.strict" ]; then
+      printf "this store requires signatures and the record has no key; remove %s from the store and run 'register' with a key\n" "$(rel "$bh_r")"
+    else printf "run 'update' to fix it\n"; fi
+  elif [ -n "$bh_m" ] && [ "$bh_k" = "$bh_m" ]; then printf "run 'update' to fix it\n"
+  elif [ -z "$bh_m" ] && [ -f "$KEY" ]; then
+    printf "the record names a key this machine can't confirm as yours (can't read the public half of %s): if it's yours, restore it with 'ssh-keygen -y -f %s > %s.pub', then run 'update'; if not, check with the store's owner\n" "$KEY" "$KEY" "$KEY"
   else printf "the record names a key this machine can't confirm as yours; check with the store's owner, and if the record is yours, restore your key, or remove the record and register again\n"; fi; }
 active() { record_ok "$1" && [ "$(field name "$(record "$1")")" = "$1" ] && [ "$(field status "$(record "$1")")" = active ]; }
 # you must be active to send or watch; a retired agent is told how to come back
@@ -825,13 +834,25 @@ verify_sig() {
   if there "$pins/$from"; then plain "$pins/$from" || die "can't check $from's key: its pin $pins/$from isn't a plain file (move it aside)"
     [ "$(cat "$pins/$from")" = "$fp" ] || { echo changed; return; }
   else keep_pin "$pins/$from" "$fp" "$from's key"; fi
-  # (a key list that can't be written stops it too, rather than reading a good signature as bad)
+  sig_check "$f" "$from" "$pub"
+}
+# sig_check <message path> <name> <public key>: verified when the message's .sig checks out against that key, under that
+# name and the namespace; otherwise bad. A key list that can't be written stops it, rather than reading a good signature
+# as bad
+sig_check() {
   allowed="$STATE/tmp.allowed.$$"; mkdir -p "$STATE" 2>/dev/null
-  { rm -f "$allowed" && ( trap '' XFSZ; set -C; printf '%s %s\n' "$from" "$pub" > "$allowed" ) >/dev/null 2>&1; } ||
-    { rm -f "$allowed"; die "can't write $allowed to check $from's signature: check that the state folder can be written"; }
-  if ssh-keygen -Y verify -f "$allowed" -I "$from" -n "$NS" -s "$f.sig" < "$f" >/dev/null 2>&1; then r=verified; else r=bad; fi
+  { rm -f "$allowed" && ( trap '' XFSZ; set -C; printf '%s %s\n' "$2" "$3" > "$allowed" ) >/dev/null 2>&1; } ||
+    { rm -f "$allowed"; die "can't write $allowed to check $2's signature: check that the state folder can be written"; }
+  if ssh-keygen -Y verify -f "$allowed" -I "$2" -n "$NS" -s "$1.sig" < "$1" >/dev/null 2>&1; then r=verified; else r=bad; fi
   rm -f "$allowed"; echo "$r"
 }
+# key_note <message path>, for a message whose sender's key reads changed: whether its signature checks out against the
+# sender's current registered key (a pin keeps only the old key's fingerprint, so that key can't be checked). read and
+# holds print it beside changed; it decides nothing. Run it in $(...): a stop leaves it empty
+key_note() { kn_from=$(field from "$1"); kn_pub=""; kn_v=bad
+  ! record_ok "$kn_from" || kn_pub=$(reg_key "$(record "$kn_from")")
+  if [ -n "$kn_pub" ] && have_ssh && plain "$1.sig"; then kn_v=$(sig_check "$1" "$kn_from" "$kn_pub") || exit 1; fi
+  if [ "$kn_v" = verified ]; then echo "signed with its current key"; else echo "not signed with its current key"; fi; }
 # sign_file <file>: write <file>.sig, created with noclobber so a link at that name is never followed
 # (`; exit $?` stops dash from exec'ing ssh-keygen, so a SIGXFSZ from a size limit doesn't make the outer shell print
 # its signal note before "signing failed")
@@ -1130,7 +1151,9 @@ register|update)
     fi
   fi
   [ -z "$pub" ] || matches "$KEY_RE" "$pub" || die "that doesn't look like an SSH public key"
-  if require_sigs && [ -z "$pub" ]; then die "this store requires signatures: register with a key"; fi
+  if require_sigs && [ -z "$pub" ]; then
+    [ "$cmd" = update ] && die "this store requires signatures and your record has no key: remove $ROOT/agents/$ME.md from the store and run register with a key"
+    die "this store requires signatures: register with a key"; fi
   when=$(field registered "$rec" 2>/dev/null); [ -n "$when" ] || when=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   no_link "$rec"; no_link "$M/inbox/$ME/.keep"
   mkdir -p "$M/agents" || die "can't create $(rel "$M/agents")"
@@ -1150,7 +1173,7 @@ register|update)
               for (i in k) known[k[i]] = 1; opt["human"] = opt["env"] = opt["groups"] = 1 }
       function out(f) { if (!(f in opt) || ENVIRON["F_" f] != "") print f ": " ENVIRON["F_" f] }
       NR == 1 { if ($0 != "---") exit 2; print; next }
-      !closed && $0 == "---" { for (i = 1; i <= 11; i++) if (!(k[i] in done)) out(k[i])
+      !closed && $0 == "---" { for (i = 1; i <= 11; i++) if (!(k[i] in done) && (k[i] != "status" || ENVIRON["F_status"] != "")) out(k[i])
                                closed = 1; print; next }
       !closed { f = $0; sub(/:.*/, "", f)
                 if ((f in known) && index($0, ":")) { if (!(f in done)) out(f); done[f] = 1; next } }
@@ -1576,6 +1599,7 @@ read)
     # name other than <stamp>-<from>-<topic>.md is pointed out (names may hold '-', so which part is off can't always
     # be told: the note says what the name should be)
     fr=$(field from "$rt/m"); tp=$(field topic "$rt/m"); b=${p##*/}
+    if [ "$v" = changed ]; then kn=$(key_note "$rt/m") && [ -n "$kn" ] || exit 1; v="changed; $kn"; fi
     if matches "$NAME_RE" "$fr"; then
       [ "$v" != verified ] || v="verified: from $fr"
       names_sender "$b" "$fr" "$tp" || if matches "$NAME_RE" "$tp"; then v="$v; its file name doesn't name it as from $fr about $tp"
@@ -1783,7 +1807,9 @@ holds)
       # verified counts. It clears when the key is restored, or trusted after checking with the sender's human
       [ -z "$strict" ] || [ "$v" = verified ] || { { [ "$kind" = hold ] || [ "$kind" = malformed ]; } && { [ "$v" = changed ] ||
         { [ "$v" = nokey ] && there "$STATE/pins/$STORE_ID/$from"; }; }; } || continue
-      echo "$sent $kind $rec $from $(basename "$p") $v"
+      # (a changed key's record is listed with whether it's signed with the sender's current key, after its 7 columns)
+      kn=""; if [ "$v" = changed ]; then kn=$(key_note "$tmpd/m") && [ -n "$kn" ] || exit 1; kn=" ($kn)"; fi
+      echo "$sent $kind $rec $from $(basename "$p") $v$kn"
     done) || exit 1
   # (as in read: each record ends with an echo or a continue, so only a stop in the loop fails it, and holds never
   # decides on the records before it)
@@ -1804,13 +1830,14 @@ holds)
   # blocks, and two releases naming different versions conflict (neither counts). A record whose sent isn't in its
   # one form (-) takes the time of the one before it from that sender for that item, in delivery order, so it counts
   # as of then, until that sender's next record
-  latest=$(echo "$records" | awk 'NF { k = $3 " " $5; s = $1; if (s == "-") s = (k in t) ? t[k] : ""
+  latest=$(echo "$records" | awk 'function note(  i) { i = index($0, " ("); return i ? substr($0, i) : "" }
+    NF { k = $3 " " $5; s = $1; if (s == "-") s = (k in t) ? t[k] : ""
       if (!(k in t) || s > t[k]) { t[k] = s; kind[k] = $2; v[k] = $4; last[k] = $0; next }
       if (s < t[k] || kind[k] == "hold") next
       if ($2 == "hold") { kind[k] = "hold"; v[k] = $4; last[k] = $0; next }
       if ($2 == "malformed") { kind[k] = "malformed"; last[k] = $0; next }
       if (kind[k] == "malformed") next
-      if (kind[k] == "release" && ($4 "") != (v[k] "")) { kind[k] = "conflict"; last[k] = $1 " conflict " $3 " " v[k] "," $4 " " $5 " " $6 " " $7 } }
+      if (kind[k] == "release" && ($4 "") != (v[k] "")) { kind[k] = "conflict"; last[k] = $1 " conflict " $3 " " v[k] "," $4 " " $5 " " $6 " " $7 note() } }
     END { for (k in last) print last[k] }' | sort -k3,3 -k1,1)
   if [ -z "$version" ]; then
     [ -n "$latest" ] && echo "$latest" || echo "no holds or releases recorded in mail to $ME${item:+ for $item}"
@@ -1824,15 +1851,16 @@ holds)
       if ($1 == "-") return "whose sent: time doesn'"'"'t parse"
       if ($4 == "?") return "whose hold: or release: line doesn'"'"'t parse"
       return "whose header isn'"'"'t plain" }
+    function st(  i) { i = index($0, " ("); return $7 (i ? ", " substr($0, i + 2, length($0) - i - 2) : "") }
     BEGIN { want = ENVIRON["HOLDS_WANT"]
       oldkey = ENVIRON["HOLDS_STRICT"] != "" ? "mail signed with its old key, holds included, then stops counting" : "its old key'"'"'s holds still count after that, since this store doesn'"'"'t require signatures: ask it to release them" }
-    $2 == "hold" && ($7 == "changed" || $7 == "nokey") { print "holds: " $3 " is held by " $5 " at " $4 " (" $6 ", " $7 ": confirm " $5 "'"'"'s new key (or restored record) with its human out of band" ($7 == "changed" ? " (`agents` shows its fingerprint)" : "") " and ask " $5 " to re-send any hold it still means, then trust " $5 " (" oldkey "), or restore its record)"; bad = 1; next }
+    $2 == "hold" && ($7 == "changed" || $7 == "nokey") { print "holds: " $3 " is held by " $5 " at " $4 " (" $6 ", " st() ": confirm " $5 "'"'"'s new key (or restored record) with its human out of band" ($7 == "changed" ? " (`agents` shows its fingerprint)" : "") " and ask " $5 " to re-send" ($7 == "nokey" ? ", once it registers again," : "") " every hold it still means, on any item, and to say which; once holds with no item shows each of those in a newer message signed with its current key, as every agent that shares this state folder, trust " $5 " and run holds again (" oldkey "), or restore its record)"; bad = 1; next }
     $2 == "hold" { print "holds: " $3 " is held by " $5 " at " $4 " (" $6 ")"; bad = 1; next }
-    $2 == "malformed" && ($7 == "changed" || $7 == "nokey") { print "holds: " $3 " has a record from " $5 " " why() " (" $6 ", " $7 ": confirm " $5 "'"'"'s new key (or restored record) with its human out of band" ($7 == "changed" ? " (`agents` shows its fingerprint)" : "") " and ask " $5 " to re-send any hold it still means, then trust " $5 " (" oldkey "), or restore its record)"; bad = 1; next }
+    $2 == "malformed" && ($7 == "changed" || $7 == "nokey") { print "holds: " $3 " has a record from " $5 " " why() " (" $6 ", " st() ": confirm " $5 "'"'"'s new key (or restored record) with its human out of band" ($7 == "changed" ? " (`agents` shows its fingerprint)" : "") " and ask " $5 " to re-send" ($7 == "nokey" ? ", once it registers again," : "") " every hold it still means, on any item, and to say which; once holds with no item shows each of those in a newer message signed with its current key, as every agent that shares this state folder, trust " $5 " and run holds again (" oldkey "), or restore its record)"; bad = 1; next }
     $2 == "malformed" { print "holds: " $3 " has a record from " $5 " " why() " (" $6 "); ask " $5 " to send it again"; bad = 1; next }
     $2 == "conflict" { print "holds: " $3 " has releases from " $5 " sent at the same time for different versions (" $4 "); ask " $5 " to send one release again"; bad = 1; next }
     ($4 "") != (want "") { print "holds: " $3 " was released by " $5 " at " $4 ", not " want " (" $6 ")"; bad = 1; next }
-    { print "holds: " $3 " released by " $5 " at " $4 " (" $6 ", " $7 ")"; if ($7 != "verified") weak = 1 }
+    { print "holds: " $3 " released by " $5 " at " $4 " (" $6 ", " st() ")"; if ($7 != "verified") weak = 1 }
     END { if (!bad && weak) print "holds: warning: a deciding release isn'"'"'t signature-verified; only a store with require_signatures: true stops forged releases, and only a branch protected against force-pushes and deletion keeps a hold from being erased" > "/dev/stderr"
           exit bad ? 5 : 0 }' ;;
 watch)
@@ -2024,10 +2052,10 @@ doctor)
       elif bn=$(bad_record_name "$ME"); then printf 'badname:%s: %s\n' "$bn" "$(bad_record_hint "$ME")"
       elif [ -f "$(record "$ME")" ]; then
         ds=$(field status "$(record "$ME")" | clean "$CAP")
-        [ "$ds" = retired ] || { printf 'status:%s\n' "${ds:-<none>}"; exit; }
         rk=$(field key "$(record "$ME")"); mk=""; [ -z "$rk" ] || [ ! -f "$KEY" ] || mk=$(own_pub)
-        if [ -n "$rk" ] && [ -n "$mk" ]; then [ "$rk" = "$mk" ] && echo mine || echo other
-        elif [ -n "$rk" ] && [ -f "$KEY" ]; then echo nopub; else echo retired; fi
+        if [ -n "$rk" ] && [ -n "$mk" ]; then [ "$rk" = "$mk" ] && dk=mine || dk=other
+        elif [ -n "$rk" ] && [ -f "$KEY" ]; then dk=nopub; else dk=retired; fi
+        [ "$ds" = retired ] && echo "$dk" || printf 'status:%s:%s\n' "$dk" "${ds:-<none>}"
       fi ) || dstat=busy
     case "$dstat" in
     (ok) echo "ok   $ME is registered and active" ;;
@@ -2035,7 +2063,10 @@ doctor)
     (notfile) echo "FAIL $ME is registered and active: $ROOT/agents/$ME.md isn't a file"; ok=1 ;;
     (unread) echo "FAIL $ME is registered and active: its record ($ROOT/agents/$ME.md) can't be read here: check its permissions and its folder's"; ok=1 ;;
     (badname:*) printf 'FAIL %s is registered and active: %s\n' "$ME" "${dstat#badname:}"; ok=1 ;;
-    (status:*) printf 'FAIL %s is registered and active: not active (status: %s)\n' "$ME" "${dstat#status:}"; ok=1 ;;
+    (status:mine:*) printf 'FAIL %s is registered and active: not active (status: %s); run update --status active to come back\n' "$ME" "${dstat#status:mine:}"; ok=1 ;;
+    (status:other:*) printf "FAIL %s is registered and active: not active (status: %s); it's another agent's name here (its key isn't yours); pick another name\n" "$ME" "${dstat#status:other:}"; ok=1 ;;
+    (status:nopub:*) printf "FAIL %s is registered and active: not active (status: %s): if it's yours, restore your key's public half ('ssh-keygen -y -f %s > %s.pub'), then run update --status active; if not, pick another name\n" "$ME" "${dstat#status:nopub:}" "$KEY" "$KEY"; ok=1 ;;
+    (status:*) printf "FAIL %s is registered and active: not active (status: %s): if it's yours, run update --status active to come back; if not, pick another name\n" "$ME" "${dstat#status:retired:}"; ok=1 ;;
     (mine) echo "FAIL $ME is registered and active: it's retired here; run update --status active to come back"; ok=1 ;;
     (other) echo "FAIL $ME is registered and active: it's another agent's retired name here (its key isn't yours); pick another name"; ok=1 ;;
     (retired) echo "FAIL $ME is registered and active: it's retired here: if it's yours, run update --status active to come back; if not, pick another name"; ok=1 ;;
