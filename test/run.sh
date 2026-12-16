@@ -5636,64 +5636,90 @@ expect "and one from AGENT_MAILBOX_BRANCH says so" 1 "bad branch name 'a//b' \(f
 expect "and doctor says why" 1 "FAIL the branch name is valid" env HOME="$W/home-w1" "$SH" "$CLI" --config "$T/w1.config" doctor
 expect "setup refuses a bad branch" 1 "bad branch name 'a//b' \(from --branch\): pass --branch <name>" as wb setup --store "$T/store" --adapter dir --branch a//b --name wb
 [ ! -e "$W/home-wb/.config/agent-mailbox/config" ] && ok "and writes no config" || no "setup wrote a config with a bad branch"
-expect "setup refusing a bad branch from AGENT_MAILBOX_BRANCH names it and the fix" 1 \
-  "bad branch name 'a//b' \(from AGENT_MAILBOX_BRANCH, which overrides the config\): pass --branch <name> or unset AGENT_MAILBOX_BRANCH" \
+expect "setup refusing a bad branch from AGENT_MAILBOX_BRANCH names it and unset" 1 \
+  "bad branch name 'a//b' \(from AGENT_MAILBOX_BRANCH, which overrides the config\): unset AGENT_MAILBOX_BRANCH\$" \
   env HOME="$W/home-wb" AGENT_MAILBOX_BRANCH=a//b "$SH" "$CLI" setup --store "$T/store" --adapter dir --name wb
 expect "an empty --branch still means the default" 0 "^wrote " as wb2 setup --store "$T/store" --adapter dir --branch "" --name wb2
 expect "which is main" 0 "^branch: *main\$" as wb2 whoami
 expect "setup takes a good one" 0 "^wrote " as wb setup --store "$T/store" --adapter dir --branch team/inbox --name wb
 for r in ../evil /abs .git/sub a/.Git/b -bad a//b a/..; do
-  expect "setup refuses bad root '$r'" 1 "root must be a relative path.*\(from --root\): pass --root <dir>" as wr setup --store "$T/store" --adapter dir --root "$r" --name wr
+  expect "setup refuses bad root '$r'" 1 "root must be a relative path.*\(from --root\): pass --root <dir>\$" as wr setup --store "$T/store" --adapter dir --root "$r" --name wr
 done
 [ ! -e "$W/home-wr/.config/agent-mailbox/config" ] && ok "setup writes no config on bad root" || no "setup wrote a config with a bad root"
-expect "setup refusing a bad root from AGENT_MAILBOX_ROOT names it and the fix" 1 \
-  "root must be a relative path.*\(from AGENT_MAILBOX_ROOT, which overrides the config\): pass --root <dir> or unset AGENT_MAILBOX_ROOT" \
+expect "setup refusing a bad root from AGENT_MAILBOX_ROOT names it and unset" 1 \
+  "root must be a relative path.*\(from AGENT_MAILBOX_ROOT, which overrides the config\): unset AGENT_MAILBOX_ROOT\$" \
   env HOME="$W/home-wr" AGENT_MAILBOX_ROOT=../bad "$SH" "$CLI" setup --store "$T/store" --adapter dir --name wr
 expect "load_adapter refusing a bad root from AGENT_MAILBOX_ROOT names it and unset" 1 \
-  "root must be a relative path.*\(from AGENT_MAILBOX_ROOT, which overrides the config\): unset AGENT_MAILBOX_ROOT" \
+  "root must be a relative path.*\(from AGENT_MAILBOX_ROOT, which overrides the config\): unset AGENT_MAILBOX_ROOT\$" \
   env HOME="$W/home-w1" AGENT_MAILBOX_ROOT=../bad "$SH" "$CLI" agents
 expect "an empty --root still means the default" 0 "^wrote " as wr2 setup --store "$T/store" --adapter dir --root "" --name wr2
 expect "which is mailbox" 0 "^root: *mailbox\$" as wr2 whoami
 expect "setup takes a valid root" 0 "^wrote " as wr setup --store "$T/store" --adapter dir --root team/mail --name wr
-expect "and keeps existing config when a later bad --root is refused" 1 "root must be a relative path.*\(from --root\): pass --root <dir>" as wr setup --root ../bad
+expect "and keeps existing config when a later bad --root is refused" 1 "root must be a relative path.*\(from --root\): pass --root <dir>\$" as wr setup --root ../bad
 expect "still team/mail" 0 "^root: *team/mail\$" as wr whoami
 cp "$W/home-wr/.config/agent-mailbox/config" "$T/badroot.config"; printf 'root = ../bad\n' >> "$T/badroot.config"
 expect "setup refusing a bad root from the config names the config and --root" 1 \
-  "root must be a relative path.*\(from the config\): pass --root <dir>" \
+  "root must be a relative path.*\(from the config\): pass --root <dir>\$" \
   env HOME="$W/home-wr" "$SH" "$CLI" --config "$T/badroot.config" setup --name wr
-expect "load_adapter refusing a bad root from the config names the config and setup --root" 1 \
-  "root must be a relative path.*\(from the config\): run 'agent-mailbox setup --root <dir>'" \
+expect "load_adapter refusing a bad root from --config names --config and setup --root" 1 \
+  "root must be a relative path.*\(from the config\): run agent-mailbox --config '.*/badroot\.config' setup --root <dir>\$" \
   env HOME="$W/home-wr" "$SH" "$CLI" --config "$T/badroot.config" agents
+expect "and leaves a plain --config path unquoted" 1 \
+  "root must be a relative path.*\(from the config\): run agent-mailbox --config badroot\.config setup --root <dir>\$" \
+  sh -c "cd '$T' && HOME='$W/home-wr' '$SH' '$CLI' --config badroot.config agents"
+mkdir -p "$W/home-wrd/.config/agent-mailbox"; cp "$T/badroot.config" "$W/home-wrd/.config/agent-mailbox/config"
+expect "load_adapter refusing a bad root from the default config omits --config" 1 \
+  "root must be a relative path.*\(from the config\): run agent-mailbox setup --root <dir>\$" \
+  env HOME="$W/home-wrd" "$SH" "$CLI" agents
 for a in ../bad GIT a/b; do
-  expect "setup refuses invalid adapter name '$a'" 1 "bad adapter name.*\(from --adapter\): pass --adapter <name>" as wa setup --store "$T/store" --adapter "$a" --name wa
+  expect "setup refuses invalid adapter name '$a'" 1 "bad adapter name.*\(from --adapter\): pass --adapter <name>\$" as wa setup --store "$T/store" --adapter "$a" --name wa
 done
-expect "setup refuses unknown adapter 'bogus'" 1 "no adapter 'bogus' \(from --adapter; looked in .*\): pass --adapter <name>" as wa setup --store "$T/store" --adapter bogus --name wa
+expect "setup refuses unknown adapter 'bogus'" 1 "no adapter 'bogus' \(from --adapter; looked in .*\): pass --adapter <name>\$" as wa setup --store "$T/store" --adapter bogus --name wa
 [ ! -e "$W/home-wa/.config/agent-mailbox/config" ] && ok "setup writes no config on bad adapter" || no "setup wrote a config with a bad adapter"
-expect "setup refusing a bad adapter from AGENT_MAILBOX_ADAPTER names it and the fix" 1 \
-  "bad adapter name '\.\./bad' \(from AGENT_MAILBOX_ADAPTER, which overrides the config\): pass --adapter <name> or unset AGENT_MAILBOX_ADAPTER" \
+expect "setup refusing a bad adapter from AGENT_MAILBOX_ADAPTER names it and unset" 1 \
+  "bad adapter name '\.\./bad' \(from AGENT_MAILBOX_ADAPTER, which overrides the config\): unset AGENT_MAILBOX_ADAPTER\$" \
   env HOME="$W/home-wa" AGENT_MAILBOX_ADAPTER=../bad "$SH" "$CLI" setup --store "$T/store" --name wa
-expect "setup refusing an unknown adapter from AGENT_MAILBOX_ADAPTER names it and the fix" 1 \
-  "no adapter 'bogus' \(from AGENT_MAILBOX_ADAPTER, which overrides the config; looked in .*\): pass --adapter <name> or unset AGENT_MAILBOX_ADAPTER" \
+expect "setup refusing an unknown adapter from AGENT_MAILBOX_ADAPTER names it and unset" 1 \
+  "no adapter 'bogus' \(from AGENT_MAILBOX_ADAPTER, which overrides the config; looked in .*\): unset AGENT_MAILBOX_ADAPTER\$" \
   env HOME="$W/home-wa" AGENT_MAILBOX_ADAPTER=bogus "$SH" "$CLI" setup --store "$T/store" --name wa
 expect "load_adapter refusing an unknown adapter from AGENT_MAILBOX_ADAPTER names it and unset" 1 \
-  "no adapter 'bogus' \(from AGENT_MAILBOX_ADAPTER, which overrides the config; looked in .*\): unset AGENT_MAILBOX_ADAPTER" \
+  "no adapter 'bogus' \(from AGENT_MAILBOX_ADAPTER, which overrides the config; looked in .*\): unset AGENT_MAILBOX_ADAPTER\$" \
   env HOME="$W/home-w1" AGENT_MAILBOX_ADAPTER=bogus "$SH" "$CLI" agents
 expect "an empty --adapter still means the default" 0 "^wrote " as wa2 setup --store "$T/store" --adapter "" --name wa2
 expect "which is git" 0 "^adapter: *git\$" as wa2 whoami
 expect "setup takes a valid adapter" 0 "^wrote " as wa setup --store "$T/store" --adapter dir --name wa
-expect "and keeps existing config when a later bad --adapter is refused" 1 "no adapter 'bogus' \(from --adapter; looked in .*\): pass --adapter <name>" as wa setup --adapter bogus
+expect "and keeps existing config when a later bad --adapter is refused" 1 "no adapter 'bogus' \(from --adapter; looked in .*\): pass --adapter <name>\$" as wa setup --adapter bogus
 expect "still dir" 0 "^adapter: *dir\$" as wa whoami
 cp "$W/home-wa/.config/agent-mailbox/config" "$T/badad.config"; printf 'adapter = ../bad\n' >> "$T/badad.config"
 expect "setup refusing a bad adapter from the config names the config and --adapter" 1 \
-  "bad adapter name '\.\./bad' \(from the config\): pass --adapter <name>" \
+  "bad adapter name '\.\./bad' \(from the config\): pass --adapter <name>\$" \
   env HOME="$W/home-wa" "$SH" "$CLI" --config "$T/badad.config" setup --name wa
+expect "load_adapter refusing a bad adapter from --config names --config and setup --adapter" 1 \
+  "bad adapter name '\.\./bad' \(from the config\): run agent-mailbox --config '.*/badad\.config' setup --adapter <name>\$" \
+  env HOME="$W/home-wa" "$SH" "$CLI" --config "$T/badad.config" agents
 cp "$W/home-wa/.config/agent-mailbox/config" "$T/unkad.config"; printf 'adapter = bogus\n' >> "$T/unkad.config"
 expect "setup refusing an unknown adapter from the config names the config and --adapter" 1 \
-  "no adapter 'bogus' \(from the config; looked in .*\): pass --adapter <name>" \
+  "no adapter 'bogus' \(from the config; looked in .*\): pass --adapter <name>\$" \
   env HOME="$W/home-wa" "$SH" "$CLI" --config "$T/unkad.config" setup --name wa
-expect "load_adapter refusing an unknown adapter from the config names the config and setup --adapter" 1 \
-  "no adapter 'bogus' \(from the config; looked in .*\): run 'agent-mailbox setup --adapter <name>'" \
+expect "load_adapter refusing an unknown adapter from --config names --config and setup --adapter" 1 \
+  "no adapter 'bogus' \(from the config; looked in .*\): run agent-mailbox --config '.*/unkad\.config' setup --adapter <name>\$" \
   env HOME="$W/home-wa" "$SH" "$CLI" --config "$T/unkad.config" agents
+# default adapter ('git') missing while another adapter exists: names "from the default"
+mkdir -p "$T/dir-only"; cp "$ROOTDIR/adapters/dir.sh" "$T/dir-only/"
+expect "setup refusing missing default adapter when other adapters exist names the default" 1 \
+  "no adapter 'git' \(from the default; looked in .*\): pass --adapter <name>\$" \
+  env HOME="$W/home-wad" AGENT_MAILBOX_LIB="$T/dir-only" "$SH" "$CLI" setup --store "$T/store" --name wad
+expect "load_adapter refusing missing default adapter when other adapters exist names the default" 1 \
+  "no adapter 'git' \(from the default; looked in .*\): run agent-mailbox setup --adapter <name>\$" \
+  env HOME="$W/home-wad" AGENT_MAILBOX_LIB="$T/dir-only" AGENT_MAILBOX_STORE="$T/store" "$SH" "$CLI" agents
+# missing adapters folder or empty AGENT_MAILBOX_LIB: gives install/AGENT_MAILBOX_LIB hint rather than a looping setup hint
+mkdir -p "$T/lone-cli/bin" "$T/empty-lib"; cp "$CLI" "$T/lone-cli/bin/agent-mailbox"
+expect "no adapter on a standalone CLI copy gives the install/AGENT_MAILBOX_LIB hint" 1 \
+  "no adapter 'dir' \(looked in .*\): run it by its path or through install\.sh's link, or set AGENT_MAILBOX_LIB\$" \
+  env HOME="$W/home-wa" "$SH" "$T/lone-cli/bin/agent-mailbox" agents
+expect "and setup with an empty AGENT_MAILBOX_LIB gives the same hint without looping" 1 \
+  "no adapter 'dir' \(looked in .*\): run it by its path or through install\.sh's link, or set AGENT_MAILBOX_LIB\$" \
+  env HOME="$W/home-wae" AGENT_MAILBOX_LIB="$T/empty-lib" "$SH" "$CLI" setup --store "$T/store" --adapter dir --name wae
 if [ -n "$SSH" ]; then
   ssh-keygen -q -t ed25519 -N '' -f "$T/own" -C own
   as w2 setup --store "$T/store" --adapter dir --name w2 >/dev/null
@@ -8594,7 +8620,10 @@ expect "an error quotes a value as given" 1 "v1.cZ" as o1 send o2 h - --hold 'p#
 as o3 setup --store "$T/store-dash" --adapter dir --name o3 >/dev/null
 printf 'root = -mb\n' >> "$W/home-o3/.config/agent-mailbox/config"
 expect "a root part starting with - is refused" 1 "root must be" as o3 init
-expect "and doctor says why" 1 "FAIL the mailbox folder \(root\) is valid" as o3 doctor
+expect "and doctor says why" 1 "FAIL the mailbox folder \(root\) is valid: set it with setup --root: " as o3 doctor
+expect "and doctor mentions unsetting AGENT_MAILBOX_ROOT when set" 1 \
+  "FAIL the mailbox folder \(root\) is valid: set it with setup --root and unset AGENT_MAILBOX_ROOT:" \
+  env HOME="$W/home-o3" AGENT_MAILBOX_ROOT=../bad "$SH" "$CLI" doctor
 expect "a root part named .git is refused" 1 "root must be" env HOME="$W/home-o3" AGENT_MAILBOX_ROOT=x/.git "$SH" "$CLI" init
 expect "in any case (a case-insensitive disk makes .GIT git's own folder)" 1 "root must be" env HOME="$W/home-o3" AGENT_MAILBOX_ROOT=x/.GIT "$SH" "$CLI" init
 # a backslash in the store path (paths are printed with printf, never echo)
