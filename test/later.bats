@@ -214,6 +214,7 @@ marks() { local f; f=$(find "$T/home-$1-$2/.local/state/agent-mailbox/later" -ty
   expect 1 "not in your inbox: 20990101T000000Z-alice-none\.md" as dir bob later 20990101T000000Z-alice-none.md
   expect 1 "isn't a message file name" as dir bob later notes.txt
   expect 1 "exact names, not globs; run 'agent-mailbox list' to see names" as dir bob later '*.md'
+  expect 1 "exact names, not globs; run 'agent-mailbox list' to see names" as dir bob later '[ab].md'
   expect 1 "\.keep isn't a message" as dir bob later .keep
   expect 1 "usage: later" as dir bob later --undo
   expect 1 "unknown option --bogus" as dir bob later --bogus
