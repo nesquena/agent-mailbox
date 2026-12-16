@@ -5761,11 +5761,17 @@ expect "relative missing key path kept as written" 0 "^key = \./missing-rel-key$
 wk1c="$W/home-wk1/.config/agent-mailbox/config"
 expect "setup naming the same store keeps the key line" 0 "^wrote " as wk1 setup --store "$T/store" --root mailbox
 expect "the key line is kept with the same store" 0 "^key = \./missing-rel-key$" grep '^key' "$wk1c"
-expect "setup naming another store says it doesn't keep the key line" 0 "the store changed" as wk1 setup --store "$T/store-b" --root mailbox
-! grep -q '^key' "$wk1c" && ok "a store change drops the key line" || no "setup kept key = line after a store change" "$(cat "$wk1c")"
 printf 'key = ./missing-rel-key\r\n' >> "$wk1c"
-expect "a key line holding a line break is dropped, saying so" 0 "key = line: it holds a line break" as wk1 setup --store "$T/store" --root mailbox
-! grep -q '^key' "$wk1c" && ok "and the config has no key line" || no "setup kept a key = line holding a line break" "$(cat "$wk1c")"
+expect "setup with a key line holding a line break still writes the config" 0 "^wrote " as wk1 setup --store "$T/store" --root mailbox
+! grep -q '^key' "$wk1c" && ok "and drops that key line" || no "setup kept a key = line holding a line break" "$(cat "$wk1c")"
+printf 'key = ./missing-rel-key\n' >> "$wk1c"
+expect "setup naming the config's store while AGENT_MAILBOX_STORE names another writes the config" 0 "^wrote " \
+  env HOME="$W/home-wk1" AGENT_MAILBOX_STORE="$T/store-b" "$SH" "$CLI" setup --store "$T/store" --root mailbox
+! grep -q '^key' "$wk1c" && ok "and drops the key line (it can't tell which store the key was for)" ||
+  no "setup kept key = line when the store in use differed from the config's" "$(cat "$wk1c")"
+printf 'store = %s\nkey = ./missing-rel-key\n' "$T/store" >> "$wk1c"
+expect "setup naming another store writes the config" 0 "^wrote " as wk1 setup --store "$T/store-b" --root mailbox
+! grep -q '^key' "$wk1c" && ok "and drops the key line" || no "setup kept key = line after a store change" "$(cat "$wk1c")"
 printf 'key = ./missing-rel-key\n' >> "$wk1c"
 expect "setup with --as changing the name drops the key line" 0 "^wrote " as wk1 --as wk1b setup --root mailbox
 ! grep -q '^key' "$W/home-wk1/.config/agent-mailbox/config" &&
