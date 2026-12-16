@@ -887,7 +887,7 @@ notes.md"'
         ssh-keygen -q -t ed25519 -N '' -f "$T/k2" && k=$(cut -d' ' -f1,2 "$T/k2.pub") &&
         sed -i.bak "s|^key: .*|key: $k|" mailbox/agents/alice.md && rm -f mailbox/agents/alice.md.bak &&
         git commit -qam swap && git push -q origin HEAD:main)
-      expect "a swapped key reads as changed" 0 "tamper-test.md \[changed\]" as bob read
+      expect "a swapped key reads as changed" 0 "tamper-test.md \[changed; not signed with its current key\]" as bob read
       afp=$(ssh-keygen -lf "$T/k2.pub" | cut -d' ' -f2 | sed 's/[+]/[+]/g')
       expect "trust re-pins it, printing the key's fingerprint" 0 "pinned alice's current key \($afp\)" as bob trust alice
       expect "and agents lists each key's fingerprint" 0 "^alice +$afp$" as bob agents
@@ -924,7 +924,7 @@ notes.md"'
     m=mailbox/inbox/ka/20260101T000000Z-ka-self.md
     tamper "printf -- '---\nprotocol: 1\nfrom: ka\nto: ka\ntopic: self\ncontext: general\nsent: 2026-01-01T00:00:00Z\nin_reply_to: none\nneeds: none\n---\n\nhi\n' > $m &&
       ssh-keygen -Y sign -q -n agent-mailbox -f '$W/home-kb/.config/agent-mailbox/keys/kb' $m"
-    expect "and never pins its own name to a key it doesn't hold" 0 "ka-self.md \[changed\]" as ka read
+    expect "and never pins its own name to a key it doesn't hold" 0 "ka-self.md \[changed; signed with its current key\]" as ka read
     mv "$T/ka-keys" "$W/home-ka/.config/agent-mailbox/keys"
     tamper "rm -f mailbox/agents/ka.md mailbox/agents/ka.md.sig $m $m.sig"
     expect "registering again restores the record" 0 "register: ka \(active\), signing key" as ka register --kind t --about t
@@ -8252,6 +8252,63 @@ for mode in o s f; do
       "z#1 is held by ko2 .*nokey: .*its old key's holds still count after that" as ko1 holds "z#1" --version v1
   fi
 done
+# a sender replaces its key (a new key pair, and its record names it). Its mail reads changed until the reader trusts
+# it, and read and holds say whether each message is signed with the sender's current key: a hold it sends after the
+# change is; one whose .sig doesn't check out against that key isn't. What counts is as before
+for mode in o s; do
+  T="$W/rekey-sig-$mode"; mkdir -p "$T"; git init -q --bare "$T/store.git"
+  for a in kn${mode}1 kn${mode}2; do as $a setup --store "$T/store.git" --name $a >/dev/null; done
+  if [ $mode = o ]; then as kn${mode}1 init >/dev/null; else as kn${mode}1 init --require-signatures >/dev/null; fi
+  for a in kn${mode}1 kn${mode}2; do as $a register --kind t --about t >/dev/null; done
+  echo h | as kn${mode}2 send kn${mode}1 h - --hold "y#1 v1" >/dev/null
+  as kn${mode}1 holds >/dev/null 2>&1
+  K="$W/home-kn${mode}2/.config/agent-mailbox/keys/kn${mode}2"
+  rm -f "$K" "$K.pub"; ssh-keygen -q -t ed25519 -N '' -f "$K" -C new
+  rm -rf "$T/w"; git clone -q -b main "$T/store.git" "$T/w" &&
+    (cd "$T/w" && git config user.email e@e && git config user.name e &&
+     sed "s|^key: .*|key: $(cut -d' ' -f1,2 "$K.pub")|" mailbox/agents/kn${mode}2.md > "$T/rec" &&
+     cat "$T/rec" > mailbox/agents/kn${mode}2.md && git rm -q mailbox/agents/kn${mode}2.md.sig &&
+     git commit -qam rekey && git push -q origin HEAD:main)
+  echo h | as kn${mode}2 send kn${mode}1 h2 - --hold "y#2 v1" >/dev/null
+  m=mailbox/inbox/kn${mode}1/29990101T000000Z-kn${mode}2-x.md
+  (cd "$T/w" && git pull -q --rebase origin main &&
+   printf -- '---\nprotocol: 1\nfrom: kn%s2\nto: kn%s1\ntopic: x\ncontext: general\nsent: 2999-01-01T00:00:00Z\nin_reply_to: none\nneeds: none\nhold: y#3 v1\n---\n\nx\n' \
+     $mode $mode > $m && echo junk > $m.sig && git add -A && git commit -qm plant && git push -q origin HEAD:main)
+  expect "$mode: read says a hold sent with the new key is signed with the sender's current key" 0 \
+    "kn${mode}2-h2\.md \[changed; signed with its current key\]" as kn${mode}1 read
+  expect "$mode: and that one whose .sig doesn't check out isn't" 0 \
+    "kn${mode}2-x\.md \[changed; not signed with its current key\]" as kn${mode}1 read
+  expect "$mode: and nor is one signed with the old key" 0 \
+    "kn${mode}2-h\.md \[changed; not signed with its current key\]" as kn${mode}1 read
+  expect "$mode: holds lists each record's 7 columns, then whether it's signed with the current key" 0 \
+    "^[^ ]+ hold y#2 v1 kn${mode}2 [^ ]+-h2\.md changed \(signed with its current key\)$" as kn${mode}1 holds
+  expect "$mode: and one whose .sig doesn't check out" 0 \
+    "^[^ ]+ hold y#3 v1 kn${mode}2 29990101T000000Z-kn${mode}2-x\.md changed \(not signed with its current key\)$" as kn${mode}1 holds
+  expect "$mode: holds for an item says so, and the hold still holds" 5 \
+    "y#2 is held by kn${mode}2 at v1 \([^ ]+-h2\.md, changed, signed with its current key: confirm kn${mode}2's new key" \
+    as kn${mode}1 holds "y#2" --version v1
+  expect "$mode: and one whose .sig doesn't check out still holds too" 5 \
+    "y#3 is held by kn${mode}2 at v1 \(29990101T000000Z-kn${mode}2-x\.md, changed, not signed with its current key: confirm" \
+    as kn${mode}1 holds "y#3" --version v1
+  echo r | as kn${mode}2 send kn${mode}1 r2 - --release "y#2 v1" >/dev/null
+  if [ $mode = s ]; then
+    expect "s: a release signed with the current key doesn't count while the key reads changed" 5 \
+      "y#2 is held by kn${mode}2 at v1 \([^ ]+-h2\.md, changed, signed with its current key" as kn${mode}1 holds "y#2" --version v1
+  else
+    expect "o: a release signed with the current key counts, saying so" 0 \
+      "y#2 released by kn${mode}2 at v1 \([^ ]+-r2\.md, changed, signed with its current key\)" as kn${mode}1 holds "y#2" --version v1
+    # two releases sent at the same time for different versions conflict; the conflict row keeps the note
+    for n in 1 2; do m=mailbox/inbox/kn${mode}1/29990101T000100Z-kn${mode}2-c$n.md
+      (cd "$T/w" && git pull -q --rebase origin main &&
+       printf -- '---\nprotocol: 1\nfrom: kn%s2\nto: kn%s1\ntopic: c%s\ncontext: general\nsent: 2999-01-01T00:01:00Z\nin_reply_to: none\nneeds: none\nrelease: y#4 v%s\n---\n\nc\n' \
+         $mode $mode $n $n > $m && ssh-keygen -Y sign -q -n agent-mailbox -f "$K" $m && git add -A && git commit -qm c$n &&
+       git push -q origin HEAD:main)
+    done
+    expect "o: a conflict row from that sender keeps the note after its 7 columns" 0 \
+      "^2999-01-01T00:01:00Z conflict y#4 v[12],v[12] kn${mode}2 29990101T000100Z-kn${mode}2-c[12]\.md changed \(signed with its current key\)$" \
+      as kn${mode}1 holds
+  fi
+done
 else sk "key-change (no ssh-keygen -Y)"; fi
 }
 section key-change sec_key_change git
@@ -8282,14 +8339,14 @@ as k1 holds "b#1" --version v1 >/dev/null 2>&1
 ssh-keygen -q -t ed25519 -N '' -f "$T/swap" -C swap
 wr sh -c "sed 's|^key: .*|key: $(cut -d' ' -f1,2 "$T/swap.pub")|' mailbox/agents/k2.md > mailbox/agents/k2.t && mv mailbox/agents/k2.t mailbox/agents/k2.md"
 expect "a hold whose sender's key was swapped still holds, pointing at agents for the fingerprint" 5 \
-  "a#1 is held by k2 .*changed: .*out of band \(.agents. shows its fingerprint\) and ask" as k1 holds "a#1" --version v1
+  "a#1 is held by k2 .*changed, not signed with its current key: .*out of band \(.agents. shows its fingerprint\) and ask" as k1 holds "a#1" --version v1
 # a signed record whose header isn't plain, hold or release, its key changed or not, blocks the gate, saying so
 sg k2 29990101T000100Z-k2-hg.md hg "hold: g#1 v1" "needs: none
 "
-expect "a hold whose header isn't plain, from a sender whose key was swapped, blocks, with the key advice" 5 "g#1 has a record from k2 whose header isn't plain .*changed: confirm k2's new key .*out of band \(.agents. shows its fingerprint\) and ask" as k1 holds "g#1" --version v1
+expect "a hold whose header isn't plain, from a sender whose key was swapped, blocks, with the key advice" 5 "g#1 has a record from k2 whose header isn't plain .*changed, not signed with its current key: confirm k2's new key .*out of band \(.agents. shows its fingerprint\) and ask" as k1 holds "g#1" --version v1
 sg k2 29990101T000100Z-k2-hyy.md hyy "hold: yy#1 v1 "
 expect "one whose hold line doesn't parse, from that sender, says so, with the key advice" 5 \
-  "yy#1 has a record from k2 whose hold: or release: line doesn't parse \(29990101T000100Z-k2-hyy\.md, changed: confirm k2's new key" as k1 holds "yy#1" --version v1
+  "yy#1 has a record from k2 whose hold: or release: line doesn't parse \(29990101T000100Z-k2-hyy\.md, changed, not signed with its current key: confirm k2's new key" as k1 holds "yy#1" --version v1
 sg k3 29990101T000100Z-k3-hf1.md hf1 "hold:f1#1 v1"
 sg k3 29990101T000100Z-k3-hf2.md hf2 "hold: f2#1 v1" "x-trace: abc
 "
