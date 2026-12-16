@@ -962,7 +962,8 @@ if [ "$cmd" = reply ]; then
 fi
 case "$cmd" in
 setup)
-  store="$STORE" adapter="$ADAPTER" root="$ROOT" branch="$BRANCH" name="${AS:-$(cfg name)}" human=$(cfg human) hset="" seen=""
+  old_name=$(cfg name) old_key=$(cfg key)
+  store="$STORE" adapter="$ADAPTER" root="$ROOT" branch="$BRANCH" name="${AS:-$old_name}" human=$(cfg human) hset="" seen=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --store|--adapter|--root|--branch|--name|--human) [ $# -ge 2 ] || die "$1 needs a value"; once "$1" ;;
@@ -977,6 +978,10 @@ setup)
   if [ -n "${hset:-}" ]; then valid_claim --human "$human"
   elif [ -n "$human" ] && ! matches "$NAME_RE" "$human"; then warn "dropping the config's human '$human': it isn't a name (set one with --human)"; human=""; fi
   for v in store:"$store" adapter:"$adapter" root:"$root" branch:"$branch"; do one_line "${v%%:*}" "${v#*:}"; done
+  # keep the config's own key = line only when setup keeps the same non-empty name (a key belongs to one agent, and
+  # AGENT_MAILBOX_KEY is never written into the config)
+  keep_key=""
+  [ -z "$old_key" ] || [ -z "$old_name" ] || [ "$name" != "$old_name" ] || { one_line key "$old_key"; keep_key=$old_key; }
   [ -z "$adapter" ] || adapter_ok "$adapter"
   [ -z "$root" ] || root_ok "$root" || die "root must be a relative path of letters, digits, '.', '_' and '-' (no part '..' or '.git' in any case, or starting with '-'), not '$root'"
   [ -z "$branch" ] || branch_ok "$branch" || die "bad branch name '$branch': pass --branch <name>"
@@ -987,6 +992,7 @@ setup)
   put "$CONFIG" "$(printf '# agent-mailbox config (one key = value per line)\nstore = %s\nadapter = %s\nroot = %s\nbranch = %s\n%s' \
     "$store" "$adapter" "$root" "$branch" "${name:+name = $name
 }${human:+human = $human
+}${keep_key:+key = $keep_key
 }")"
   printf 'wrote %s\n' "$CONFIG"
   # pinned keys (and a strict store's pin) belong to the store's settings as written: new settings, even the same
