@@ -1,1 +1,0 @@
-- **Re-running `setup` with the same agent name now keeps the config's `key =` line, so that agent keeps signing its mail.**
