@@ -203,14 +203,6 @@ fi
 # one name, against the protocol, don't share them) and store, once `watch` has recorded the store
 # ceiling: a finished session's folder stays (a few small files); upgrade path: prune folders whose lock is stale
 run="$state/rewake/$name/$sid${store:+@$store}"; mkdir -p "$run" 2>/dev/null || exit 0
-# record the CLI this hook runs for `doctor` (one file per agent name; skip paths with a line break, never fail the hook)
-case "$cli" in (*'
-'*) ;; (*)
-  ( trap '' XFSZ; set -C; rm -f "$state/rewake/$name/cli.new.$$" &&
-    printf '%s\n' "$cli" > "$state/rewake/$name/cli.new.$$" &&
-    mv -f "$state/rewake/$name/cli.new.$$" "$state/rewake/$name/cli" ) >/dev/null 2>&1 ||
-    rm -f "$state/rewake/$name/cli.new.$$" 2>/dev/null || : ;;
-esac
 # this stop's key, for a hook already watching that may wake the session during this stop
 printf '%s\n' "$key" > "$run/key"
 mine && exit 0
@@ -381,6 +373,15 @@ rm -f "$run/deadline"
 # a minute; clearing held after the unclaim instead would let cleanup remove a mutex another hook had just taken)
 printf '%s %s %s%s\n' $$ "$sid" "${ccpid:--}" "${hs:+ $hs}" > "$run/pid.new" && mv -f "$run/pid.new" "$run/pid"; held=""; unclaim
 set -- --as "$name"; [ -z "$conf" ] || set -- --config "$conf" "$@"
+# record the CLI this hook runs for `doctor` once this hook holds the lock (one file per agent name; skip paths with a
+# line break, never fail the hook), so a hook that declines or loses the lock never overwrites the active copy's path
+case "$cli" in (*'
+'*) ;; (*)
+  ( trap '' XFSZ; set -C; rm -f "$state/rewake/$name/cli.new.$$" &&
+    printf '%s\n' "$cli" > "$state/rewake/$name/cli.new.$$" &&
+    mv -f "$state/rewake/$name/cli.new.$$" "$state/rewake/$name/cli" ) >/dev/null 2>&1 ||
+    rm -f "$state/rewake/$name/cli.new.$$" 2>/dev/null || : ;;
+esac
 # word <text>: <text> as one shell word, quoted unless it's only characters the shell reads literally
 word() { case "$1" in (*[!A-Za-z0-9_./@%+:,-]*|'') printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")" ;; (*) printf '%s' "$1" ;; esac; }
 # cmd: the CLI, with this store's config when it has its own, and this name, quoted for a shell

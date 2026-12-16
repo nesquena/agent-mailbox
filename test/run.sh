@@ -7316,6 +7316,29 @@ else
     ok "an unwritable rewake/<name> folder doesn't change the hook's outcome" ||
     no "an unwritable rewake/<name> folder changed the hook's outcome (exit $rc)" "$out"
 fi
+# two hook copies for the same session: a losing or declining copy never overwrites rewake/<name>/cli
+rm -f "$RS/rewake/rw/cli" "$RS/run/rw.pid" "$RS/run/rw@"*.pid "$R1/pid"
+for f in $(as rw list 2>/dev/null | sed 's#.*/##'); do as rw consume "$f" >/dev/null 2>&1; done
+rewake r1 AGENT_MAILBOX_REWAKE_MAX=60 CCOUT="$T/rw-cli-a.out" >/dev/null 2>&1 & h_cli_a=$!
+if up "$R1/pid"; then
+  i=0; while [ ! -s "$RS/rewake/rw/cli" ] && [ $i -lt 30 ]; do sleep 0.1 2>/dev/null || sleep 1; i=$((i+1)); done
+  r_cli_b=$(rewake r1 AGENT_MAILBOX_REWAKE_MAX=60 RHOOK="$PCLI/hooks/claude-rewake.sh" 2>&1); rc_b=$?
+  got_cli=$(cat "$RS/rewake/rw/cli" 2>/dev/null)
+  [ "$rc_b" = 0 ] && [ -z "$r_cli_b" ] && [ "$got_cli" = "$p_real/bin/agent-mailbox" ] &&
+    ok "a second hook copy that loses the lock leaves rewake/<name>/cli naming the lock holder" ||
+    no "a second hook copy that loses the lock overwrote rewake/<name>/cli (rc=$rc_b)" "got=[$got_cli] want=[$p_real/bin/agent-mailbox] out=[$r_cli_b]"
+  kill -TERM "$(cut -d' ' -f1 "$R1/pid" 2>/dev/null)" 2>/dev/null; wait "$h_cli_a" 2>/dev/null
+else
+  kill -TERM "$h_cli_a" 2>/dev/null; wait "$h_cli_a" 2>/dev/null
+  no "lock holder never started for two-copy rewake/<name>/cli check"
+fi
+rm -f "$R1/pid" "$RS/run/rw.pid" "$RS/run/rw@"*.pid
+printf '%s\n' "$p_real/bin/agent-mailbox" > "$RS/rewake/rw/cli"
+expect "a declining hook copy leaves rewake/<name>/cli untouched" 0 '^$' \
+  rewake r1 RHOOK="$PCLI/hooks/claude-rewake.sh" AI_AGENT=claude-code_2-1-68_harness
+[ "$(cat "$RS/rewake/rw/cli" 2>/dev/null)" = "$p_real/bin/agent-mailbox" ] &&
+  ok "and rewake/<name>/cli still names the earlier active hook" ||
+  no "a declining hook copy overwrote rewake/<name>/cli" "got=[$(cat "$RS/rewake/rw/cli" 2>&1)]"
 # later: a marked message does not wake the hook (Stop or SessionStart), new mail still wakes, and --undo restores wake
 rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid
 for f in $(as rw list 2>/dev/null | sed 's#.*/##'); do as rw consume "$f" >/dev/null 2>&1; done
