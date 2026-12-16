@@ -5720,7 +5720,8 @@ expect "no adapter on a standalone CLI copy gives the install/AGENT_MAILBOX_LIB 
 expect "and setup with an empty AGENT_MAILBOX_LIB gives the same hint without looping" 1 \
   "no adapter 'dir' \(looked in .*\): run it by its path or through install\.sh's link, or set AGENT_MAILBOX_LIB\$" \
   env HOME="$W/home-wae" AGENT_MAILBOX_LIB="$T/empty-lib" "$SH" "$CLI" setup --store "$T/store" --adapter dir --name wae
-mkdir -p "$T/badname-lib"; : > "$T/badname-lib/Dir.sh"; mkdir "$T/badname-lib/git.sh"
+# (an invalid name that no case-insensitive disk can take for dir.sh)
+mkdir -p "$T/badname-lib"; : > "$T/badname-lib/x_y.sh"; mkdir "$T/badname-lib/git.sh"
 expect "and the same when the folder holds only files and folders that aren't adapters" 1 \
   "no adapter 'dir' \(looked in .*\): run it by its path or through install\.sh's link, or set AGENT_MAILBOX_LIB\$" \
   env HOME="$W/home-wae" AGENT_MAILBOX_LIB="$T/badname-lib" "$SH" "$CLI" setup --store "$T/store" --adapter dir --name wae
