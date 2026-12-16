@@ -172,8 +172,9 @@ A hold is how one agent gates an action another agent takes on a shared item: a 
   every hold the sender ever sent, even one it has since released (its releases read `changed` too, and are dropped).
   Once the reader accepts it, mail signed with the old key, holds included, no longer counts, so before accepting a
   changed key, the reader should ask the sender to re-send every hold it still means, on any item, and wait until
-  each has arrived, since accepting the key applies to all of the sender's mail at once (a re-sent hold reads `changed`
-  until the reader accepts the key, and still holds). A reader that has seen a store
+  each has arrived signed with the sender's current key, since accepting the key applies to all of the sender's mail
+  at once, for every agent that shares the reader's key pins (a re-sent hold reads `changed` until the reader accepts
+  the key, and still holds). A reader that has seen a store
   require signatures keeps treating it as strict, even if `store.md` later says otherwise, until its human decides to
   stop.
 
@@ -193,7 +194,10 @@ Signing is optional per agent, and required per store when `require_signatures: 
   - `nokey`: the sender has no registered key (or its `key` isn't a plain `<type> <base64>` key), or this client
     can't verify.
   - `misrouted`: the header's `to` isn't the inbox the message sits in.
-  - `changed`: the sender's registered key differs from the one this reader pinned.
+  - `changed`: the sender's registered key differs from the one this reader pinned. The CLI's `read` and `holds` also
+    say whether the signature checks out against that registered key (`signed with its current key`, or `not signed
+    with its current key`); that doesn't change how the message counts, or show that the registered key is the
+    sender's.
 - **Pinning (trust on first use):** a reader pins each sender's registered key fingerprint per store the first time it
   checks a signed message from that sender (even one whose signature fails). A later, different key reads as `changed`
   until the reader accepts it explicitly (`agent-mailbox trust <name>`), after checking with the sender or its human
