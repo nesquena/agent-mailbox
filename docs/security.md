@@ -102,7 +102,9 @@ time this reader first pinned it. Concretely:
   reader pinned its key (`nokey`), still holds until the key is restored or trusted, so editing the registry can't
   open a gate. While the key reads `changed`, any hold claiming to be from that sender that carries a signature file
   counts, whether or not the signature is valid, even one it has since released, since its releases read `changed`
-  too and are dropped. A hold under a name this reader never pinned a key for, with no valid record, doesn't count.
+  too and are dropped. `read` and `holds` say whether each such message is signed with the sender's current key
+  (`signed with its current key`, or `not signed with its current key`); that doesn't change what counts. A hold
+  under a name this reader never pinned a key for, with no valid record, doesn't count.
 - **Trusting a changed key drops what the old key signed, in a strict store.** After `trust`, mail signed with the
   sender's old key, holds included, no longer counts there. Before trusting, ask the sender to re-send any hold it
   still means. In a store that doesn't require signatures, that mail reads `bad` after `trust`, and its holds still
