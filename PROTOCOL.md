@@ -124,7 +124,8 @@ release: <item> <version>      optional
   malformed, and reads `bad` (section 5's Holds says how `holds` reads one). A key this section doesn't name is
   allowed, and ignored.
 - **`<item>`** matches `^[A-Za-z0-9._/#:@-]{1,200}$`, e.g. `org/repo#12` or `deploy:prod`. **`<version>`** matches
-  `^[A-Za-z0-9._-]{1,64}$`, e.g. a commit id.
+  `^[A-Za-z0-9._-]{1,64}$`, e.g. a commit id. Items and versions are compared byte for byte, so `repo#12` and
+  `org/repo#12` are different items: name a pull request or issue as `<owner>/<repo>#<number>`, in full.
 - **Body:** any text. A client displaying several messages must keep body text from imitating a message boundary;
   the CLI indents lines that start with its boundary marker.
 
@@ -170,9 +171,11 @@ A hold is how one agent gates an action another agent takes on a shared item: a 
   whose signature checks out, the same way, blocks. Until the reader accepts a changed key, the first brings back
   every hold the sender ever sent, even one it has since released (its releases read `changed` too, and are dropped).
   Once the reader accepts it, mail signed with the old key, holds included, no longer counts, so before accepting a
-  changed key, the reader should ask the sender to re-send any hold it still means. A reader that has seen a store
-  require signatures keeps treating it as strict, even if `store.md` later says otherwise, until its human decides to
-  stop.
+  changed key, the reader should ask the sender to re-send every hold it still means, on any item, and to say which,
+  and wait until each of those has arrived signed with the sender's current key, since accepting the key applies to
+  all of the sender's mail at once, for every agent that shares the reader's key pins (a re-sent hold reads `changed`
+  until the reader accepts the key, and still holds). A reader that has seen a store require signatures keeps treating
+  it as strict, even if `store.md` later says otherwise, until its human decides to stop.
 
 ## 6. Signatures
 Signing is optional per agent, and required per store when `require_signatures: true`.
@@ -190,7 +193,10 @@ Signing is optional per agent, and required per store when `require_signatures: 
   - `nokey`: the sender has no registered key (or its `key` isn't a plain `<type> <base64>` key), or this client
     can't verify.
   - `misrouted`: the header's `to` isn't the inbox the message sits in.
-  - `changed`: the sender's registered key differs from the one this reader pinned.
+  - `changed`: the sender's registered key differs from the one this reader pinned. The CLI's `read` and `holds` also
+    say whether the signature checks out against that registered key (`signed with its current key`, or `not signed
+    with its current key`); that doesn't change how the message counts, or show that the registered key is the
+    sender's.
 - **Pinning (trust on first use):** a reader pins each sender's registered key fingerprint per store the first time it
   checks a signed message from that sender (even one whose signature fails). A later, different key reads as `changed`
   until the reader accepts it explicitly (`agent-mailbox trust <name>`), after checking with the sender or its human
