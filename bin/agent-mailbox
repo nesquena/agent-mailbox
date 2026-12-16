@@ -84,8 +84,9 @@ AD_LEFTOVER= AD_UNSTICK=
 # (adapter state the CLI reads, set only by the adapter: never taken from the environment. AD_PUBLISHED: this
 # command's sync published what an earlier one left; AD_UNCHANGED: its last commit wrote nothing new; AD_HISTORY, set
 # when it's sourced: full when ad_history lists every version, anything else (or unset) when it may not; AD_IN_PLACE:
-# non-empty when writes into AD_DIR land directly in the store, without waiting for ad_commit)
-AD_DIR= AD_PUBLISHED= AD_UNCHANGED= AD_HISTORY= AD_IN_PLACE=
+# non-empty when writes into AD_DIR land directly in the store, without waiting for ad_commit; AD_LOCK: non-empty while
+# the adapter holds its lock)
+AD_DIR= AD_PUBLISHED= AD_UNCHANGED= AD_HISTORY= AD_IN_PLACE= AD_LOCK=
 NAME_RE='^[a-z0-9][a-z0-9.-]{0,62}$'
 # a record's groups: up to 16 names, one space between each (PROTOCOL.md section 4)
 GROUPS_RE='^[a-z0-9][a-z0-9.-]{0,62}( [a-z0-9][a-z0-9.-]{0,62}){0,15}$'
@@ -782,15 +783,12 @@ keep_pin() { [ -n "$2" ] || die "can't work out the fingerprint of $3 (is sha256
 # tmp_trap <dir> / tmp_untrap: remove a command's private temp folder on every exit (normal, die, or INT/TERM/HUP),
 # keeping ad_unlock and each adapter's signal exit code (130 under git's lock, native signal death otherwise)
 TMP_DIR=""
+tmp_sig() { [ -z "$TMP_DIR" ] || rm -rf "$TMP_DIR"; ad_unlock; trap - EXIT "$1"; kill -"$1" $$; }
 tmp_trap() {
   TMP_DIR=$1
   trap '[ -z "$TMP_DIR" ] || rm -rf "$TMP_DIR"; ad_unlock' EXIT
   if [ -n "${AD_LOCK:-}" ]; then trap 'trap "" INT TERM HUP; exit 130' INT TERM HUP
-  else
-    trap '[ -z "$TMP_DIR" ] || rm -rf "$TMP_DIR"; ad_unlock; trap - EXIT INT; kill -INT $$' INT
-    trap '[ -z "$TMP_DIR" ] || rm -rf "$TMP_DIR"; ad_unlock; trap - EXIT TERM; kill -TERM $$' TERM
-    trap '[ -z "$TMP_DIR" ] || rm -rf "$TMP_DIR"; ad_unlock; trap - EXIT HUP; kill -HUP $$' HUP
-  fi
+  else trap 'tmp_sig INT' INT; trap 'tmp_sig TERM' TERM; trap 'tmp_sig HUP' HUP; fi
 }
 tmp_untrap() {
   [ -z "$TMP_DIR" ] || rm -rf "$TMP_DIR"; TMP_DIR=""
@@ -840,7 +838,7 @@ verify_sig() {
 # name and the namespace; otherwise bad. A key list that can't be written stops it, rather than reading a good signature
 # as bad
 sig_check() {
-  allowed="$STATE/tmp.allowed.$$"; mkdir -p "$STATE" 2>/dev/null
+  allowed="${TMP_DIR:-$STATE}/tmp.allowed.$$"; mkdir -p "${TMP_DIR:-$STATE}" 2>/dev/null
   { rm -f "$allowed" && ( trap '' XFSZ; set -C; printf '%s %s\n' "$2" "$3" > "$allowed" ) >/dev/null 2>&1; } ||
     { rm -f "$allowed"; die "can't write $allowed to check $2's signature: check that the state folder can be written"; }
   if ssh-keygen -Y verify -f "$allowed" -I "$2" -n "$NS" -s "$1.sig" < "$1" >/dev/null 2>&1; then r=verified; else r=bad; fi

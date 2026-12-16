@@ -3958,6 +3958,39 @@ EOF
       no "an empty directory at refs/remotes/origin/main failed first sync (rc=$rc)" "$out"
     fi
   fi
+  # read stopped by TERM on git cleans up tmp.read.*, releases its clone lock, and keeps exit 130
+  git init --bare -q -b main "$T/tmpclean.git"
+  as trc setup --store "$T/tmpclean.git" --adapter git --name trc >/dev/null
+  as trc init >/dev/null
+  as trc register --kind t --about t --no-key >/dev/null
+  as trc send trc tmp-clean "$T/m" >/dev/null 2>&1
+  REAL_CAT=$(command -v cat)
+  mkdir -p "$T/slowcat"
+  cat > "$T/slowcat/cat" <<EOF
+#!/bin/sh
+case "\$*" in (*"/inbox/trc/"*tmp-clean*)
+  if [ ! -e "\$CAT_PID_FILE" ]; then
+    echo "\$\$" > "\$CAT_PID_FILE"
+    exec sleep 10
+  fi ;;
+esac
+exec '$REAL_CAT' "\$@"
+EOF
+  chmod +x "$T/slowcat/cat"
+  cpf="$T/catpid.git"
+  ( HOME="$W/home-trc" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+      CAT_PID_FILE="$cpf" PATH="$T/slowcat:$PATH" exec "$SH" "$CLI" read ) >/dev/null 2>&1 & rp=$!
+  i=0; while [ ! -s "$cpf" ] && kill -0 "$rp" 2>/dev/null && [ $i -lt 1200 ]; do sleep 0.05; i=$((i+1)); done
+  cpid=$(cat "$cpf" 2>/dev/null)
+  kill -TERM "$rp" ${cpid:+"$cpid"} 2>/dev/null || :
+  wait "$rp"; rc=$?
+  left=$(ls -d "$W/home-trc/.local/state/agent-mailbox/tmp.read".* 2>/dev/null)
+  [ -n "$cpid" ] && [ "$rc" = 130 ] && [ -z "$left" ] &&
+    ok "git: read stopped by TERM cleans up tmp.read.* and exits 130" ||
+    no "git: read stopped by TERM cleans up tmp.read.* and exits 130 (rc=$rc cpid=${cpid:-none} left=$left)"
+  [ -z "$(ls "$W/home-trc/.local/state/agent-mailbox/locks/"*/lock 2>/dev/null)" ] &&
+    ok "git: read stopped by TERM also releases its clone lock" ||
+    no "git: read stopped by TERM left its clone lock behind"
   }
   section git-signal-push sec_git_signal_push git
 
@@ -10283,7 +10316,7 @@ out=$(run_dpid dw2 "$T/rmbin" "$T/p4" send dw1 sc-ans "$T/m" --consume "$m2" 2>&
 expect "and dw2's consumed message is gone" 3 "no mail for dw2" as dw2 list
 expect "and dw1 received sc-ans" 0 "-dw2-sc-ans\.md$" as dw1 list
 # 7. read (and sibling temp-dir commands: list --long, sent, holds) remove their tmp.<cmd>.<pid> folder on TERM while
-# preserving signal exit codes (143 on dir, 130 on git)
+# preserving signal exit codes (143 on dir; git is tested in sec_git_signal_push)
 clean_inboxes
 as dw1 send dw2 tmp-clean "$T/m" --hold "item/x 1" >/dev/null 2>&1
 REAL_CAT=$(command -v cat)
@@ -10299,13 +10332,14 @@ esac
 exec '$REAL_CAT' "\$@"
 EOF
 chmod +x "$T/slowcat/cat"
+_tn=0
 check_tmp_term() {
   desc=$1 who=$2 pref=$3 want_rc=$4; shift 4
-  rm -f "$T/catpid"
+  _tn=$((_tn + 1)); cpf="$T/catpid.$_tn"
   ( HOME="$W/home-$who" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
-      CAT_PID_FILE="$T/catpid" PATH="$T/slowcat:$PATH" exec "$SH" "$CLI" "$@" ) >/dev/null 2>&1 & rp=$!
-  i=0; while [ ! -s "$T/catpid" ] && [ $i -lt 100 ]; do sleep 0.05; i=$((i+1)); done
-  cpid=$(cat "$T/catpid" 2>/dev/null)
+      CAT_PID_FILE="$cpf" PATH="$T/slowcat:$PATH" exec "$SH" "$CLI" "$@" ) >/dev/null 2>&1 & rp=$!
+  i=0; while [ ! -s "$cpf" ] && kill -0 "$rp" 2>/dev/null && [ $i -lt 1200 ]; do sleep 0.05; i=$((i+1)); done
+  cpid=$(cat "$cpf" 2>/dev/null)
   kill -TERM "$rp" ${cpid:+"$cpid"} 2>/dev/null || :
   wait "$rp"; rc=$?
   left=$(ls -d "$W/home-$who/.local/state/agent-mailbox/$pref".* 2>/dev/null)
@@ -10316,26 +10350,31 @@ check_tmp_term "dir: read stopped by TERM cleans up tmp.read.* and exits 143" dw
 check_tmp_term "dir: list --long stopped by TERM cleans up tmp.list.* and exits 143" dw2 tmp.list 143 list --long
 check_tmp_term "dir: sent stopped by TERM cleans up tmp.sent.* and exits 143" dw1 tmp.sent 143 sent
 check_tmp_term "dir: holds stopped by TERM cleans up tmp.holds.* and exits 143" dw2 tmp.holds 143 holds
-git init --bare -q -b main "$T/gstore.git"
-as dwg setup --store "$T/gstore.git" --adapter git --name dwg >/dev/null
-as dwg init >/dev/null
-as dwg register --kind t --about t --no-key >/dev/null
-as dwg send dwg tmp-clean "$T/m" >/dev/null 2>&1
-cat > "$T/slowcat/cat" <<EOF
+if [ -n "$SSH" ] && command -v perl >/dev/null 2>&1; then
+  mkdir -p "$T/sigstore" "$T/slowssh"
+  for a in dws1 dws2; do as "$a" setup --store "$T/sigstore" --adapter dir --name "$a" >/dev/null; done
+  as dws1 init >/dev/null
+  as dws1 register --kind t --about t >/dev/null 2>&1
+  as dws2 register --kind t --about t >/dev/null 2>&1
+  as dws1 send dws2 sig-clean "$T/m" >/dev/null 2>&1
+  REAL_SSH=$(command -v ssh-keygen)
+  cat > "$T/slowssh/ssh-keygen" <<EOF
 #!/bin/sh
-case "\$*" in (*"/inbox/dwg/"*tmp-clean*)
-  if [ ! -e "\$CAT_PID_FILE" ]; then
-    echo "\$\$" > "\$CAT_PID_FILE"
-    exec sleep 10
+case " \$* " in (*" -Y verify "*)
+  if [ -f "\$KILL_PID_FILE" ]; then
+    pg=\$(cat "\$KILL_PID_FILE"); '$REAL_RM' -f "\$KILL_PID_FILE"
+    kill -TERM -"\$pg" 2>/dev/null || :; sleep 1
   fi ;;
 esac
-exec '$REAL_CAT' "\$@"
+exec '$REAL_SSH' "\$@"
 EOF
-chmod +x "$T/slowcat/cat"
-check_tmp_term "git: read stopped by TERM cleans up tmp.read.* and exits 130" dwg tmp.read 130 read
-[ -z "$(ls "$W/home-dwg/.local/state/agent-mailbox/locks/"*/lock 2>/dev/null)" ] &&
-  ok "git: read stopped by TERM also releases its clone lock" ||
-  no "git: read stopped by TERM left its clone lock behind"
+  chmod +x "$T/slowssh/ssh-keygen"
+  run_dpg dws2 "$T/slowssh" "$T/pgssh" read >/dev/null 2>&1; rc=$?
+  left=$(ls -d "$W/home-dws2/.local/state/agent-mailbox/tmp.read".* "$W/home-dws2/.local/state/agent-mailbox/tmp.allowed".* 2>/dev/null)
+  [ "$rc" = 143 ] && [ -z "$left" ] &&
+    ok "dir: read stopped by group TERM during ssh-keygen verify cleans up tmp.read.* and tmp.allowed.*" ||
+    no "dir: read stopped by group TERM during ssh-keygen verify left temp files (rc=$rc left=$left)"
+fi
 }
 section dir-interrupted-write sec_dir_interrupted_write dir
 sec_second_watcher() {
