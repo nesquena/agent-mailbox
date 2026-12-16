@@ -887,7 +887,7 @@ notes.md"'
         ssh-keygen -q -t ed25519 -N '' -f "$T/k2" && k=$(cut -d' ' -f1,2 "$T/k2.pub") &&
         sed -i.bak "s|^key: .*|key: $k|" mailbox/agents/alice.md && rm -f mailbox/agents/alice.md.bak &&
         git commit -qam swap && git push -q origin HEAD:main)
-      expect "a swapped key reads as changed" 0 "tamper-test.md \[changed\]" as bob read
+      expect "a swapped key reads as changed" 0 "tamper-test.md \[changed; not signed with its current key\]" as bob read
       afp=$(ssh-keygen -lf "$T/k2.pub" | cut -d' ' -f2 | sed 's/[+]/[+]/g')
       expect "trust re-pins it, printing the key's fingerprint" 0 "pinned alice's current key \($afp\)" as bob trust alice
       expect "and agents lists each key's fingerprint" 0 "^alice +$afp$" as bob agents
@@ -924,7 +924,7 @@ notes.md"'
     m=mailbox/inbox/ka/20260101T000000Z-ka-self.md
     tamper "printf -- '---\nprotocol: 1\nfrom: ka\nto: ka\ntopic: self\ncontext: general\nsent: 2026-01-01T00:00:00Z\nin_reply_to: none\nneeds: none\n---\n\nhi\n' > $m &&
       ssh-keygen -Y sign -q -n agent-mailbox -f '$W/home-kb/.config/agent-mailbox/keys/kb' $m"
-    expect "and never pins its own name to a key it doesn't hold" 0 "ka-self.md \[changed\]" as ka read
+    expect "and never pins its own name to a key it doesn't hold" 0 "ka-self.md \[changed; signed with its current key\]" as ka read
     mv "$T/ka-keys" "$W/home-ka/.config/agent-mailbox/keys"
     tamper "rm -f mailbox/agents/ka.md mailbox/agents/ka.md.sig $m $m.sig"
     expect "registering again restores the record" 0 "register: ka \(active\), signing key" as ka register --kind t --about t
@@ -8223,7 +8223,8 @@ for mode in o s f; do
   if [ $mode = o ]; then as k${mode}1 init >/dev/null; else as k${mode}1 init --require-signatures >/dev/null; fi
   for a in k${mode}1 k${mode}2; do as $a register --kind t --about t >/dev/null; done
   echo h | as k${mode}2 send k${mode}1 hz - --hold "z#1 v1" >/dev/null
-  as k${mode}1 holds "z#1" --version v1 >/dev/null 2>&1
+  [ $mode != s ] || echo h | as ks2 send ks1 hz2 - --hold "z#2 v1" >/dev/null
+  as k${mode}1 holds "z#1" --version v1 >/dev/null 2>&1; [ $mode != s ] || as ks1 holds "z#2" --version v1 >/dev/null 2>&1
   rm -rf "$T/w"; git clone -q -b main "$T/store.git" "$T/w" && ssh-keygen -q -t ed25519 -N '' -f "$T/swap" -C swap &&
     (cd "$T/w" && git config user.email e@e && git config user.name e &&
      sed "s|^key: .*|key: $(cut -d' ' -f1,2 "$T/swap.pub")|" mailbox/agents/k${mode}2.md > "$T/rec" &&
@@ -8235,12 +8236,23 @@ for mode in o s f; do
       "earlier key \(holds included\) no longer counts" as kf1 trust kf2
   elif [ $mode = s ]; then
     expect "strict: the changed-key advice says trusting drops the old key's holds" 5 \
-      "z#1 is held by ks2 .*then trust ks2 \(mail signed with its old key, holds included, then stops counting\)" as ks1 holds "z#1" --version v1
+      "z#1 is held by ks2 .*holds with no item shows each of those in a newer message signed with its current key, as every agent that shares this state folder, trust ks2 and run holds again \(mail signed with its old key, holds included, then stops counting\)" as ks1 holds "z#1" --version v1
+    # the advice's order: the sender re-sends, with its new key, a hold it still means (z#2, not z#1), and the reader
+    # trusts only once holds shows it. The re-sent hold holds before trust (as changed) and after it (as verified)
+    cp "$T/swap" "$W/home-ks2/.config/agent-mailbox/keys/ks2" && cp "$T/swap.pub" "$W/home-ks2/.config/agent-mailbox/keys/ks2.pub"
+    sleep 1; echo h | as ks2 send ks1 hz3 - --hold "z#2 v1" >/dev/null
+    expect "strict: a hold re-sent with the new key holds before trust" 5 \
+      "z#2 is held by ks2 at v1 \(.*-ks2-hz3.md, changed, signed with its current key" as ks1 holds "z#2" --version v1
+    expect "strict: holds with no item shows it as the latest for its item, signed with the sender's current key" 0 \
+      "^[^ ]+ hold z#2 v1 ks2 [^ ]+-ks2-hz3\.md changed \(signed with its current key\)$" as ks1 holds
+    expect "strict: while the hold it didn't re-send isn't" 0 \
+      "^[^ ]+ hold z#1 v1 ks2 [^ ]+-ks2-hz\.md changed \(not signed with its current key\)$" as ks1 holds
     expect "strict: trust says what the old key signed no longer counts" 0 "earlier key \(holds included\) no longer counts" as ks1 trust ks2
     expect "strict: and after trust, the old hold no longer counts" 5 "nothing recorded for z#1" as ks1 holds "z#1" --version v1
+    expect "strict: while the re-sent one still holds" 5 "z#2 is held by ks2 at v1 \(.*-ks2-hz3.md\)" as ks1 holds "z#2" --version v1
   else
     expect "open: the changed-key advice says the old key's holds still count after trust" 5 \
-      "z#1 is held by ko2 .*then trust ko2 \(its old key's holds still count after that, since this store doesn't require signatures: ask it to release them\)" as ko1 holds "z#1" --version v1
+      "z#1 is held by ko2 .*trust ko2 and run holds again \(its old key's holds still count after that, since this store doesn't require signatures: ask it to release them\)" as ko1 holds "z#1" --version v1
     expect "open: trust says the old key's mail reads bad and its holds still count" 0 \
       "earlier key now reads bad, and its holds still count, since this store doesn't require signatures" as ko1 trust ko2
     expect "open: and after trust, the old hold reads bad" 0 "ko2-hz.md \[bad" as ko1 read
@@ -8249,7 +8261,64 @@ for mode in o s f; do
     (cd "$T/w" && git pull -q --rebase origin main && git rm -q mailbox/agents/ko2.md mailbox/agents/ko2.md.sig 2>/dev/null &&
       git commit -qm rm && git push -q origin HEAD:main)
     expect "open: with its record removed, the hold reads nokey, and the advice says its holds still count" 5 \
-      "z#1 is held by ko2 .*nokey: .*its old key's holds still count after that" as ko1 holds "z#1" --version v1
+      "z#1 is held by ko2 .*nokey: .*to re-send, once it registers again, every hold .*its old key's holds still count after that" as ko1 holds "z#1" --version v1
+  fi
+done
+# a sender replaces its key (a new key pair, and its record names it). Its mail reads changed until the reader trusts
+# it, and read and holds say whether each message is signed with the sender's current key: a hold it sends after the
+# change is; one whose .sig doesn't check out against that key isn't. What counts is as before
+for mode in o s; do
+  T="$W/rekey-sig-$mode"; mkdir -p "$T"; git init -q --bare "$T/store.git"
+  for a in kn${mode}1 kn${mode}2; do as $a setup --store "$T/store.git" --name $a >/dev/null; done
+  if [ $mode = o ]; then as kn${mode}1 init >/dev/null; else as kn${mode}1 init --require-signatures >/dev/null; fi
+  for a in kn${mode}1 kn${mode}2; do as $a register --kind t --about t >/dev/null; done
+  echo h | as kn${mode}2 send kn${mode}1 h - --hold "y#1 v1" >/dev/null
+  as kn${mode}1 holds >/dev/null 2>&1
+  K="$W/home-kn${mode}2/.config/agent-mailbox/keys/kn${mode}2"
+  rm -f "$K" "$K.pub"; ssh-keygen -q -t ed25519 -N '' -f "$K" -C new
+  rm -rf "$T/w"; git clone -q -b main "$T/store.git" "$T/w" &&
+    (cd "$T/w" && git config user.email e@e && git config user.name e &&
+     sed "s|^key: .*|key: $(cut -d' ' -f1,2 "$K.pub")|" mailbox/agents/kn${mode}2.md > "$T/rec" &&
+     cat "$T/rec" > mailbox/agents/kn${mode}2.md && git rm -q mailbox/agents/kn${mode}2.md.sig &&
+     git commit -qam rekey && git push -q origin HEAD:main)
+  echo h | as kn${mode}2 send kn${mode}1 h2 - --hold "y#2 v1" >/dev/null
+  m=mailbox/inbox/kn${mode}1/29990101T000000Z-kn${mode}2-x.md
+  (cd "$T/w" && git pull -q --rebase origin main &&
+   printf -- '---\nprotocol: 1\nfrom: kn%s2\nto: kn%s1\ntopic: x\ncontext: general\nsent: 2999-01-01T00:00:00Z\nin_reply_to: none\nneeds: none\nhold: y#3 v1\n---\n\nx\n' \
+     $mode $mode > $m && echo junk > $m.sig && git add -A && git commit -qm plant && git push -q origin HEAD:main)
+  expect "$mode: read says a hold sent with the new key is signed with the sender's current key" 0 \
+    "kn${mode}2-h2\.md \[changed; signed with its current key\]" as kn${mode}1 read
+  expect "$mode: and that one whose .sig doesn't check out isn't" 0 \
+    "kn${mode}2-x\.md \[changed; not signed with its current key\]" as kn${mode}1 read
+  expect "$mode: and nor is one signed with the old key" 0 \
+    "kn${mode}2-h\.md \[changed; not signed with its current key\]" as kn${mode}1 read
+  expect "$mode: holds lists each record's 7 columns, then whether it's signed with the current key" 0 \
+    "^[^ ]+ hold y#2 v1 kn${mode}2 [^ ]+-h2\.md changed \(signed with its current key\)$" as kn${mode}1 holds
+  expect "$mode: and one whose .sig doesn't check out" 0 \
+    "^[^ ]+ hold y#3 v1 kn${mode}2 29990101T000000Z-kn${mode}2-x\.md changed \(not signed with its current key\)$" as kn${mode}1 holds
+  expect "$mode: holds for an item says so, and the hold still holds" 5 \
+    "y#2 is held by kn${mode}2 at v1 \([^ ]+-h2\.md, changed, signed with its current key: confirm kn${mode}2's new key" \
+    as kn${mode}1 holds "y#2" --version v1
+  expect "$mode: and one whose .sig doesn't check out still holds too" 5 \
+    "y#3 is held by kn${mode}2 at v1 \(29990101T000000Z-kn${mode}2-x\.md, changed, not signed with its current key: confirm" \
+    as kn${mode}1 holds "y#3" --version v1
+  echo r | as kn${mode}2 send kn${mode}1 r2 - --release "y#2 v1" >/dev/null
+  if [ $mode = s ]; then
+    expect "s: a release signed with the current key doesn't count while the key reads changed" 5 \
+      "y#2 is held by kn${mode}2 at v1 \([^ ]+-h2\.md, changed, signed with its current key" as kn${mode}1 holds "y#2" --version v1
+  else
+    expect "o: a release signed with the current key counts, saying so" 0 \
+      "y#2 released by kn${mode}2 at v1 \([^ ]+-r2\.md, changed, signed with its current key\)" as kn${mode}1 holds "y#2" --version v1
+    # two releases sent at the same time for different versions conflict; the conflict row keeps the note
+    for n in 1 2; do m=mailbox/inbox/kn${mode}1/29990101T000100Z-kn${mode}2-c$n.md
+      (cd "$T/w" && git pull -q --rebase origin main &&
+       printf -- '---\nprotocol: 1\nfrom: kn%s2\nto: kn%s1\ntopic: c%s\ncontext: general\nsent: 2999-01-01T00:01:00Z\nin_reply_to: none\nneeds: none\nrelease: y#4 v%s\n---\n\nc\n' \
+         $mode $mode $n $n > $m && ssh-keygen -Y sign -q -n agent-mailbox -f "$K" $m && git add -A && git commit -qm c$n &&
+       git push -q origin HEAD:main)
+    done
+    expect "o: a conflict row from that sender keeps the note after its 7 columns" 0 \
+      "^2999-01-01T00:01:00Z conflict y#4 v[12],v[12] kn${mode}2 29990101T000100Z-kn${mode}2-c[12]\.md changed \(signed with its current key\)$" \
+      as kn${mode}1 holds
   fi
 done
 else sk "key-change (no ssh-keygen -Y)"; fi
@@ -8282,14 +8351,14 @@ as k1 holds "b#1" --version v1 >/dev/null 2>&1
 ssh-keygen -q -t ed25519 -N '' -f "$T/swap" -C swap
 wr sh -c "sed 's|^key: .*|key: $(cut -d' ' -f1,2 "$T/swap.pub")|' mailbox/agents/k2.md > mailbox/agents/k2.t && mv mailbox/agents/k2.t mailbox/agents/k2.md"
 expect "a hold whose sender's key was swapped still holds, pointing at agents for the fingerprint" 5 \
-  "a#1 is held by k2 .*changed: .*out of band \(.agents. shows its fingerprint\) and ask" as k1 holds "a#1" --version v1
+  "a#1 is held by k2 .*changed, not signed with its current key: .*out of band \(.agents. shows its fingerprint\) and ask" as k1 holds "a#1" --version v1
 # a signed record whose header isn't plain, hold or release, its key changed or not, blocks the gate, saying so
 sg k2 29990101T000100Z-k2-hg.md hg "hold: g#1 v1" "needs: none
 "
-expect "a hold whose header isn't plain, from a sender whose key was swapped, blocks, with the key advice" 5 "g#1 has a record from k2 whose header isn't plain .*changed: confirm k2's new key .*out of band \(.agents. shows its fingerprint\) and ask" as k1 holds "g#1" --version v1
+expect "a hold whose header isn't plain, from a sender whose key was swapped, blocks, with the key advice" 5 "g#1 has a record from k2 whose header isn't plain .*changed, not signed with its current key: confirm k2's new key .*out of band \(.agents. shows its fingerprint\) and ask k2 to re-send every hold it still means, on any item, and to say which; once holds with no item shows each of those in a newer message signed with its current key, as every agent that shares this state folder, trust k2 and run holds again \(" as k1 holds "g#1" --version v1
 sg k2 29990101T000100Z-k2-hyy.md hyy "hold: yy#1 v1 "
 expect "one whose hold line doesn't parse, from that sender, says so, with the key advice" 5 \
-  "yy#1 has a record from k2 whose hold: or release: line doesn't parse \(29990101T000100Z-k2-hyy\.md, changed: confirm k2's new key" as k1 holds "yy#1" --version v1
+  "yy#1 has a record from k2 whose hold: or release: line doesn't parse \(29990101T000100Z-k2-hyy\.md, changed, not signed with its current key: confirm k2's new key" as k1 holds "yy#1" --version v1
 sg k3 29990101T000100Z-k3-hf1.md hf1 "hold:f1#1 v1"
 sg k3 29990101T000100Z-k3-hf2.md hf2 "hold: f2#1 v1" "x-trace: abc
 "
@@ -9505,6 +9574,68 @@ for c in "update --about esc" "watch 1 1" doctor; do
   printf '%s\n' "$out" | grep -q 'pa\\x1b\[31mused' && ! printf '%s\n' "$out" | grep -q "$(printf '\033')" &&
     ok "$c prints a kept status escaped" || no "$c printed a kept status unescaped" "$out"
 done
+# a record with no status: line keeps having none on update without --status, and gets status: active with --status active
+grep -v '^status:' "$T/store/mailbox/agents/fs1.md" > "$T/fs1.ns" && mv "$T/fs1.ns" "$T/store/mailbox/agents/fs1.md"
+expect "update without --status on record with no status line prints <none>" 0 "^update: fs1 \(<none>\)$" as fs1 update --about nostat
+! grep -q '^status:' "$T/store/mailbox/agents/fs1.md" && grep -qx 'about: nostat' "$T/store/mailbox/agents/fs1.md" &&
+  ok "update without --status keeps a missing status line absent" ||
+  no "update without --status wrote a status line into a record that had none" "$(cat "$T/store/mailbox/agents/fs1.md")"
+expect "doctor for keyless record with missing status gives next step" 1 \
+  "not active \(status: <none>\): if it's yours, run update --status active to come back; if not, pick another name" as fs1 doctor
+expect "update --status active adds status: active to a record with no status line" 0 "^update: fs1 \(active\)$" as fs1 update --status active
+grep -qx 'status: active' "$T/store/mailbox/agents/fs1.md" &&
+  ok "record gained status: active after explicit --status active" ||
+  no "update --status active didn't write status: active" "$(cat "$T/store/mailbox/agents/fs1.md")"
+# doctor with an unknown status gives key-aware next-step advice (matching the retired arms)
+if [ -n "$SSH" ]; then
+  as fs3 setup --store "$T/store" --adapter dir --name fs3 >/dev/null
+  as fs4 setup --store "$T/store" --adapter dir --name fs4 >/dev/null
+  as fs3 register --kind t --about init >/dev/null
+  as fs4 register --kind t --about init >/dev/null
+  sed 's/^status: active$/status: paused/' "$T/store/mailbox/agents/fs3.md" > "$T/fs3.p" && mv "$T/fs3.p" "$T/store/mailbox/agents/fs3.md"
+  expect "doctor with unknown status and own key tells owner to run update --status active" 1 \
+    "not active \(status: paused\); run update --status active to come back" as fs3 doctor
+  ssh-keygen -q -t ed25519 -N secret -f "$T/ppkey" >/dev/null 2>&1 && rm -f "$T/ppkey.pub"
+  expect "doctor with unknown status and passphrase key missing .pub tells owner to restore .pub" 1 \
+    "not active \(status: paused\): if it's yours, restore your key's public half .*run update --status active" \
+    env HOME="$W/home-fs3" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+      AGENT_MAILBOX_KEY="$T/ppkey" "$SH" "$CLI" doctor
+  expect "doctor with unknown status and another key says pick another name" 1 \
+    "not active \(status: paused\); it's another agent's name here \(its key isn't yours\); pick another name" \
+    env HOME="$W/home-fs4" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+      AGENT_MAILBOX_KEY="$W/home-fs4/.config/agent-mailbox/keys/fs4" "$SH" "$CLI" --as fs3 doctor
+else sk "doctor unknown-status key-aware hints (needs ssh-keygen -Y)"; fi
+# git store: update's nothing-to-update and nothing-new-to-update branches with future, escaped, and absent statuses
+TG="$W/future-status-git"; mkdir -p "$TG"
+git init --bare -q -b main "$TG/store.git"
+as fsg setup --store "$TG/store.git" --adapter git --name fsg >/dev/null
+as fsg init >/dev/null
+as fsg register --kind t --about init --no-key >/dev/null
+git clone -q "$TG/store.git" "$TG/w"
+sed 's/^status: active$/status: paused/' "$TG/w/mailbox/agents/fsg.md" > "$TG/fsg.p" && mv "$TG/fsg.p" "$TG/w/mailbox/agents/fsg.md"
+git -C "$TG/w" -c user.name=t -c user.email=t@t commit -qam paused && git -C "$TG/w" push -q origin main
+expect "git: no-op update with future status prints nothing to update" 0 "^update: nothing to update for fsg \(paused\)$" as fsg update --about init
+awk '/^status:/ { printf "status: pa\033[31mused\n"; next } { print }' "$TG/w/mailbox/agents/fsg.md" > "$TG/fsg.e" && mv "$TG/fsg.e" "$TG/w/mailbox/agents/fsg.md"
+git -C "$TG/w" -c user.name=t -c user.email=t@t commit -qam esc && git -C "$TG/w" push -q origin main
+out=$(as fsg update --about init 2>&1); rc=$?
+[ "$rc" = 0 ] && printf '%s\n' "$out" | grep -qx 'update: nothing to update for fsg (pa\\x1b\[31mused)' && ! printf '%s\n' "$out" | grep -q "$(printf '\033')" &&
+  ok "git: no-op update prints escaped status in nothing to update" ||
+  no "git: no-op update with escaped status failed (exit $rc)" "$out"
+grep -v '^status:' "$TG/w/mailbox/agents/fsg.md" > "$TG/fsg.ns" && mv "$TG/fsg.ns" "$TG/w/mailbox/agents/fsg.md"
+git -C "$TG/w" -c user.name=t -c user.email=t@t commit -qam nostat && git -C "$TG/w" push -q origin main
+expect "git: no-op update on record with no status line prints nothing to update (<none>)" 0 "^update: nothing to update for fsg \(<none>\)$" as fsg update --about init
+git -C "$TG/w" pull -q --rebase origin main
+awk '/^about: init$/ { print; print "status: paused"; next } { print }' "$TG/w/mailbox/agents/fsg.md" > "$TG/fsg.p2" && mv "$TG/fsg.p2" "$TG/w/mailbox/agents/fsg.md"
+git -C "$TG/w" -c user.name=t -c user.email=t@t commit -qam paused2 && git -C "$TG/w" push -q origin main
+mkdir -p "$TG/failpush"
+printf '#!/bin/sh\ncase " $* " in (*" push "*) exit 1 ;; esac\nexec "%s" "$@"\n' "$(command -v git)" > "$TG/failpush/git"
+chmod +x "$TG/failpush/git"
+env HOME="$W/home-fsg" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+  PATH="$TG/failpush:$PATH" "$SH" "$CLI" update --about left >/dev/null 2>&1; lrc=$?
+[ "$lrc" = 4 ] && ok "git: failed push leaves unpublished update commit for nothing-new check" ||
+  no "git: expected exit 4 leaving unpublished update commit (got $lrc)"
+expect "git: no-op update after publishing leftover commit prints nothing new to update" 0 \
+  "^update: nothing new to update for fsg \(paused\): the earlier change is now published$" as fsg update --about left
 # a registry record agents/X.md whose name: header names Y is invalid everywhere (not active, no usable key), reported
 # clearly by send/watch/doctor, and repairable by X running update
 T="$W/rec-name"; mkdir -p "$T"
@@ -9566,12 +9697,56 @@ if [ -n "$SSH" ]; then
   [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "can't confirm as yours" && grep -qx 'name: ry' "$T/store/mailbox/agents/rx2.md" &&
     ok "update refuses to rewrite a mismatched record naming a key this machine can't confirm" ||
     no "update adopted another agent's key on mismatched record (exit $rc)" "$out; $(cat "$T/store/mailbox/agents/rx2.md")"
+  # bad_record_hint: own key suggests update, another agent's key refuses update, passphrase key missing .pub says restore .pub
+  cp "$T/store/mailbox/agents/rx.md" "$T/rx.korig"
+  sed 's/^name: rx$/name: ry/' "$T/rx.korig" > "$T/store/mailbox/agents/rx.md"
+  expect "doctor suggests update when mismatched record names this machine's key" 1 "agents/rx\.md names ry, not rx: run 'update' to fix it" as rx doctor
+  expect "doctor refuses update when mismatched record names another agent's key" 1 "agents/rx\.md names ry, not rx: the record names a key this machine can't confirm as yours" \
+    env HOME="$W/home-ry" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+      AGENT_MAILBOX_KEY="$W/home-ry/.config/agent-mailbox/keys/ry" "$SH" "$CLI" --as rx doctor
+  ssh-keygen -q -t ed25519 -N secret -f "$T/rxpp" >/dev/null 2>&1
+  pppub=$(cut -d' ' -f1,2 "$T/rxpp.pub"); rm -f "$T/rxpp.pub"
+  awk -v k="$pppub" '/^key:/ { print "key: " k; next } { print }' "$T/store/mailbox/agents/rx.md" > "$T/rx.pp" && mv "$T/rx.pp" "$T/store/mailbox/agents/rx.md"
+  expect "doctor with passphrase key missing .pub tells owner how to restore .pub" 1 \
+    "can't read the public half of .*rxpp.*ssh-keygen -y -f .*rxpp > .*rxpp\.pub.*run 'update'" \
+    env HOME="$W/home-rx" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+      AGENT_MAILBOX_KEY="$T/rxpp" "$SH" "$CLI" doctor
+  mv "$T/rx.korig" "$T/store/mailbox/agents/rx.md"
 fi
-# failure 2: a trailing space or CR on name: doesn't contradict itself ("names rx, not rx")
+# bad_record_hint: keyless record on non-strict store suggests update; keyless record on strict store says remove and register with a key
+as rxk setup --store "$T/store" --adapter dir --name rxk >/dev/null
+as rxk register --kind t --about rxk --no-key >/dev/null
+sed 's/^name: rxk$/name: ry/' "$T/store/mailbox/agents/rxk.md" > "$T/rxk.bad" && mv "$T/rxk.bad" "$T/store/mailbox/agents/rxk.md"
+expect "doctor suggests update for keyless mismatched record on non-strict store" 1 "agents/rxk\.md names ry, not rxk: run 'update' to fix it" as rxk doctor
+TS="$W/rec-name-strict"; mkdir -p "$TS"
+as rxs setup --store "$TS/store" --adapter dir --name rxs >/dev/null
+as rxs init --require-signatures >/dev/null
+mkdir -p "$TS/store/mailbox/agents"
+printf -- '---\nname: other\nkind: t\nabout: x\nruns_on: \nwatch: \nstatus: active\nkey: \nregistered: 2026-01-01T00:00:00Z\n---\n' > "$TS/store/mailbox/agents/rxs.md"
+out=$(as rxs doctor 2>&1); rc=$?
+[ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "this store requires signatures and the record has no key; remove .*agents/rxs\.md from the store and run 'register' with a key" &&
+  ! printf '%s\n' "$out" | grep -q "run 'update' to fix it" &&
+  ok "doctor on strict store doesn't suggest update for keyless mismatched record" ||
+  no "doctor on strict store gave wrong hint for keyless mismatched record (exit $rc)" "$out"
+sed 's/^name: other$/name: rxs/' "$TS/store/mailbox/agents/rxs.md" > "$TS/rxs.ok" && mv "$TS/rxs.ok" "$TS/store/mailbox/agents/rxs.md"
+expect "update of a keyless record on a strict store says to remove it and register with a key" 1 \
+  "requires signatures and your record has no key: remove mailbox/agents/rxs\.md from the store and run register with a key" as rxs update --about y
+# failure 2: leading/trailing spaces, tabs, or invisible characters on name: don't contradict themselves ("names rx, not rx")
 cp "$T/store/mailbox/agents/rx.md" "$T/rx.orig"
 sed 's/^name: rx$/name: rx /' "$T/rx.orig" > "$T/store/mailbox/agents/rx.md"
-expect "send to agent with trailing space on name: reports exact-name mismatch" 1 "name: line isn't exactly rx \(a trailing space or carriage return\)" \
+expect "send to agent with trailing space on name: reports exact-name mismatch" 1 "name: line isn't exactly rx \(extra spaces or tabs\)" \
   sh -c "printf 'hi\n' | HOME='$W/home-ry' XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= '$SH' '$CLI' send rx sp -"
+sed 's/^name: rx$/name:  rx/' "$T/rx.orig" > "$T/store/mailbox/agents/rx.md"
+expect "doctor with leading space on name: reports extra spaces or tabs, not trailing" 1 "name: line isn't exactly rx \(extra spaces or tabs\)" as rx doctor
+tab=$(printf '\t')
+sed "s/^name: rx\$/name: ${tab}rx/" "$T/rx.orig" > "$T/store/mailbox/agents/rx.md"
+expect "doctor with leading tab on name: reports extra spaces or tabs" 1 "name: line isn't exactly rx \(extra spaces or tabs\)" as rx doctor
+awk '/^name:/ { printf "name: rx\302\240\n"; next } { print }' "$T/rx.orig" > "$T/store/mailbox/agents/rx.md"
+expect "doctor with trailing NBSP on name: reports invisible characters, not 'names rx, not rx'" 1 \
+  "name: line isn't exactly rx \(extra spaces or invisible characters\)" as rx doctor
+awk '/^name:/ { printf "name: rx\342\200\213\n"; next } { print }' "$T/rx.orig" > "$T/store/mailbox/agents/rx.md"
+expect "doctor with trailing ZWSP on name: reports invisible characters, not 'names rx, not rx'" 1 \
+  "name: line isn't exactly rx \(extra spaces or invisible characters\)" as rx doctor
 cr=$(printf '\r')
 sed "s/^name: rx\$/name: rx$cr/" "$T/rx.orig" > "$T/store/mailbox/agents/rx.md"
 out=$(printf 'hi\n' | HOME="$W/home-ry" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$SH" "$CLI" send rx cr - 2>&1); rc=$?

@@ -13,18 +13,24 @@ Choose one with `setup --adapter <name>`, or `AGENT_MAILBOX_ADAPTER`.
 ## The contract
 An adapter is a POSIX sh file, `adapters/<name>.sh`, that the CLI sources. It sees these variables: `STORE` (the
 configured address), `ROOT` (the mailbox's path inside the store), `BRANCH`, `STATE` (a private directory it may use),
-`STORE_ID` (a short hash of the store, root and branch), `ME` (the agent's name, possibly empty), `AD_CREATE` (set only
-around `ad_open` during `init`: an adapter whose `AD_DIR` is the store itself creates the store folder only when
-`AD_CREATE` is set and fails otherwise; an adapter that mirrors the store to a local cache or clone ignores it), `AD_INIT` (set
-only while `init` publishes its own first commit: the git adapter drops that commit when another agent's init has
-taken the folder meanwhile; an adapter without races can ignore it), and `AD_STOP_ON_SIG` (set only around `watch`'s
-initial sync, so a stop signal during a leftover publish still exits 130 instead of 4). It can call the CLI's `die` and `warn`, and
-`clean`, a filter (stdin to stdout) that spells out control characters in text it shows; its optional argument is a
-sed script, not text. When sourced, it sets `AD_HISTORY`: `full` when `ad_history` lists every version of every file,
+`STORE_ID` (a short hash of the store, root and branch), `ME` (the agent's name, possibly empty), `CAP` (a sed script
+for `clean "$CAP"` that caps output lines at 200 bytes with `...`), `NAME_RE` (the extended regular expression for a
+valid agent name), `NL` (a single newline character), `AD_CREATE` (set only around `ad_open` during `init`: an adapter
+whose `AD_DIR` is the store itself creates the store folder only when `AD_CREATE` is set and fails otherwise; an
+adapter that mirrors the store to a local cache or clone ignores it), `AD_INIT` (set only while `init` publishes its
+own first commit: the git adapter drops that commit when another agent's init has taken the folder meanwhile; an
+adapter without races can ignore it), and `AD_STOP_ON_SIG` (set only around `watch`'s initial sync, so a stop signal
+during a leftover publish still exits 130 instead of 4). It can call these CLI functions: `die` (print an error to
+stderr and exit 1), `warn` (print a warning to stderr), `clean` (a stdin-to-stdout filter that spells out control
+characters; its optional argument is a sed script such as `"$CAP"`, not text), `field <key> <file>` (read a header
+field from a mailbox file), `matches <ere> <text>` (test whether a single-line string matches an extended regular
+expression), `phys <dir>` (print a directory's canonical physical path), and `word <text>` (shell-quote a value for
+printing in a command). When sourced, it sets `AD_HISTORY`: `full` when `ad_history` lists every version of every file,
 consumed and removed ones included (git), or `current` when it lists only the files there now (dir). Unset counts as
 `current`, and `holds` then warns on stderr that a consumed or deleted hold or release isn't seen, though its verdict
 and exit code stay the same. It may also set `AD_IN_PLACE=1` when writes into `AD_DIR` land directly in the store
-rather than waiting for `ad_commit` (dir), so error messages after partial writes say accurately what was published. It defines:
+rather than waiting for `ad_commit` (dir), so error messages after partial writes say accurately what was published.
+It defines:
 
 | Function | Must |
 |---|---|
