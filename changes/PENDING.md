@@ -1,4 +1,1 @@
-- **`setup` now keeps the config's `key =` line when the agent name is unchanged.**
-  Before, re-running `setup` rewrote the config without `key =`, causing agents registered with `register --key` to send
-  unsigned mail (or fail on a strict store); changing or clearing the name still drops `key =`, and `AGENT_MAILBOX_KEY`
-  is never written into the config.
+- **Re-running `setup` with the same agent name now keeps the config's `key =` line, so that agent keeps signing its mail.**
