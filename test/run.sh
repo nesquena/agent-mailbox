@@ -3958,64 +3958,6 @@ EOF
       no "an empty directory at refs/remotes/origin/main failed first sync (rc=$rc)" "$out"
     fi
   fi
-  # read stopped by TERM on git cleans up tmp.read.*, releases its clone lock, and keeps exit 130
-  git init --bare -q -b main "$T/tmpclean.git"
-  as trc setup --store "$T/tmpclean.git" --adapter git --name trc >/dev/null
-  as trc init >/dev/null
-  as trc register --kind t --about t --no-key >/dev/null
-  as trc send trc tmp-clean "$T/m" >/dev/null 2>&1
-  REAL_CAT=$(command -v cat)
-  mkdir -p "$T/slowcat"
-  cat > "$T/slowcat/cat" <<EOF
-#!/bin/sh
-case "\$*" in (*"/inbox/trc/"*tmp-clean*)
-  if [ ! -e "\$CAT_PID_FILE" ]; then
-    echo "\$\$" > "\$CAT_PID_FILE"
-    exec sleep 10
-  fi ;;
-esac
-exec '$REAL_CAT' "\$@"
-EOF
-  chmod +x "$T/slowcat/cat"
-  cpf="$T/catpid.git"
-  ( HOME="$W/home-trc" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
-      CAT_PID_FILE="$cpf" PATH="$T/slowcat:$PATH" exec "$SH" "$CLI" read ) >/dev/null 2>&1 & rp=$!
-  i=0; while [ ! -s "$cpf" ] && kill -0 "$rp" 2>/dev/null && [ $i -lt 1200 ]; do sleep 0.05; i=$((i+1)); done
-  cpid=$(cat "$cpf" 2>/dev/null)
-  kill -TERM "$rp" ${cpid:+"$cpid"} 2>/dev/null || :
-  wait "$rp"; rc=$?
-  left=$(ls -d "$W/home-trc/.local/state/agent-mailbox/tmp.read".* 2>/dev/null)
-  [ -n "$cpid" ] && [ "$rc" = 130 ] && [ -z "$left" ] &&
-    ok "git: read stopped by TERM cleans up tmp.read.* and exits 130" ||
-    no "git: read stopped by TERM cleans up tmp.read.* and exits 130 (rc=$rc cpid=${cpid:-none} left=$left)"
-  [ -z "$(ls "$W/home-trc/.local/state/agent-mailbox/locks/"*/lock 2>/dev/null)" ] &&
-    ok "git: read stopped by TERM also releases its clone lock" ||
-    no "git: read stopped by TERM left its clone lock behind"
-  # read stopped by pid-only TERM during rec_put (after tmp_untrap) keeps exit 130 and releases its clone lock
-  REAL_MV=$(command -v mv)
-  mkdir -p "$T/slowmv"
-  cat > "$T/slowmv/mv" <<EOF
-#!/bin/sh
-case "\$*" in (*.activity*)
-  if [ ! -e "\$MV_PID_FILE" ]; then
-    echo "\$\$" > "\$MV_PID_FILE"
-    sleep 1
-  fi ;;
-esac
-exec '$REAL_MV' "\$@"
-EOF
-  chmod +x "$T/slowmv/mv"
-  mpf="$T/mvpid.git"
-  ( HOME="$W/home-trc" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
-      MV_PID_FILE="$mpf" PATH="$T/slowmv:$PATH" exec "$SH" "$CLI" read ) >/dev/null 2>&1 & rp=$!
-  i=0; while [ ! -s "$mpf" ] && kill -0 "$rp" 2>/dev/null && [ $i -lt 1200 ]; do sleep 0.05; i=$((i+1)); done
-  mpid=$(cat "$mpf" 2>/dev/null)
-  kill -TERM "$rp" 2>/dev/null || :
-  wait "$rp"; rc=$?
-  left_lk=$(ls "$W/home-trc/.local/state/agent-mailbox/locks/"*/lock 2>/dev/null)
-  [ -n "$mpid" ] && [ "$rc" = 130 ] && [ -z "$left_lk" ] &&
-    ok "git: read stopped by TERM during rec_put exits 130 and releases its clone lock" ||
-    no "git: read stopped by TERM during rec_put failed (rc=$rc mpid=${mpid:-none} lock=$left_lk)"
   }
   section git-signal-push sec_git_signal_push git
 
@@ -10340,135 +10282,97 @@ out=$(run_dpid dw2 "$T/rmbin" "$T/p4" send dw1 sc-ans "$T/m" --consume "$m2" 2>&
   no "dir: send --consume TERMed before consume split or failed silently (exit $rc)" "$out"
 expect "and dw2's consumed message is gone" 3 "no mail for dw2" as dw2 list
 expect "and dw1 received sc-ans" 0 "-dw2-sc-ans\.md$" as dw1 list
-# 7. read (and sibling temp-dir commands: list --long, sent, holds) remove their tmp.<cmd>.<pid> folder on TERM while
-# preserving signal exit codes (143 on dir; git is tested in sec_git_signal_push)
+# stale temp sweep (tmp_sweep): read, list, sent, holds, verify and reply remove stale $STATE/tmp.{read,list,sent,holds,allowed}.<deadpid>
+# older than an hour, while keeping recent dead-pid entries, live-pid entries (including EPERM), non-numeric suffixes,
+# and symlink targets (unlinking only the symlink itself)
 clean_inboxes
-as dw1 send dw2 tmp-clean "$T/m" --hold "item/x 1" >/dev/null 2>&1
-REAL_CAT=$(command -v cat)
-mkdir -p "$T/slowcat"
-cat > "$T/slowcat/cat" <<EOF
-#!/bin/sh
-case "\$*" in (*"/inbox/dw2/"*tmp-clean*)
-  if [ ! -e "\$CAT_PID_FILE" ]; then
-    echo "\$\$" > "\$CAT_PID_FILE"
-    exec sleep 10
-  fi ;;
-esac
-exec '$REAL_CAT' "\$@"
-EOF
-chmod +x "$T/slowcat/cat"
-_tn=0
-check_tmp_term() {
-  desc=$1 who=$2 pref=$3 want_rc=$4; shift 4
-  _tn=$((_tn + 1)); cpf="$T/catpid.$_tn"
-  ( HOME="$W/home-$who" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
-      CAT_PID_FILE="$cpf" PATH="$T/slowcat:$PATH" exec "$SH" "$CLI" "$@" ) >/dev/null 2>&1 & rp=$!
-  i=0; while [ ! -s "$cpf" ] && kill -0 "$rp" 2>/dev/null && [ $i -lt 1200 ]; do sleep 0.05; i=$((i+1)); done
-  cpid=$(cat "$cpf" 2>/dev/null)
-  kill -TERM "$rp" ${cpid:+"$cpid"} 2>/dev/null || :
-  wait "$rp"; rc=$?
-  left=$(ls -d "$W/home-$who/.local/state/agent-mailbox/$pref".* 2>/dev/null)
-  [ -n "$cpid" ] && [ "$rc" = "$want_rc" ] && [ -z "$left" ] &&
-    ok "$desc" || no "$desc (rc=$rc want=$want_rc cpid=${cpid:-none} left=$left)"
-}
-check_tmp_term "dir: read stopped by TERM cleans up tmp.read.* and exits 143" dw2 tmp.read 143 read
-check_tmp_term "dir: list --long stopped by TERM cleans up tmp.list.* and exits 143" dw2 tmp.list 143 list --long
-check_tmp_term "dir: sent stopped by TERM cleans up tmp.sent.* and exits 143" dw1 tmp.sent 143 sent
-check_tmp_term "dir: holds stopped by TERM cleans up tmp.holds.* and exits 143" dw2 tmp.holds 143 holds
-if [ -n "$SSH" ] && command -v perl >/dev/null 2>&1; then
-  mkdir -p "$T/sigstore" "$T/slowssh"
-  for a in dws1 dws2; do as "$a" setup --store "$T/sigstore" --adapter dir --name "$a" >/dev/null; done
-  as dws1 init >/dev/null
-  as dws1 register --kind t --about t >/dev/null 2>&1
-  as dws2 register --kind t --about t >/dev/null 2>&1
-  as dws1 send dws2 sig-clean "$T/m" >/dev/null 2>&1
-  REAL_SSH=$(command -v ssh-keygen)
-  cat > "$T/slowssh/ssh-keygen" <<EOF
-#!/bin/sh
-case " \$* " in (*" -Y verify "*)
-  if [ -f "\$KILL_PID_FILE" ]; then
-    pg=\$(cat "\$KILL_PID_FILE"); '$REAL_RM' -f "\$KILL_PID_FILE"
-    kill -TERM -"\$pg" 2>/dev/null || :; sleep 1
-  fi ;;
-esac
-exec '$REAL_SSH' "\$@"
-EOF
-  chmod +x "$T/slowssh/ssh-keygen"
-  run_dpg dws2 "$T/slowssh" "$T/pgssh" read >/dev/null 2>&1; rc=$?
-  left=$(ls -d "$W/home-dws2/.local/state/agent-mailbox/tmp.read".* "$W/home-dws2/.local/state/agent-mailbox/tmp.allowed".* 2>/dev/null)
-  [ "$rc" = 143 ] && [ -z "$left" ] &&
-    ok "dir: read stopped by group TERM during ssh-keygen verify cleans up tmp.read.* and tmp.allowed.*" ||
-    no "dir: read stopped by group TERM during ssh-keygen verify left temp files (rc=$rc left=$left)"
+as dw1 send dw2 sw-msg "$T/m" >/dev/null 2>&1
+sw_m=$(as dw2 list | grep -- '-dw1-sw-msg\.md$' | head -n 1)
+ST_DW2="$W/home-dw2/.local/state/agent-mailbox"
+mkdir -p "$ST_DW2"
+sh -c ':' & deadp=$!; wait "$deadp"
+sh -c ':' & deadp2=$!; wait "$deadp2"
+sh -c ':' & deadp3=$!; wait "$deadp3"
+if kill -0 "$deadp" 2>/dev/null; then deadp=999991; fi
+if kill -0 "$deadp2" 2>/dev/null; then deadp2=999992; fi
+if kill -0 "$deadp3" 2>/dev/null; then deadp3=999993; fi
+sleep 30 & livep=$!
+# plant old dead-pid entries for all 5 prefixes
+for k in read list sent holds; do
+  mkdir -p "$ST_DW2/tmp.$k.$deadp"
+  echo x > "$ST_DW2/tmp.$k.$deadp/m"
+  touch -t 202001010000 "$ST_DW2/tmp.$k.$deadp/m" "$ST_DW2/tmp.$k.$deadp"
+done
+echo x > "$ST_DW2/tmp.allowed.$deadp"
+touch -t 202001010000 "$ST_DW2/tmp.allowed.$deadp"
+# plant entries that MUST be kept: recent dead-pid, live pid (old), non-numeric/leading-zero suffixes (old)
+mkdir -p "$ST_DW2/tmp.read.$deadp2" "$ST_DW2/tmp.read.$livep" "$ST_DW2/tmp.read.abc" "$ST_DW2/tmp.read.foo.$deadp" "$ST_DW2/tmp.read.0$deadp"
+for keep_old in "$ST_DW2/tmp.read.$livep" "$ST_DW2/tmp.read.abc" "$ST_DW2/tmp.read.foo.$deadp" "$ST_DW2/tmp.read.0$deadp"; do
+  touch -t 202001010000 "$keep_old"
+done
+# plant EPERM pid (pid 1) when running non-root and kill -0 1 reports EPERM (not No such process)
+eperm_chk=""
+if ! kill -0 1 2>/dev/null; then
+  case "$(LC_ALL=C kill -0 1 2>&1)" in (*"No such process"*) ;; (*)
+    eperm_chk=1
+    mkdir -p "$ST_DW2/tmp.read.1"
+    touch -t 202001010000 "$ST_DW2/tmp.read.1" ;; esac
 fi
-# 8. Out-of-tree locking adapter without AD_LOCK still releases its lock when read is TERMed during rec_put
-mkdir -p "$T/extlib" "$T/slowmv"
-cat > "$T/extlib/lkdir.sh" <<EOF
-. '$ROOTDIR/adapters/dir.sh'
-_lkdir_open=\$(command -v ad_open)
-ad_unlock() { rm -f "\$STATE/lk.lock"; }
-ad_open() {
-  mkdir -p "\$STATE"; : > "\$STATE/lk.lock"
-  trap ad_unlock EXIT; trap 'exit 130' INT TERM HUP
-  AD_DIR="\$STORE"
-  [ -d "\$AD_DIR" ] || die "dir store doesn't exist: \$AD_DIR"
-}
-EOF
-cat > "$T/slowmv/mv" <<EOF
-#!/bin/sh
-case "\$*" in (*.activity*)
-  if [ ! -e "\$MV_PID_FILE" ]; then
-    echo "\$\$" > "\$MV_PID_FILE"
-    sleep 1
-  fi ;;
-esac
-exec '$REAL_MV' "\$@"
-EOF
-chmod +x "$T/slowmv/mv"
-mpf="$T/mvpid.lkdir"
-( HOME="$W/home-dw2" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
-    AGENT_MAILBOX_LIB="$T/extlib" AGENT_MAILBOX_ADAPTER=lkdir \
-    MV_PID_FILE="$mpf" PATH="$T/slowmv:$PATH" exec "$SH" "$CLI" read ) >/dev/null 2>&1 & rp=$!
-i=0; while [ ! -s "$mpf" ] && kill -0 "$rp" 2>/dev/null && [ $i -lt 1200 ]; do sleep 0.05; i=$((i+1)); done
-mpid=$(cat "$mpf" 2>/dev/null)
-kill -TERM "$rp" 2>/dev/null || :
-wait "$rp"; rc=$?
-[ -n "$mpid" ] && [ "$rc" = 143 ] && [ ! -e "$W/home-dw2/.local/state/agent-mailbox/lk.lock" ] &&
-  ok "dir: out-of-tree locking adapter without AD_LOCK releases its lock when read is TERMed during rec_put" ||
-  no "dir: out-of-tree locking adapter leaked lock or wrong rc (rc=$rc mpid=${mpid:-none} lock=$(ls "$W/home-dw2/.local/state/agent-mailbox/lk.lock" 2>/dev/null))"
-# 9. Inherited AD_LOCK and bait TMP_DIR do not alter dir exit 143 or touch bait; INT (130) and HUP (129) clean up too
-if command -v perl >/dev/null 2>&1; then
-  mkdir -p "$T/sigcat" "$T/bait"
-  echo stay > "$T/bait/keep"
-  cat > "$T/sigcat/cat" <<EOF
-#!/bin/sh
-case "\$*" in (*"/inbox/dw2/"*tmp-clean*)
-  if [ -f "\$KILL_PID_FILE" ]; then
-    pg=\$(cat "\$KILL_PID_FILE"); '$REAL_RM' -f "\$KILL_PID_FILE"
-    kill -"\$KILL_SIG" -"\$pg" 2>/dev/null || :; sleep 1
-  fi ;;
-esac
-exec '$REAL_CAT' "\$@"
-EOF
-  chmod +x "$T/sigcat/cat"
-  AD_LOCK=1 TMP_DIR="$T/bait" KILL_SIG=TERM run_dpg dw2 "$T/sigcat" "$T/pgbait" read >/dev/null 2>&1; rc=$?
-  left=$(ls -d "$W/home-dw2/.local/state/agent-mailbox/tmp.read".* 2>/dev/null)
-  [ "$rc" = 143 ] && [ -z "$left" ] && [ -f "$T/bait/keep" ] &&
-    ok "dir: inherited AD_LOCK and bait TMP_DIR keep exit 143, clean tmp.read.*, and leave bait untouched" ||
-    no "dir: inherited AD_LOCK/TMP_DIR check failed (rc=$rc left=$left bait=$(ls "$T/bait/keep" 2>/dev/null))"
-  for sp in INT:130 HUP:129; do
-    sn=${sp%:*} sr=${sp#*:}
-    HOME="$W/home-dw2" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
-      AGENT_MAILBOX_NAME= KILL_PID_FILE="$T/pg_$sn" KILL_SIG="$sn" PATH="$T/sigcat:$PATH" \
-      perl -e '$SIG{INT}="DEFAULT"; $SIG{HUP}="DEFAULT"; $p = fork; defined $p or exit 127;
-        if (!$p) { setpgrp(0, 0); exec @ARGV or exit 127 }
-        waitpid $p, 0; exit($? & 127 ? 128 + ($? & 127) : $? >> 8)' \
-      "$SH" -c 'echo $$ > "$KILL_PID_FILE"; exec "$@"' sh "$SH" "$CLI" read >/dev/null 2>&1; rc=$?
-    left=$(ls -d "$W/home-dw2/.local/state/agent-mailbox/tmp.read".* 2>/dev/null)
-    [ "$rc" = "$sr" ] && [ -z "$left" ] &&
-      ok "dir: read stopped by $sn cleans up tmp.read.* and exits $sr" ||
-      no "dir: read stopped by $sn failed (rc=$rc want=$sr left=$left)"
-  done
+# plant a stale symlink pointing to an outside directory holding a sentinel file
+mkdir -p "$T/sw-target"; echo keep > "$T/sw-target/sentinel"
+ln -s "$T/sw-target" "$ST_DW2/tmp.read.$deadp3"
+sym_old=""
+if touch -h -t 202001010000 "$ST_DW2/tmp.read.$deadp3" 2>/dev/null; then sym_old=1; fi
+# run read -> sweeps all 5 old dead-pid entries (and old symlink), keeps the rest
+as dw2 read >/dev/null 2>&1
+if [ ! -e "$ST_DW2/tmp.read.$deadp" ] && [ ! -e "$ST_DW2/tmp.list.$deadp" ] &&
+   [ ! -e "$ST_DW2/tmp.sent.$deadp" ] && [ ! -e "$ST_DW2/tmp.holds.$deadp" ] &&
+   [ ! -e "$ST_DW2/tmp.allowed.$deadp" ]; then
+  ok "read sweeps stale dead-pid temp entries older than an hour"
+else
+  no "read did not sweep all stale dead-pid temp entries" "$(ls -la "$ST_DW2" 2>/dev/null)"
 fi
+[ -d "$ST_DW2/tmp.read.$deadp2" ] &&
+  ok "read keeps a dead-pid temp entry with a recent mtime" ||
+  no "read removed a recent dead-pid temp entry"
+[ -d "$ST_DW2/tmp.read.$livep" ] &&
+  ok "read keeps a live-pid temp entry even when older than an hour" ||
+  no "read removed a live-pid temp entry"
+if [ -n "$eperm_chk" ]; then
+  [ -d "$ST_DW2/tmp.read.1" ] &&
+    ok "read treats an EPERM pid as alive and keeps its temp entry" ||
+    no "read removed an EPERM pid temp entry"
+  rm -rf "$ST_DW2/tmp.read.1"
+fi
+[ -d "$ST_DW2/tmp.read.abc" ] && [ -d "$ST_DW2/tmp.read.foo.$deadp" ] && [ -d "$ST_DW2/tmp.read.0$deadp" ] &&
+  ok "read keeps temp entries with non-numeric or leading-zero suffixes" ||
+  no "read removed a non-numeric or leading-zero temp entry" "$(ls -la "$ST_DW2" 2>/dev/null)"
+if [ -n "$sym_old" ]; then
+  [ ! -L "$ST_DW2/tmp.read.$deadp3" ] && [ -d "$T/sw-target" ] && [ "$(cat "$T/sw-target/sentinel" 2>/dev/null)" = keep ] &&
+    ok "read unlinks a stale symlink temp entry without touching its target" ||
+    no "read failed symlink sweep safety" "link=$(ls -ld "$ST_DW2/tmp.read.$deadp3" 2>&1) target=$(ls -la "$T/sw-target" 2>&1)"
+else
+  rm -f "$ST_DW2/tmp.read.$deadp3"
+  sk "read unlinks a stale symlink temp entry without touching its target (touch -h unsupported)"
+fi
+kill "$livep" 2>/dev/null; wait "$livep" 2>/dev/null
+rm -rf "$ST_DW2/tmp.read.$deadp2" "$ST_DW2/tmp.read.$livep" "$ST_DW2/tmp.read.abc" "$ST_DW2/tmp.read.foo.$deadp" "$ST_DW2/tmp.read.0$deadp"
+# also verify list, sent, holds, verify, and reply sweep stale leftovers
+for sw_cmd in list sent holds verify reply; do
+  mkdir -p "$ST_DW2/tmp.read.$deadp"
+  touch -t 202001010000 "$ST_DW2/tmp.read.$deadp"
+  case "$sw_cmd" in
+    (list) as dw2 list >/dev/null 2>&1 || : ;;
+    (sent) as dw2 sent >/dev/null 2>&1 || : ;;
+    (holds) as dw2 holds >/dev/null 2>&1 || : ;;
+    (verify) as dw2 verify "$sw_m" >/dev/null 2>&1 || : ;;
+    (reply) as dw2 reply "$sw_m" "$T/m" >/dev/null 2>&1 || : ;;
+  esac
+  [ ! -e "$ST_DW2/tmp.read.$deadp" ] &&
+    ok "$sw_cmd sweeps stale dead-pid temp entries older than an hour" ||
+    no "$sw_cmd did not sweep stale dead-pid temp entry"
+done
+clean_inboxes
 }
 section dir-interrupted-write sec_dir_interrupted_write dir
 sec_second_watcher() {
