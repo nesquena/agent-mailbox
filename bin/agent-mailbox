@@ -998,7 +998,7 @@ if [ "$cmd" = reply ]; then
 fi
 case "$cmd" in
 setup)
-  old_name=$(cfg name) old_key=$(cfg key)
+  old_name=$(cfg name) old_key=$(cfg key) old_store=$(cfg store)
   store="$STORE" adapter="$ADAPTER" adapter_src="$ADAPTER_SRC" root="$ROOT" root_src="$ROOT_SRC" branch="$BRANCH" branch_src="$BRANCH_SRC" name="${AS:-$old_name}" human=$(cfg human) hset="" seen=""
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -1015,10 +1015,17 @@ setup)
   elif [ -n "$human" ] && ! matches "$NAME_RE" "$human"; then warn "dropping the config's human '$human': it isn't a name (set one with --human)"; human=""; fi
   one_line store "$store"; one_line adapter "$adapter" "$(val_note adapter "$adapter_src" 1)"
   one_line root "$root" "$(val_note root "$root_src" 1)"; one_line branch "$branch" "$(val_note branch "$branch_src" 1)"
-  # keep the config's own key = line only when setup keeps the same non-empty name (a key belongs to one agent, and
-  # AGENT_MAILBOX_KEY is never written into the config)
+  # keep the config's own key = line only when setup keeps the same non-empty name and the same store (a key belongs to
+  # one agent in one store, and AGENT_MAILBOX_KEY is never written into the config); one holding a line break is
+  # dropped, saying so
   keep_key=""
-  [ -z "$old_key" ] || [ -z "$old_name" ] || [ "$name" != "$old_name" ] || { one_line key "$old_key"; keep_key=$old_key; }
+  if [ -n "$old_key" ] && [ -n "$old_name" ] && [ "$name" = "$old_name" ]; then
+    case "$old_key" in
+      (*"$NL"*|*"$CR"*) warn "dropping the config's key = line: it holds a line break (add key = <path to your private key> back)" ;;
+      (*) if [ "$store" = "$old_store" ]; then keep_key=$old_key
+          else warn "not keeping the config's key = line: the store changed, and a key belongs to one store (register in this one with its own --key)"; fi ;;
+    esac
+  fi
   [ -z "$adapter" ] || adapter_ok "$adapter" "$adapter_src" 1
   [ -z "$root" ] || root_ok "$root" || die "root must be a relative path of letters, digits, '.', '_' and '-' (no part '..' or '.git' in any case, or starting with '-'), not '$root' $(val_note root "$root_src" 1)"
   [ -z "$branch" ] || branch_ok "$branch" || die "bad branch name '$branch' $(val_note branch "$branch_src" 1)"
