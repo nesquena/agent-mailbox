@@ -1,0 +1,1 @@
+- **`verify`, `read --except` and `watch --except` now refuse unexpanded glob patterns (`*`, `?`, `[`) with a hint to use exact names and `agent-mailbox list`.**
