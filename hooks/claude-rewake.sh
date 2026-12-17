@@ -8,11 +8,10 @@
 # - a watcher that can't go on (the store unreachable, the name retired): it exits 2 naming the commands that show why,
 #   once per distinct error, then keeps retrying quietly, so the session hears once and still wakes when mail comes;
 # - once the running hook has been up for a few hours (AGENT_MAILBOX_REWAKE_REFRESH, default 14400 s / 4 h), a later
-#   turn's hook silently stops it (when it hasn't committed a wake) and takes over with a fresh budget, so a busy
-#   session never hits the daily limit;
+#   turn's hook silently stops it (when it hasn't committed a wake) and takes over with a fresh budget;
 # - just before the hook's timeout (a day) it exits 2 with a one-line note telling the agent there's nothing to do
-#   except end the turn, so a session that saw no turn all day is woken once and its turn end starts a new watcher;
-#   otherwise the watcher would stop without a word;
+#   except end the turn, so a session with no turn end between the refresh age and the day's limit is woken once and
+#   its turn end starts a new watcher; otherwise the watcher would stop without a word;
 # - stopped (Claude Code ends the session, or the hook is killed): it exits 0, silently (once a wake has passed its
 #   commit point, stop signals are ignored so it finishes exiting 2 instead of dropping the wake).
 # It acts only where it can tell that Claude Code (2.1.69 or later) runs it in the background: a session in a terminal,
@@ -370,45 +369,53 @@ cleanup() { trap '' TERM INT HUP
 # commit_wake: ignore stop signals and mark this run's commit point (both for a multi-store parent and for a later
 # turn's hook considering a hand-off) before writing notes/notice
 commit_wake() { trap '' TERM INT HUP; ( : > "$run/committed.$$" ) 2>/dev/null || :; [ -z "$commit" ] || : > "$commit"; }
-# takeover: stop an older live hook ($mp, verified by mine) before its commit point and wait for it and its watcher
-# child to exit so this hook can take the lock with a fresh budget. Returns 0 when safe to take over, 1 to step aside
+# takeover: stop an older live hook ($mp, verified by mine) before its commit point and wait briefly (by wall clock,
+# never holding the mutex long enough to look stale or exceed the Stop guard's 15 s wait) for it and its verified
+# watcher child to exit before taking the lock with a fresh budget. Once TERM is sent, step aside only if
+# committed.$mp appears: if the old hook or its watcher is still alive at the deadline, take over anyway so the
+# session is never left without a hook (the old hook's later cleanup sees a pid file that isn't its own and leaves the
+# new lock alone).
 takeover() {
   hook_old "$mp" && [ ! -f "$run/committed.$mp" ] || return 1
-  to_w=$(cat "$run/child" 2>/dev/null)
+  # count $run/child only when its parent is $mp, checked before TERM, so a dead child pid reused by another
+  # session's or hand-started watcher is never stopped
+  to_w=$(cat "$run/child" 2>/dev/null) to_ws=""
+  case "$to_w" in (''|*[!0-9]*) to_w="" ;; (*)
+    if [ "$(ppid "$to_w")" = "$mp" ]; then to_ws=$(proc_started "$to_w"); else to_w=""; fi ;;
+  esac
   kill -TERM "$mp" 2>/dev/null
-  to_n=0
-  while [ $to_n -lt 100 ]; do
+  to_end=$(( $(date +%s) + 8 ))
+  while [ "$(date +%s)" -lt "$to_end" ]; do
     [ ! -f "$run/committed.$mp" ] || return 1
     live "$mp" || break
-    sleep 0.1 2>/dev/null || sleep 1; to_n=$((to_n+1))
+    sleep 0.1 2>/dev/null || sleep 1
   done
-  [ ! -f "$run/committed.$mp" ] && ! live "$mp" || return 1
-  to_w2=$(cat "$run/child" 2>/dev/null)
-  for to_ow in "$to_w" "$to_w2"; do
-    case "$to_ow" in (''|*[!0-9]*) continue ;; esac
-    case "$(args "$to_ow")" in (*agent-mailbox*watch*) ;; (*) continue ;; esac
-    to_n=0
-    while [ $to_n -lt 50 ] && live "$to_ow"; do
-      case "$(args "$to_ow")" in (*agent-mailbox*watch*) ;; (*) break ;; esac
-      sleep 0.1 2>/dev/null || sleep 1; to_n=$((to_n+1))
-    done
-    if live "$to_ow"; then
-      case "$(args "$to_ow")" in (*agent-mailbox*watch*)
-        stop "$to_ow"
-        to_n=0; while [ $to_n -lt 50 ] && live "$to_ow"; do sleep 0.1 2>/dev/null || sleep 1; to_n=$((to_n+1)); done ;;
-      esac
-    fi
-    if live "$to_ow"; then
-      case "$(args "$to_ow")" in (*agent-mailbox*watch*) return 1 ;; esac
-    fi
-  done
+  [ ! -f "$run/committed.$mp" ] || return 1
+  if [ -n "$to_w" ] && ! live "$mp" && live "$to_w" && { [ -z "$to_ws" ] || same_start "$(proc_started "$to_w")" "$to_ws"; }; then
+    case "$(args "$to_w")" in (*agent-mailbox*watch*)
+      to_end=$(( $(date +%s) + 2 ))
+      while [ "$(date +%s)" -lt "$to_end" ] && live "$to_w"; do
+        { [ -z "$to_ws" ] || same_start "$(proc_started "$to_w")" "$to_ws"; } || break
+        case "$(args "$to_w")" in (*agent-mailbox*watch*) ;; (*) break ;; esac
+        sleep 0.1 2>/dev/null || sleep 1
+      done
+      if live "$to_w" && { [ -z "$to_ws" ] || same_start "$(proc_started "$to_w")" "$to_ws"; }; then
+        case "$(args "$to_w")" in (*agent-mailbox*watch*)
+          stop "$to_w"
+          to_end=$(( $(date +%s) + 2 ))
+          while [ "$(date +%s)" -lt "$to_end" ] && live "$to_w"; do sleep 0.1 2>/dev/null || sleep 1; done ;;
+        esac
+      fi ;;
+    esac
+  fi
   return 0
 }
 # (a deadline or committed file of this pid's, an earlier hook's that had it, is cleared before the traps are set, as
 # they read it as this run's: no live hook has this pid, so it needs no mutex)
 rm -f "$run/deadline.$$" "$run/committed.$$"
-# (this hook's start time, recorded in run/pid below)
-hs=$(proc_started $$)
+# (this hook's start time and epoch, taken before any takeover wait so the deadline stays well under Claude Code's
+# 86400 s timeout, recorded in run/pid and run/started below)
+hs=$(proc_started $$); start=$(date +%s)
 # (the traps are set before the mutex is taken, so a stop at any point from there releases it, and removes the pid file
 # once it names this hook. A stop at the watchdog's deadline, below, is the day's end, and the session hears so, as at
 # the limit: the watchdog writes deadline.<this hook's pid>, so a deadline file an earlier run's watchdog wrote, even
@@ -430,7 +437,6 @@ if mine; then takeover || { held="" ours=""; unclaim; exit 0; }; fi
 # (a deadline file an older version wrote, under the shared name, is no deadline of this run's; it goes only once no
 # live hook holds the lock, as it may be that hook's; old committed markers go too)
 rm -f "$run/deadline" "$run"/committed.*
-start=$(date +%s)
 printf '%s %s\n' $$ "$start" > "$run/started.new" && mv -f "$run/started.new" "$run/started"
 # (a stop between clearing held and the unclaim, one builtin's time, leaves the mutex, which the next hook clears after
 # a minute; clearing held after the unclaim instead would let cleanup remove a mutex another hook had just taken)
