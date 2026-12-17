@@ -5732,7 +5732,59 @@ if [ -n "$SSH" ]; then
   expect "the key path is kept in the config" 0 "^key = .*/own$" grep '^key' "$W/home-w2/.config/agent-mailbox/config"
   expect "later sends are signed with it" 0 "^sent" sh -c "echo hi | HOME='$W/home-w2' '$SH' '$CLI' send w1 signed-own -"
   expect "and verify" 0 "signed-own.md \\[verified: from w2\\]" as w1 read
+  expect "a later setup with the same name keeps the key line" 0 "^wrote " as w2 setup --root mailbox
+  expect "key = .../own is still in the config" 0 "^key = .*/own$" grep '^key' "$W/home-w2/.config/agent-mailbox/config"
+  expect "and sends after setup still sign and verify" 0 "^sent" sh -c "echo hi2 | HOME='$W/home-w2' '$SH' '$CLI' send w1 signed-after-setup -"
+  expect "verified after setup" 0 "signed-after-setup.md \\[verified: from w2\\]" as w1 read
+  expect "setup with explicit equal --name keeps the key line" 0 "^wrote " as w2 setup --name w2
+  expect "still key = .../own" 0 "^key = .*/own$" grep '^key' "$W/home-w2/.config/agent-mailbox/config"
+  expect "setup ignores AGENT_MAILBOX_KEY when keeping the config's key" 0 "^wrote " \
+    env HOME="$W/home-w2" AGENT_MAILBOX_KEY="$T/other" "$SH" "$CLI" setup --root mailbox
+  expect "config still holds .../own, not AGENT_MAILBOX_KEY" 0 "^key = .*/own$" grep '^key' "$W/home-w2/.config/agent-mailbox/config"
+  expect "setup with a different --name drops the key line" 0 "^wrote " as w2 setup --name w2b
+  ! grep -q '^key' "$W/home-w2/.config/agent-mailbox/config" &&
+    ok "key = line dropped when setup changes the name" ||
+    no "setup kept key = line after changing name" "$(cat "$W/home-w2/.config/agent-mailbox/config")"
 fi
+# setup key-preservation edge cases (work with or without ssh-keygen)
+as wk1 setup --store "$T/store" --adapter dir --name wk1 >/dev/null
+expect "setup on a config with no key line stays without one" 0 "^wrote " as wk1 setup --root mailbox
+! grep -q '^key' "$W/home-wk1/.config/agent-mailbox/config" &&
+  ok "no key line stays none" || no "setup added an unexpected key line"
+expect "AGENT_MAILBOX_KEY is never written into the config by setup" 0 "^wrote " \
+  env HOME="$W/home-wk1" AGENT_MAILBOX_KEY="$T/envkey" "$SH" "$CLI" setup --root mailbox
+! grep -q '^key' "$W/home-wk1/.config/agent-mailbox/config" &&
+  ok "AGENT_MAILBOX_KEY stayed out of the config" || no "setup wrote AGENT_MAILBOX_KEY into config"
+printf 'key = ./missing-rel-key\n' >> "$W/home-wk1/.config/agent-mailbox/config"
+expect "setup with same name keeps a relative/missing key path verbatim" 0 "^wrote " as wk1 setup --root mailbox
+expect "relative missing key path kept as written" 0 "^key = \./missing-rel-key$" grep '^key' "$W/home-wk1/.config/agent-mailbox/config"
+wk1c="$W/home-wk1/.config/agent-mailbox/config"
+expect "setup naming the same store keeps the key line" 0 "^wrote " as wk1 setup --store "$T/store" --root mailbox
+expect "the key line is kept with the same store" 0 "^key = \./missing-rel-key$" grep '^key' "$wk1c"
+printf 'key = ./missing-rel-key\r\n' >> "$wk1c"
+expect "setup with a key line holding a line break still writes the config" 0 "^wrote " as wk1 setup --store "$T/store" --root mailbox
+! grep -q '^key' "$wk1c" && ok "and drops that key line" || no "setup kept a key = line holding a line break" "$(cat "$wk1c")"
+printf 'key = ./missing-rel-key\n' >> "$wk1c"
+expect "setup naming the config's store while AGENT_MAILBOX_STORE names another writes the config" 0 "^wrote " \
+  env HOME="$W/home-wk1" AGENT_MAILBOX_STORE="$T/store-b" "$SH" "$CLI" setup --store "$T/store" --root mailbox
+! grep -q '^key' "$wk1c" && ok "and drops the key line (it can't tell which store the key was for)" ||
+  no "setup kept key = line when the store in use differed from the config's" "$(cat "$wk1c")"
+printf 'store = %s\nkey = ./missing-rel-key\n' "$T/store" >> "$wk1c"
+expect "setup naming another store writes the config" 0 "^wrote " as wk1 setup --store "$T/store-b" --root mailbox
+! grep -q '^key' "$wk1c" && ok "and drops the key line" || no "setup kept key = line after a store change" "$(cat "$wk1c")"
+printf 'key = ./missing-rel-key\n' >> "$wk1c"
+expect "setup with --as changing the name drops the key line" 0 "^wrote " as wk1 --as wk1b setup --root mailbox
+! grep -q '^key' "$W/home-wk1/.config/agent-mailbox/config" &&
+  ok "key = line dropped when --as changes the name" || no "setup kept key = line when --as changed name"
+as wk2 setup --store "$T/store" --adapter dir >/dev/null
+printf 'key = /some/shared-key\n' >> "$W/home-wk2/.config/agent-mailbox/config"
+expect "setup on a nameless config drops any key line" 0 "^wrote " as wk2 setup --root mailbox
+! grep -q '^key' "$W/home-wk2/.config/agent-mailbox/config" &&
+  ok "nameless config dropped key = line" || no "setup kept key = line on a nameless config"
+printf 'key = /some/shared-key\n' >> "$W/home-wk2/.config/agent-mailbox/config"
+expect "setup assigning a new name to a nameless config drops any key line" 0 "^wrote " as wk2 setup --name wk2
+! grep -q '^key' "$W/home-wk2/.config/agent-mailbox/config" &&
+  ok "new name on nameless config dropped key = line" || no "setup kept key = line when assigning a new name"
 }
 section watcher-lifecycle sec_watcher_lifecycle
 
