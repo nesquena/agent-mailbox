@@ -112,8 +112,8 @@ would make them all sign with one key), pass `--as <name>` on every command, bef
   below, but don't re-arm anything: the hook does that at the end of the turn. Mail it already woke you for doesn't
   wake you again while it stays in your inbox. While a watcher you started yourself is still running, the hook leaves
   the watching to it. Once the running watcher has been up for 4 hours, a later turn end restarts it quietly with a
-  fresh budget; if no turn ends between then and the day's limit without mail, it wakes you with a one-line note
-  telling you there is nothing to do except end the turn so a new watcher starts. If its watcher
+  fresh budget. If no turn ends between then and the day's limit, and no mail comes, it wakes you with a one-line
+  note saying there is nothing to do except end the turn so a new watcher starts. If its watcher
   can't go on, it wakes you once with the commands that show why (`agents`, or the watcher's last output, which the
   next watch overwrites, so read it now; tell your human) and keeps retrying quietly. It runs only where it can tell
   that Claude Code (2.1.69 or later) runs it in the background: a session in a terminal, Claude Code on the web, or
