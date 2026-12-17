@@ -67,9 +67,9 @@ ad_peek() { [ -f "$AD_DIR/$ROOT/store.md" ] || return 1; pl=""
     pl=$(CDPATH= cd -P -- "$AD_DIR" 2>/dev/null && find "$1" -maxdepth 1 -type f ! -name "*${NL:-
 }*" 2>/dev/null) ||
       pl=$(CDPATH= cd -P -- "$AD_DIR" 2>/dev/null && find "$1" -maxdepth 1 -type f ! -name "*${NL:-
-}*" 2>/dev/null) || return 1
+}*" 2>/dev/null) || { printf "agent-mailbox: can't read %s\n" "$1" >&2; return 1; }
   elif ad_known_absent "$AD_DIR/$1"; then :
-  else return 1; fi
+  else printf "agent-mailbox: can't read %s\n" "$1" >&2; return 1; fi
   [ -f "$AD_DIR/$ROOT/store.md" ] || return 1
   [ -z "$pl" ] || printf '%s\n' "$pl" | LC_ALL=C sort; }
 # (a failed peek is the `! !` row, never fewer rows: holds then stops rather than read a gone store as an empty one)
