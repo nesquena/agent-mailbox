@@ -109,13 +109,14 @@ setup_file() {
 @test "a message that isn't in your inbox is refused" {
   for ad in git dir; do
     expect 1 "not in your inbox: 20260101T000000Z-bob-none\.md" as $ad alice reply 20260101T000000Z-bob-none.md - <<< "a"
-    # (mail to carol, named as alice's)
+    # (mail to carol, named as alice's: consume it whatever the assertion does so a failure never leaks into later tests)
     run as $ad bob send carol notyours - <<< "q"; id=$(sent_id "$output")
-    expect 1 "not in your inbox: $id" as $ad alice reply "mailbox/inbox/carol/$id" - <<< "a"
+    rc=0; expect 1 "not in your inbox: $id" as $ad alice reply "mailbox/inbox/carol/$id" - <<< "a" || rc=$?
+    as $ad carol consume "$id" >/dev/null || :
+    [ "$rc" -eq 0 ] || return "$rc"
     expect 1 "isn't a message file name" as $ad alice reply notes.txt - <<< "a"
     expect 1 "exact names, not globs" as $ad alice reply '*.md' - <<< "a"
     expect 1 "exact names, not globs" as $ad alice consume '20?.md'
-    as $ad carol consume "$id" >/dev/null
   done
 }
 
