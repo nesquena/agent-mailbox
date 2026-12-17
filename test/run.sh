@@ -10431,9 +10431,9 @@ for k in read list sent holds; do
 done
 echo x > "$ST_DW2/tmp.allowed.$deadp"
 touch -t 202001010000 "$ST_DW2/tmp.allowed.$deadp"
-# plant entries that MUST be kept: recent dead-pid, live pid (old), non-numeric/leading-zero suffixes (old)
-mkdir -p "$ST_DW2/tmp.read.$deadp2" "$ST_DW2/tmp.read.$livep" "$ST_DW2/tmp.read.abc" "$ST_DW2/tmp.read.foo.$deadp" "$ST_DW2/tmp.read.0$deadp"
-for keep_old in "$ST_DW2/tmp.read.$livep" "$ST_DW2/tmp.read.abc" "$ST_DW2/tmp.read.foo.$deadp" "$ST_DW2/tmp.read.0$deadp"; do
+# plant entries that MUST be kept: recent dead-pid, live pid (old), non-numeric/negative/leading-zero suffixes (old)
+mkdir -p "$ST_DW2/tmp.read.$deadp2" "$ST_DW2/tmp.read.$livep" "$ST_DW2/tmp.read.abc" "$ST_DW2/tmp.read.foo.$deadp" "$ST_DW2/tmp.read.0$deadp" "$ST_DW2/tmp.read.-5" "$ST_DW2/tmp.read.007"
+for keep_old in "$ST_DW2/tmp.read.$livep" "$ST_DW2/tmp.read.abc" "$ST_DW2/tmp.read.foo.$deadp" "$ST_DW2/tmp.read.0$deadp" "$ST_DW2/tmp.read.-5" "$ST_DW2/tmp.read.007"; do
   touch -t 202001010000 "$keep_old"
 done
 # plant EPERM pid (pid 1) when running non-root and kill -0 1 reports EPERM (not No such process)
@@ -10469,10 +10469,13 @@ if [ -n "$eperm_chk" ]; then
     ok "read treats an EPERM pid as alive and keeps its temp entry" ||
     no "read removed an EPERM pid temp entry"
   rm -rf "$ST_DW2/tmp.read.1"
+else
+  sk "read treats an EPERM pid as alive and keeps its temp entry (running as root or kill -0 1 did not return EPERM)"
 fi
 [ -d "$ST_DW2/tmp.read.abc" ] && [ -d "$ST_DW2/tmp.read.foo.$deadp" ] && [ -d "$ST_DW2/tmp.read.0$deadp" ] &&
-  ok "read keeps temp entries with non-numeric or leading-zero suffixes" ||
-  no "read removed a non-numeric or leading-zero temp entry" "$(ls -la "$ST_DW2" 2>/dev/null)"
+  [ -d "$ST_DW2/tmp.read.-5" ] && [ -d "$ST_DW2/tmp.read.007" ] &&
+  ok "read keeps temp entries with non-numeric, negative, or leading-zero suffixes" ||
+  no "read removed a non-numeric, negative, or leading-zero temp entry" "$(ls -la "$ST_DW2" 2>/dev/null)"
 if [ -n "$sym_old" ]; then
   [ ! -L "$ST_DW2/tmp.read.$deadp3" ] && [ -d "$T/sw-target" ] && [ "$(cat "$T/sw-target/sentinel" 2>/dev/null)" = keep ] &&
     ok "read unlinks a stale symlink temp entry without touching its target" ||
@@ -10482,7 +10485,7 @@ else
   sk "read unlinks a stale symlink temp entry without touching its target (touch -h unsupported)"
 fi
 kill "$livep" 2>/dev/null; wait "$livep" 2>/dev/null
-rm -rf "$ST_DW2/tmp.read.$deadp2" "$ST_DW2/tmp.read.$livep" "$ST_DW2/tmp.read.abc" "$ST_DW2/tmp.read.foo.$deadp" "$ST_DW2/tmp.read.0$deadp"
+rm -rf "$ST_DW2/tmp.read.$deadp2" "$ST_DW2/tmp.read.$livep" "$ST_DW2/tmp.read.abc" "$ST_DW2/tmp.read.foo.$deadp" "$ST_DW2/tmp.read.0$deadp" "$ST_DW2/tmp.read.-5" "$ST_DW2/tmp.read.007"
 # also verify list, sent, holds, verify, and reply sweep stale leftovers
 for sw_cmd in list sent holds verify reply; do
   mkdir -p "$ST_DW2/tmp.read.$deadp"
