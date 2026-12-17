@@ -10408,6 +10408,97 @@ out=$(run_dpid dw2 "$T/rmbin" "$T/p4" send dw1 sc-ans "$T/m" --consume "$m2" 2>&
   no "dir: send --consume TERMed before consume split or failed silently (exit $rc)" "$out"
 expect "and dw2's consumed message is gone" 3 "no mail for dw2" as dw2 list
 expect "and dw1 received sc-ans" 0 "-dw2-sc-ans\.md$" as dw1 list
+# stale temp sweep (tmp_sweep): read, list, sent, holds, verify and reply remove stale $STATE/tmp.{read,list,sent,holds,allowed}.<deadpid>
+# older than an hour, while keeping recent dead-pid entries, live-pid entries (including EPERM), non-numeric suffixes,
+# and symlink targets (unlinking only the symlink itself)
+clean_inboxes
+as dw1 send dw2 sw-msg "$T/m" >/dev/null 2>&1
+sw_m=$(as dw2 list | grep -- '-dw1-sw-msg\.md$' | head -n 1)
+ST_DW2="$W/home-dw2/.local/state/agent-mailbox"
+mkdir -p "$ST_DW2"
+sh -c ':' & deadp=$!; wait "$deadp"
+sh -c ':' & deadp2=$!; wait "$deadp2"
+sh -c ':' & deadp3=$!; wait "$deadp3"
+if kill -0 "$deadp" 2>/dev/null; then deadp=999991; fi
+if kill -0 "$deadp2" 2>/dev/null; then deadp2=999992; fi
+if kill -0 "$deadp3" 2>/dev/null; then deadp3=999993; fi
+sleep 30 & livep=$!
+# plant old dead-pid entries for all 5 prefixes
+for k in read list sent holds; do
+  mkdir -p "$ST_DW2/tmp.$k.$deadp"
+  echo x > "$ST_DW2/tmp.$k.$deadp/m"
+  touch -t 202001010000 "$ST_DW2/tmp.$k.$deadp/m" "$ST_DW2/tmp.$k.$deadp"
+done
+echo x > "$ST_DW2/tmp.allowed.$deadp"
+touch -t 202001010000 "$ST_DW2/tmp.allowed.$deadp"
+# plant entries that MUST be kept: recent dead-pid, live pid (old), non-numeric/leading-zero suffixes (old)
+mkdir -p "$ST_DW2/tmp.read.$deadp2" "$ST_DW2/tmp.read.$livep" "$ST_DW2/tmp.read.abc" "$ST_DW2/tmp.read.foo.$deadp" "$ST_DW2/tmp.read.0$deadp"
+for keep_old in "$ST_DW2/tmp.read.$livep" "$ST_DW2/tmp.read.abc" "$ST_DW2/tmp.read.foo.$deadp" "$ST_DW2/tmp.read.0$deadp"; do
+  touch -t 202001010000 "$keep_old"
+done
+# plant EPERM pid (pid 1) when running non-root and kill -0 1 reports EPERM (not No such process)
+eperm_chk=""
+if ! kill -0 1 2>/dev/null; then
+  case "$(LC_ALL=C kill -0 1 2>&1)" in (*"No such process"*) ;; (*)
+    eperm_chk=1
+    mkdir -p "$ST_DW2/tmp.read.1"
+    touch -t 202001010000 "$ST_DW2/tmp.read.1" ;; esac
+fi
+# plant a stale symlink pointing to an outside directory holding a sentinel file
+mkdir -p "$T/sw-target"; echo keep > "$T/sw-target/sentinel"
+ln -s "$T/sw-target" "$ST_DW2/tmp.read.$deadp3"
+sym_old=""
+if touch -h -t 202001010000 "$ST_DW2/tmp.read.$deadp3" 2>/dev/null; then sym_old=1; fi
+# run read -> sweeps all 5 old dead-pid entries (and old symlink), keeps the rest
+as dw2 read >/dev/null 2>&1
+if [ ! -e "$ST_DW2/tmp.read.$deadp" ] && [ ! -e "$ST_DW2/tmp.list.$deadp" ] &&
+   [ ! -e "$ST_DW2/tmp.sent.$deadp" ] && [ ! -e "$ST_DW2/tmp.holds.$deadp" ] &&
+   [ ! -e "$ST_DW2/tmp.allowed.$deadp" ]; then
+  ok "read sweeps stale dead-pid temp entries older than an hour"
+else
+  no "read did not sweep all stale dead-pid temp entries" "$(ls -la "$ST_DW2" 2>/dev/null)"
+fi
+[ -d "$ST_DW2/tmp.read.$deadp2" ] &&
+  ok "read keeps a dead-pid temp entry with a recent mtime" ||
+  no "read removed a recent dead-pid temp entry"
+[ -d "$ST_DW2/tmp.read.$livep" ] &&
+  ok "read keeps a live-pid temp entry even when older than an hour" ||
+  no "read removed a live-pid temp entry"
+if [ -n "$eperm_chk" ]; then
+  [ -d "$ST_DW2/tmp.read.1" ] &&
+    ok "read treats an EPERM pid as alive and keeps its temp entry" ||
+    no "read removed an EPERM pid temp entry"
+  rm -rf "$ST_DW2/tmp.read.1"
+fi
+[ -d "$ST_DW2/tmp.read.abc" ] && [ -d "$ST_DW2/tmp.read.foo.$deadp" ] && [ -d "$ST_DW2/tmp.read.0$deadp" ] &&
+  ok "read keeps temp entries with non-numeric or leading-zero suffixes" ||
+  no "read removed a non-numeric or leading-zero temp entry" "$(ls -la "$ST_DW2" 2>/dev/null)"
+if [ -n "$sym_old" ]; then
+  [ ! -L "$ST_DW2/tmp.read.$deadp3" ] && [ -d "$T/sw-target" ] && [ "$(cat "$T/sw-target/sentinel" 2>/dev/null)" = keep ] &&
+    ok "read unlinks a stale symlink temp entry without touching its target" ||
+    no "read failed symlink sweep safety" "link=$(ls -ld "$ST_DW2/tmp.read.$deadp3" 2>&1) target=$(ls -la "$T/sw-target" 2>&1)"
+else
+  rm -f "$ST_DW2/tmp.read.$deadp3"
+  sk "read unlinks a stale symlink temp entry without touching its target (touch -h unsupported)"
+fi
+kill "$livep" 2>/dev/null; wait "$livep" 2>/dev/null
+rm -rf "$ST_DW2/tmp.read.$deadp2" "$ST_DW2/tmp.read.$livep" "$ST_DW2/tmp.read.abc" "$ST_DW2/tmp.read.foo.$deadp" "$ST_DW2/tmp.read.0$deadp"
+# also verify list, sent, holds, verify, and reply sweep stale leftovers
+for sw_cmd in list sent holds verify reply; do
+  mkdir -p "$ST_DW2/tmp.read.$deadp"
+  touch -t 202001010000 "$ST_DW2/tmp.read.$deadp"
+  case "$sw_cmd" in
+    (list) as dw2 list >/dev/null 2>&1 || : ;;
+    (sent) as dw2 sent >/dev/null 2>&1 || : ;;
+    (holds) as dw2 holds >/dev/null 2>&1 || : ;;
+    (verify) as dw2 verify "$sw_m" >/dev/null 2>&1 || : ;;
+    (reply) as dw2 reply "$sw_m" "$T/m" >/dev/null 2>&1 || : ;;
+  esac
+  [ ! -e "$ST_DW2/tmp.read.$deadp" ] &&
+    ok "$sw_cmd sweeps stale dead-pid temp entries older than an hour" ||
+    no "$sw_cmd did not sweep stale dead-pid temp entry"
+done
+clean_inboxes
 }
 section dir-interrupted-write sec_dir_interrupted_write dir
 sec_second_watcher() {
@@ -11465,6 +11556,8 @@ out=$(PATH="$T/f2shim:$PATH" as dw2 holds "dwr#1" --version v0 2>&1); rc=$?
 [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "can't read this store's full, latest history" &&
   ok "holds fails closed when find fails twice (persistent read error), never deciding on fewer rows" ||
   no "holds decided on a partial listing after find failed twice (exit $rc)" "$out"
+printf '%s\n' "$out" | grep -qx "agent-mailbox: can't read mailbox/inbox/dw2" &&
+  ok "and names the inbox folder it couldn't read" || no "holds didn't name the inbox folder it couldn't read" "$out"
 }
 section dir-watch-reads sec_dir_watch_reads dir
 sec_dir_unreadable() {
@@ -11500,8 +11593,16 @@ else
   [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "^agent-mailbox: can't list mailbox/inbox" &&
     ok "watch with the mailbox's inbox folder not searchable stops at once, saying so" || no "watch with an inbox it can't search didn't stop, saying so (exit $rc)" "$out"
   expect "and so does holds" 1 "^agent-mailbox: can't list mailbox/inbox" as ub holds "u#1" --version v1
-  st=$( (AD_DIR=$T/store ROOT=mailbox; die() { :; }; warn() { :; }; . "$ROOTDIR/adapters/dir.sh"; ad_peek mailbox/inbox/ub >/dev/null; printf '%s' $?) )
-  [ "$st" = 1 ] && ok "and the dir adapter's peek fails there, rather than listing no files" || no "the dir peek read an inbox it can't search as empty (exit $st)"
+  out=$(AD_DIR=$T/store ROOT=mailbox "$SH" -c 'die() { :; }; warn() { :; }; . "$1"; ad_peek mailbox/inbox/ub' sh "$ROOTDIR/adapters/dir.sh" 2>&1); st=$?
+  [ "$st" = 1 ] && [ "$out" = "agent-mailbox: can't read mailbox/inbox/ub" ] &&
+    ok "and the dir adapter's peek fails there, saying which folder can't be read" ||
+    no "the dir peek read an inbox it can't search as empty or gave unexpected output (exit $st)" "$out"
+  chmod 755 "$I"; chmod 000 "$I/ub"
+  out=$(AD_DIR=$T/store ROOT=mailbox "$SH" -c 'die() { :; }; warn() { :; }; . "$1"; ad_peek mailbox/inbox/ub' sh "$ROOTDIR/adapters/dir.sh" 2>&1); st=$?
+  [ "$st" = 1 ] && [ "$out" = "agent-mailbox: can't read mailbox/inbox/ub" ] &&
+    ok "dir ad_peek on an unreadable inbox folder reports one line naming the folder, not raw find text" ||
+    no "dir ad_peek on an unreadable inbox folder gave no reason or unexpected output (exit $st)" "$out"
+  chmod 755 "$I/ub"; chmod 600 "$I"
   chmod 000 "$I"
   expect "and watch at 000" 1 "^agent-mailbox: can't list mailbox/inbox" as ub watch 1 5
   # an agent with no inbox folder, where the mailbox's inbox can be searched but not listed (100) or not read (300),
