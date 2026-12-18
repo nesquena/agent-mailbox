@@ -48,6 +48,31 @@ setup_file() {
   done
 }
 
+teardown() {
+  # on a passing (or skipped) test, the test consumed what it sent or planted; on a failure, drain any leaked mail
+  # from the shared inboxes so one failed assertion never cascades into later tests
+  [ -z "${BATS_TEST_COMPLETED:-}" ] && [ -z "${BATS_TEST_SKIPPED:-}" ] || return 0
+  local ad a ids f
+  local -a files
+  for ad in git dir; do
+    for a in alice bob carol; do
+      ids=$(as $ad $a list 2>/dev/null) || continue
+      files=()
+      while IFS= read -r f; do [ -n "$f" ] && files+=("$f"); done <<< "$ids"
+      [ "${#files[@]}" -eq 0 ] || as $ad $a consume -- "${files[@]}" >/dev/null 2>&1 || true
+    done
+  done
+  [ -n "${SSH:-}" ] || return 0
+  for ad in sgit sdir; do
+    for a in alice bob; do
+      ids=$(as $ad $a list 2>/dev/null) || continue
+      files=()
+      while IFS= read -r f; do [ -n "$f" ] && files+=("$f"); done <<< "$ids"
+      [ "${#files[@]}" -eq 0 ] || as $ad $a consume -- "${files[@]}" >/dev/null 2>&1 || true
+    done
+  done
+}
+
 @test "reply sends to the sender, on its topic and context, and consumes the message" {
   for ad in git dir; do
     run as $ad bob send alice plan - --context proj-x --needs "an answer" <<< "the plan"
@@ -217,6 +242,7 @@ setup_file() {
     expect 0 "^sent " as $ad alice reply "$id" - <<< "a"; rid=$(sent_id "$output")
     expect 0 "^verified$" as $ad bob verify "$rid"
     expect 3 - as $ad alice list
+    as $ad bob consume "$rid" >/dev/null
   done
 }
 
