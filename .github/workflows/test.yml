@@ -9,6 +9,11 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      whole:
+        description: "Also run the unsharded whole-suite (1/1) jobs on Linux and macOS"
+        type: boolean
+        default: true
   # the release workflow runs these tests on the commit it releases (the full matrix, macOS included)
   workflow_call:
 
@@ -47,6 +52,7 @@ jobs:
           PUSH_BEFORE: ${{ github.event.before }}
           PUSH_AFTER: ${{ github.sha }}
           MACOS_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'macos') }}
+          WHOLE_INPUT: ${{ inputs.whole }}
         run: |
           case "$EVENT" in
             (pull_request) base=$PR_BASE head=$PR_HEAD; base=$(git merge-base "$base" "$head" 2>/dev/null) || base="" ;;
@@ -72,8 +78,9 @@ jobs:
           else os='["ubuntu-latest", "macos-latest"]'; fi
           echo "os=$os" >> "$GITHUB_OUTPUT"
           echo "operating systems: $os"
-          # and a manual run (the release workflow's call is one too) also runs the whole suite once per OS, as one shard
-          if [ "$EVENT" = workflow_dispatch ]; then
+          # and a manual run (and the release workflow's call, where workflow_call declares no whole input so WHOLE_INPUT
+          # is empty) also runs the whole suite once per OS, as one shard, unless a manual dispatch sets whole=false
+          if [ "$EVENT" = workflow_dispatch ] && [ "$WHOLE_INPUT" != false ]; then
             whole='[{"os": "ubuntu-latest", "shell": "dash", "shard": "1/1"}, {"os": "macos-latest", "shell": "sh", "shard": "1/1"}]'
           else whole='[]'; fi
           echo "whole=$whole" >> "$GITHUB_OUTPUT"
@@ -86,8 +93,8 @@ jobs:
       fail-fast: false
       # one job per OS, shell and shard, so they run side by side: dash and bash on Linux (where sh is dash), and sh
       # (bash in POSIX mode) and bash on macOS, where the changes job includes it. Each shard runs a quarter of the
-      # suite's sections (test/run.sh --shard), and a manual run adds the whole suite as shard 1/1. A push to main runs
-      # the sections in an order of its own (--order with the run's number, printed first)
+      # suite's sections (test/run.sh --shard), and a manual run adds the whole suite as shard 1/1 unless whole is
+      # false. A push to main runs the sections in an order of its own (--order with the run's number, printed first)
       matrix:
         os: ${{ fromJSON(needs.changes.outputs.os) }}
         shell: [sh, dash, bash]
