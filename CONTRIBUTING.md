@@ -61,7 +61,8 @@ for is the place to look.
 CI runs the suite on Linux for every pull request, and on Linux and macOS for every push to main, every manual run
 (Actions, "test", "Run workflow", on your branch) and every release, in four shards per shell, side by side. A
 push to main runs the shards with `--order` and the run's number, so each push tries another order. A manual run and
-a release also run the whole suite once per OS, as one shard (`--shard 1/1`). A pull request with the `macos`
+a release also run the whole suite once per OS, as one shard (`--shard 1/1`); a manual run can skip those two whole-suite
+jobs by setting its `whole` input to `false` (leaving only the 16 shards). A pull request with the `macos`
 label runs macOS too, from its next push. A re-run doesn't pick up the label (it reuses the labels the run started
 with): push a commit, or, for a branch you can't push to, close and reopen the pull request. For a change macOS's
 tools may treat differently (`find`, `sed`, `ps`, process handling), add the label or start a manual run. A change

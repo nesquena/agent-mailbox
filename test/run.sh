@@ -81,6 +81,31 @@ sk() { skip=$((skip+1)); echo "  skip $1"; times_note skip "$1"; }
 # whose sleep is one: a sleep shim that exec'd that name would find itself on PATH and never sleep)
 path_sleep() { ( set -f; IFS=:; for _pd in $PATH; do [ -n "$_pd" ] && [ -f "$_pd/sleep" ] && [ -x "$_pd/sleep" ] &&
     { printf '%s\n' "$_pd/sleep"; exit 0; }; done; exit 1 ); }
+# can_shim_sleep: succeeds when $SH runs a sleep script placed ahead of PATH (fails when no external sleep exists or
+# when $SH runs a builtin sleep that bypasses PATH). Probed once per run and cached in SHIM_SLEEP_OK / SHIM_SLEEP_WHY.
+SHIM_SLEEP_OK="" SHIM_SLEEP_WHY=""
+can_shim_sleep() {
+  if [ -z "$SHIM_SLEEP_OK" ]; then
+    _cs_real=$(path_sleep 2>/dev/null || :)
+    if [ -z "$_cs_real" ]; then
+      SHIM_SLEEP_OK=no SHIM_SLEEP_WHY="no sleep program on PATH"
+    else
+      _cs_d="$W/.sleep-probe.$$"
+      mkdir -p "$_cs_d"
+      printf '#!/bin/sh\n: > "%s/hit"\n' "$_cs_d" > "$_cs_d/sleep"
+      chmod +x "$_cs_d/sleep"
+      PATH="$_cs_d:$PATH" "$SH" -c 'sleep 0' >/dev/null 2>&1 || :
+      if [ -f "$_cs_d/hit" ]; then
+        SHIM_SLEEP_OK=yes SHIM_SLEEP_WHY=""
+      else
+        SHIM_SLEEP_OK=no SHIM_SLEEP_WHY="$SH runs its own sleep, not the one on PATH"
+      fi
+      rm -f "$_cs_d/sleep" "$_cs_d/hit"
+      rmdir "$_cs_d" 2>/dev/null || :
+    fi
+  fi
+  [ "$SHIM_SLEEP_OK" = yes ]
+}
 # TEST_TIMES=<file> (opt-in, to find the slow checks): each check's own time, counted from the result before it (or
 # its section's start), one "<ms><tab><section><tab><ok|FAIL|skip><tab><check>" line each in <file>, and the slowest
 # listed at the end; bats tests too, from bats --timing. Milliseconds where date has %N, whole seconds elsewhere. (It's
@@ -1847,7 +1872,7 @@ EOF
     no "packed mode left a loose branch ref before unreadable packed-refs test" "$(ls -la "$cl7/.git/refs/heads")"
   else
     chmod 000 "$cl7/.git/packed-refs"
-    if [ -r "$cl7/.git/packed-refs" ]; then
+    if cat "$cl7/.git/packed-refs" >/dev/null 2>&1; then
       chmod 644 "$cl7/.git/packed-refs"
       sk "an unreadable packed-refs stops sync without touching files (chmod 000 doesn't stop this user)"
     else
@@ -1861,7 +1886,7 @@ EOF
   # 3d-3: unsearchable refs/heads with no packed entry (symbolic-ref exits 128 -> broken, not unborn)
   p7_reset loose; rm -f "$cl7/.git/refs/heads/main"
   chmod 000 "$cl7/.git/refs/heads"
-  if [ -x "$cl7/.git/refs/heads" ]; then
+  if (cd "$cl7/.git/refs/heads" 2>/dev/null); then
     chmod 755 "$cl7/.git/refs/heads"
     mkdir -p "$T/p7wrap"
     cat > "$T/p7wrap/git" <<EOF
@@ -3135,18 +3160,23 @@ exec "$real" "$@"
   # nor does an exported AD_UNSTICK: a command whose own push meets a conflicting edit keeps its change and says
   # don't resend, rather than setting it aside as an earlier command's. A fresh agent with nothing left over; the
   # first retry's wait lets a writer edit the record the command is changing
-  rm -f "$T/store.git/hooks/pre-receive"; as xq9 setup --store "$T/store.git" --name xq9 >/dev/null
-  as xq9 register --kind t --about t --no-key >/dev/null
-  U="$T/unstick"; mkdir -p "$U"; git clone -q "$T/store.git" "$U/w"
-  git -C "$U/w" config user.email w@w; git -C "$U/w" config user.name w
-  printf '#!/bin/sh\nexit 1\n' > "$T/store.git/hooks/pre-receive"; chmod +x "$T/store.git/hooks/pre-receive"
-  printf '#!/bin/sh\n[ -e "%s/done" ] || { : > "%s/done"; rm -f "%s/store.git/hooks/pre-receive"\n' "$U" "$U" "$T" > "$U/sleep"
-  printf '  cd "%s/w" && git pull -q && sed -i.b "s/^about: .*/about: theirs/" mailbox/agents/xq9.md && rm -f mailbox/agents/xq9.md.b &&\n' "$U" >> "$U/sleep"
-  printf '    git commit -qam theirs && git push -q; } >/dev/null 2>&1\nexit 0\n' >> "$U/sleep"; chmod +x "$U/sleep"
-  expect "an AD_UNSTICK in the environment doesn't set a command's own change aside" 4 "written locally, not published" \
-    env AD_UNSTICK=1 PATH="$U:$PATH" HOME="$W/home-xq9" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= \
-      CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$SH" "$CLI" update --about mine
   rm -f "$T/store.git/hooks/pre-receive"
+  if can_shim_sleep; then
+    as xq9 setup --store "$T/store.git" --name xq9 >/dev/null
+    as xq9 register --kind t --about t --no-key >/dev/null
+    U="$T/unstick"; mkdir -p "$U"; git clone -q "$T/store.git" "$U/w"
+    git -C "$U/w" config user.email w@w; git -C "$U/w" config user.name w
+    printf '#!/bin/sh\nexit 1\n' > "$T/store.git/hooks/pre-receive"; chmod +x "$T/store.git/hooks/pre-receive"
+    printf '#!/bin/sh\n[ -e "%s/done" ] || { : > "%s/done"; rm -f "%s/store.git/hooks/pre-receive"\n' "$U" "$U" "$T" > "$U/sleep"
+    printf '  cd "%s/w" && git pull -q && sed -i.b "s/^about: .*/about: theirs/" mailbox/agents/xq9.md && rm -f mailbox/agents/xq9.md.b &&\n' "$U" >> "$U/sleep"
+    printf '    git commit -qam theirs && git push -q; } >/dev/null 2>&1\nexit 0\n' >> "$U/sleep"; chmod +x "$U/sleep"
+    expect "an AD_UNSTICK in the environment doesn't set a command's own change aside" 4 "written locally, not published" \
+      env AD_UNSTICK=1 PATH="$U:$PATH" HOME="$W/home-xq9" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= \
+        CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$SH" "$CLI" update --about mine
+    rm -f "$T/store.git/hooks/pre-receive"
+  else
+    sk "an AD_UNSTICK in the environment doesn't set a command's own change aside ($SHIM_SLEEP_WHY)"
+  fi
   # on a store with no mailbox branch yet: a first init the store won't take, then the next command
   T="$W/left2"; mkdir -p "$T"; git init -q --bare "$T/store.git"; git --git-dir="$T/store.git" symbolic-ref HEAD refs/heads/main
   fast_sleep; as xq3 setup --store "$T/store.git" --name xq3 >/dev/null
@@ -3275,22 +3305,26 @@ EOF
     no "consume TERMed in post-receive did not exit 0 (exit $rc)" "$out"
   # 5. waiting on ad_lock and TERMed still exits 130 silently (wait on a deterministic sleep-wrapper marker, not pgrep,
   #    so CPU load can't make TERM land on a startup subshell before ad_lock sets its trap)
-  ld=$(find "$W/home-sp1/.local/state/agent-mailbox/locks" -maxdepth 1 -mindepth 1 -type d | head -n 1)
-  printf '999999 %s other-host-sigtest\n' "$(date +%s)" > "$ld/lock"
-  mkdir -p "$T/slpbin"; REAL_SLEEP=$(path_sleep)
-  printf '#!/bin/sh\n: > "%s"\nexec "%s" "$@"\n' "$T/in-lock-wait" "$REAL_SLEEP" > "$T/slpbin/sleep"
-  chmod +x "$T/slpbin/sleep"
-  rm -f "$T/p6" "$T/in-lock-wait"
-  HOME="$W/home-sp1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
-    AGENT_MAILBOX_NAME= KILL_PID_FILE="$T/p6" PATH="$T/slpbin:$PATH" \
-    "$SH" -c 'echo $$ > "$KILL_PID_FILE"; exec "$@"' sh "$SH" "$CLI" list > "$T/lout" 2>&1 & wp=$!
-  i=0; while [ ! -f "$T/in-lock-wait" ] && kill -0 "$wp" 2>/dev/null && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done
-  lpid=$(cat "$T/p6" 2>/dev/null)
-  kill -TERM "$lpid" 2>/dev/null; wait "$wp"; rc=$?
-  rm -f "$ld/lock"
-  [ "$rc" = 130 ] && [ ! -s "$T/lout" ] &&
-    ok "a command TERMed while waiting on ad_lock still exits 130 silently" ||
-    no "lock-wait TERM contract changed (exit $rc)" "$(cat "$T/lout")"
+  if can_shim_sleep; then
+    ld=$(find "$W/home-sp1/.local/state/agent-mailbox/locks" -maxdepth 1 -mindepth 1 -type d | head -n 1)
+    printf '999999 %s other-host-sigtest\n' "$(date +%s)" > "$ld/lock"
+    mkdir -p "$T/slpbin"; REAL_SLEEP=$(path_sleep)
+    printf '#!/bin/sh\n: > "%s"\nexec "%s" "$@"\n' "$T/in-lock-wait" "$REAL_SLEEP" > "$T/slpbin/sleep"
+    chmod +x "$T/slpbin/sleep"
+    rm -f "$T/p6" "$T/in-lock-wait"
+    HOME="$W/home-sp1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+      AGENT_MAILBOX_NAME= KILL_PID_FILE="$T/p6" PATH="$T/slpbin:$PATH" \
+      "$SH" -c 'echo $$ > "$KILL_PID_FILE"; exec "$@"' sh "$SH" "$CLI" list > "$T/lout" 2>&1 & wp=$!
+    i=0; while [ ! -f "$T/in-lock-wait" ] && kill -0 "$wp" 2>/dev/null && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done
+    lpid=$(cat "$T/p6" 2>/dev/null)
+    kill -TERM "$lpid" 2>/dev/null; wait "$wp"; rc=$?
+    rm -f "$ld/lock"
+    [ "$rc" = 130 ] && [ ! -s "$T/lout" ] &&
+      ok "a command TERMed while waiting on ad_lock still exits 130 silently" ||
+      no "lock-wait TERM contract changed (exit $rc)" "$(cat "$T/lout")"
+  else
+    sk "a command TERMed while waiting on ad_lock still exits 130 silently ($SHIM_SLEEP_WHY)"
+  fi
   # 6. pid-only signal right as git commit finishes (guards ad_commit signal trap / M1) -> exits 4, never silent 130
   REAL_GIT=$(command -v git)
   mkdir -p "$T/gcommit"
@@ -3568,11 +3602,12 @@ EOF
     sk "claude-rewake.sh handling of watch TERM during leftover push (no python3 pty)"
   fi
   # 12. a stopped push skips the retry jitter (ad_jitter)
-  mkdir -p "$T/jitsleep"
-  printf '#!/bin/sh\n: > "%s"\nexec "%s" "$@"\n' "$T/jitter-called" "$(command -v sleep)" > "$T/jitsleep/sleep"
-  chmod +x "$T/jitsleep/sleep"
-  rm -f "$T/jitter-called"
-  cat > "$T/store.git/hooks/pre-receive" <<'EOF'
+  if can_shim_sleep; then
+    mkdir -p "$T/jitsleep"; REAL_SLEEP=$(path_sleep)
+    printf '#!/bin/sh\n: > "%s"\nexec "%s" "$@"\n' "$T/jitter-called" "$REAL_SLEEP" > "$T/jitsleep/sleep"
+    chmod +x "$T/jitsleep/sleep"
+    rm -f "$T/jitter-called"
+    cat > "$T/store.git/hooks/pre-receive" <<'EOF'
 #!/bin/sh
 if [ -f "$KILL_PID_FILE" ]; then
   pid=$(cat "$KILL_PID_FILE")
@@ -3581,15 +3616,18 @@ if [ -f "$KILL_PID_FILE" ]; then
 fi
 exit 1
 EOF
-  chmod +x "$T/store.git/hooks/pre-receive"
-  out=$(HOME="$W/home-sp1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
-    AGENT_MAILBOX_NAME= KILL_PID_FILE="$T/pjit" PATH="$T/jitsleep:$PATH" \
-    "$SH" -c 'echo $$ > "$KILL_PID_FILE"; exec "$@"' sh "$SH" "$CLI" send sp2 sigjit "$T/m" 2>&1); rc=$?
-  rm -f "$T/store.git/hooks/pre-receive"
-  [ "$rc" = 4 ] && printf '%s\n' "$out" | grep -q "stopped by a signal" && [ ! -e "$T/jitter-called" ] &&
-    ok "a stopped push skips retry jitter before exiting 4" ||
-    no "a stopped push called jitter or wrong exit (exit $rc, jitter=$(ls "$T/jitter-called" 2>&1))" "$out"
-  as sp1 agents >/dev/null 2>&1
+    chmod +x "$T/store.git/hooks/pre-receive"
+    out=$(HOME="$W/home-sp1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+      AGENT_MAILBOX_NAME= KILL_PID_FILE="$T/pjit" PATH="$T/jitsleep:$PATH" \
+      "$SH" -c 'echo $$ > "$KILL_PID_FILE"; exec "$@"' sh "$SH" "$CLI" send sp2 sigjit "$T/m" 2>&1); rc=$?
+    rm -f "$T/store.git/hooks/pre-receive"
+    [ "$rc" = 4 ] && printf '%s\n' "$out" | grep -q "stopped by a signal" && [ ! -e "$T/jitter-called" ] &&
+      ok "a stopped push skips retry jitter before exiting 4" ||
+      no "a stopped push called jitter or wrong exit (exit $rc, jitter=$(ls "$T/jitter-called" 2>&1))" "$out"
+    as sp1 agents >/dev/null 2>&1
+  else
+    sk "a stopped push skips retry jitter before exiting 4 ($SHIM_SLEEP_WHY)"
+  fi
   # 13. signal arriving during ad_ambiguous_refs on a new branch exits 4 (stopped by a signal) before attempting push
   git init -q --bare "$T/ambsig.git"; git --git-dir="$T/ambsig.git" symbolic-ref HEAD refs/heads/main
   as sp3 setup --store "$T/ambsig.git" --name sp3 >/dev/null
@@ -3736,19 +3774,23 @@ EOF
   # 16a. watch TERMed during retry ad_jitter exits 130 without retrying push
   printf '#!/bin/sh\nexit 1\n' > "$T/store.git/hooks/pre-receive"; chmod +x "$T/store.git/hooks/pre-receive"
   fast sp1 send sp2 sigwjit "$T/m" >/dev/null 2>&1 || :
-  mkdir -p "$T/wj"; rm -f "$T/wj/pushes" "$T/wj/slept"; : > "$T/wj/arm"
-  printf '#!/bin/sh\necho x >> "%s"\nexit 1\n' "$T/wj/pushes" > "$T/store.git/hooks/pre-receive"
-  chmod +x "$T/store.git/hooks/pre-receive"
-  printf '#!/bin/sh\nif [ -f "%s" ]; then rm -f "%s"; : > "%s"; kill -TERM "$(cat "%s")" 2>/dev/null || :; exit 0; fi\nexit 0\n' \
-    "$T/wj/arm" "$T/wj/arm" "$T/wj/slept" "$T/wj/pid" > "$T/wj/sleep"
-  chmod +x "$T/wj/sleep"
-  out=$(env HOME="$W/home-sp1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
-    AGENT_MAILBOX_NAME= PATH="$T/wj:$PATH" "$SH" -c 'echo $$ > "$1"; shift; exec "$@"' sh "$T/wj/pid" \
-    "$SH" "$CLI" watch 1 5 2>&1); rc=$?
-  np=$(grep -c . "$T/wj/pushes" 2>/dev/null || echo 0)
-  [ -f "$T/wj/slept" ] && [ "$rc" = 130 ] && [ "$np" = 1 ] && ! printf '%s\n' "$out" | grep -q "this command wrote nothing" &&
-    ok "watch TERMed during retry jitter exits 130 without retrying push" ||
-    no "watch TERMed during retry jitter misbehaved (rc=$rc pushes=$np slept=$(ls "$T/wj/slept" 2>&1))" "$out"
+  if can_shim_sleep; then
+    mkdir -p "$T/wj"; rm -f "$T/wj/pushes" "$T/wj/slept"; : > "$T/wj/arm"
+    printf '#!/bin/sh\necho x >> "%s"\nexit 1\n' "$T/wj/pushes" > "$T/store.git/hooks/pre-receive"
+    chmod +x "$T/store.git/hooks/pre-receive"
+    printf '#!/bin/sh\nif [ -f "%s" ]; then rm -f "%s"; : > "%s"; kill -TERM "$(cat "%s")" 2>/dev/null || :; exit 0; fi\nexit 0\n' \
+      "$T/wj/arm" "$T/wj/arm" "$T/wj/slept" "$T/wj/pid" > "$T/wj/sleep"
+    chmod +x "$T/wj/sleep"
+    out=$(env HOME="$W/home-sp1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+      AGENT_MAILBOX_NAME= PATH="$T/wj:$PATH" "$SH" -c 'echo $$ > "$1"; shift; exec "$@"' sh "$T/wj/pid" \
+      "$SH" "$CLI" watch 1 5 2>&1); rc=$?
+    np=$(grep -c . "$T/wj/pushes" 2>/dev/null || echo 0)
+    [ -f "$T/wj/slept" ] && [ "$rc" = 130 ] && [ "$np" = 1 ] && ! printf '%s\n' "$out" | grep -q "this command wrote nothing" &&
+      ok "watch TERMed during retry jitter exits 130 without retrying push" ||
+      no "watch TERMed during retry jitter misbehaved (rc=$rc pushes=$np slept=$(ls "$T/wj/slept" 2>&1))" "$out"
+  else
+    sk "watch TERMed during retry jitter exits 130 without retrying push ($SHIM_SLEEP_WHY)"
+  fi
   # 16b. watch TERMed during retry ad_pull exits 130 without retrying push
   mkdir -p "$T/wp"; rm -f "$T/wp/pushes" "$T/wp/arm" "$T/wp/pulled"
   printf '#!/bin/sh\necho x >> "%s"\n: > "%s"\nexit 1\n' "$T/wp/pushes" "$T/wp/arm" > "$T/store.git/hooks/pre-receive"
@@ -3924,7 +3966,7 @@ EOF
   # unsearchable refs/remotes/origin dir with no packed entry: symbolic-ref exits 128 -> broken (2), not absent (1)
   tr_reset loose; rm -f "$trcl/.git/refs/remotes/origin/main"
   chmod 000 "$trcl/.git/refs/remotes/origin"
-  if [ -x "$trcl/.git/refs/remotes/origin" ]; then
+  if (cd "$trcl/.git/refs/remotes/origin" 2>/dev/null); then
     chmod 755 "$trcl/.git/refs/remotes/origin"
     mkdir -p "$T/trwrap4"
     cat > "$T/trwrap4/git" <<EOF
@@ -5628,18 +5670,15 @@ if "$SH" -c 'trap "exit 0" HUP; kill -HUP $$; sleep 1; exit 1' 2>/dev/null; then
 else sk "HUP ends the watcher, removing its pid files (HUP is ignored in this suite's environment)"; fi
 # watch stopped by TERM, INT (pid-only and group), or HUP during a long interval (60s) exits promptly (exit 130),
 # removes its pid files, and leaves no sleep child running
-REAL_SLEEP=$(path_sleep); unset SLEEP_PROBE_FILE SLEEP_PID_FILE
+if can_shim_sleep; then
+REAL_SLEEP=$(path_sleep); unset SLEEP_PID_FILE
 mkdir -p "$T/wrapsleep"
 cat > "$T/wrapsleep/sleep" <<EOF
 #!/bin/sh
-if [ -n "\${SLEEP_PROBE_FILE:-}" ]; then echo "\$\$" > "\$SLEEP_PROBE_FILE"; exit 0; fi
 if [ "\$1" = 60 ] && [ -n "\${SLEEP_PID_FILE:-}" ]; then echo "\$\$" > "\$SLEEP_PID_FILE"; fi
 exec '$REAL_SLEEP' "\$@"
 EOF
 chmod +x "$T/wrapsleep/sleep"
-rm -f "$T/sp.probe"
-[ -z "$REAL_SLEEP" ] || SLEEP_PROBE_FILE="$T/sp.probe" PATH="$T/wrapsleep:$PATH" "$SH" -c 'sleep 0' >/dev/null 2>&1 || :
-if [ -s "$T/sp.probe" ]; then
 # (1) pid-only TERM during a 60s sleep
 rm -f "$RD"/w1*.pid "$T/sp.term"
 HOME="$W/home-w1" AGENT_MAILBOX_SESSION=s1 SLEEP_PID_FILE="$T/sp.term" PATH="$T/wrapsleep:$PATH" "$SH" "$CLI" watch 60 0 >/dev/null 2>&1 & wp=$!
@@ -5693,8 +5732,7 @@ if command -v perl >/dev/null 2>&1; then
     rm -f "$RD"/w1*.pid
   done
 else sk "watch stopped by INT/HUP during a 60s sleep (no perl)"; fi
-elif [ -z "$REAL_SLEEP" ]; then sk "watch stopped by pid-only TERM, pid-INT, group-INT and pid-HUP during a 60s sleep (no sleep program on PATH)"
-else sk "watch stopped by pid-only TERM, pid-INT, group-INT and pid-HUP during a 60s sleep ($SH runs its own sleep, not the one on PATH)"; fi
+else sk "watch stopped by pid-only TERM, pid-INT, group-INT and pid-HUP during a 60s sleep ($SHIM_SLEEP_WHY)"; fi
 expect "a bad root is refused" 1 "root must be" env HOME="$W/home-w1" AGENT_MAILBOX_ROOT=../x "$SH" "$CLI" agents
 # branch names git refuses are refused by every adapter, from the environment, the config file or setup
 for b in a/../b a..b a//b a/ /a a.lock a.lock/b a/b.lock -a .a a/.b a. HEAD 'a@{b'; do
@@ -12082,10 +12120,12 @@ echo "== dir: watch poll, max-expiry failure exit, and concurrent-consume peek"
 T="$W/dwr"; mkdir -p "$T/store" "$T/sleepshim"
 for a in dw1 dw2; do as $a setup --store "$T/store" --adapter dir --name $a >/dev/null; done
 as dw1 init >/dev/null; for a in dw1 dw2; do as $a register --kind t --about t --no-key >/dev/null 2>&1; done
-REAL_SLEEP=$(path_sleep); REAL_LS=$(command -v ls); unset SLEEP_MARK
-printf '#!/bin/sh\n[ -z "${SLEEP_MARK:-}" ] || : > "$SLEEP_MARK"\nexec "%s" "$@"\n' "$REAL_SLEEP" > "$T/sleepshim/sleep"
-chmod +x "$T/sleepshim/sleep"
-wait_mark() { _wj=$1 _mf=$2 _i=0; while [ ! -f "$_mf" ] && kill -0 "$_wj" 2>/dev/null && [ $_i -lt 50 ]; do "$REAL_SLEEP" 0.1; _i=$((_i+1)); done; }
+REAL_SLEEP=$(path_sleep 2>/dev/null || :); REAL_LS=$(command -v ls); unset SLEEP_MARK
+if [ -n "$REAL_SLEEP" ]; then
+  printf '#!/bin/sh\n[ -z "${SLEEP_MARK:-}" ] || : > "$SLEEP_MARK"\nexec "%s" "$@"\n' "$REAL_SLEEP" > "$T/sleepshim/sleep"
+  chmod +x "$T/sleepshim/sleep"
+fi
+wait_mark() { _wj=$1 _mf=$2 _i=0; while [ ! -f "$_mf" ] && kill -0 "$_wj" 2>/dev/null && [ $_i -lt 50 ]; do "${REAL_SLEEP:-sleep}" 0.1; _i=$((_i+1)); done; }
 # 1. traversable-only parent (chmod 111 on mailbox/inbox or mailbox): watch wakes via polling after its first
 #    check enters sleep; direct ad_poll <dir> fails non-zero when a folder can't be listed
 mkdir -p "$T/store/mailbox/inbox/dw2"
@@ -12094,27 +12134,32 @@ if ls "$T/store/mailbox/inbox" >/dev/null 2>&1; then
   chmod 755 "$T/store/mailbox/inbox"
   sk "dir: traversable-only mailbox/inbox poll checks (this user lists 111 folders)"
 else
-  rm -f "$T/m1"
-  (SLEEP_MARK="$T/m1" PATH="$T/sleepshim:$PATH" as dw2 watch 1 6 > "$T/w1.out" 2>&1; echo "exit $?" >> "$T/w1.out") & wj=$!
-  wait_mark "$wj" "$T/m1"
-  echo hi | as dw1 send dw2 ping1 - >/dev/null 2>&1
-  wait "$wj"
-  [ -f "$T/m1" ] && grep -q '^mail for dw2:' "$T/w1.out" && grep -q -- '-dw1-ping1\.md$' "$T/w1.out" && grep -qx 'exit 0' "$T/w1.out" &&
-    ok "watch wakes on new mail when mailbox/inbox is traversable-only (chmod 111)" ||
-    no "watch missed new mail with mailbox/inbox chmod 111" "$(cat "$T/w1.out")"
-  chmod 755 "$T/store/mailbox/inbox"
-  as dw2 consume "$(as dw2 list | sed 's#.*/##')" >/dev/null 2>&1
-  chmod 111 "$T/store/mailbox"
-  rm -f "$T/m2"
-  (SLEEP_MARK="$T/m2" PATH="$T/sleepshim:$PATH" as dw2 watch 1 6 > "$T/w2.out" 2>&1; echo "exit $?" >> "$T/w2.out") & wj=$!
-  wait_mark "$wj" "$T/m2"
-  echo hi | as dw1 send dw2 ping2 - >/dev/null 2>&1
-  wait "$wj"
-  [ -f "$T/m2" ] && grep -q '^mail for dw2:' "$T/w2.out" && grep -q -- '-dw1-ping2\.md$' "$T/w2.out" && grep -qx 'exit 0' "$T/w2.out" &&
-    ok "and when mailbox/ itself is traversable-only (chmod 111)" ||
-    no "watch missed new mail with mailbox/ chmod 111" "$(cat "$T/w2.out")"
-  chmod 755 "$T/store/mailbox"
-  as dw2 consume "$(as dw2 list | sed 's#.*/##')" >/dev/null 2>&1
+  if can_shim_sleep; then
+    rm -f "$T/m1"
+    (SLEEP_MARK="$T/m1" PATH="$T/sleepshim:$PATH" as dw2 watch 1 6 > "$T/w1.out" 2>&1; echo "exit $?" >> "$T/w1.out") & wj=$!
+    wait_mark "$wj" "$T/m1"
+    echo hi | as dw1 send dw2 ping1 - >/dev/null 2>&1
+    wait "$wj"
+    [ -f "$T/m1" ] && grep -q '^mail for dw2:' "$T/w1.out" && grep -q -- '-dw1-ping1\.md$' "$T/w1.out" && grep -qx 'exit 0' "$T/w1.out" &&
+      ok "watch wakes on new mail when mailbox/inbox is traversable-only (chmod 111)" ||
+      no "watch missed new mail with mailbox/inbox chmod 111" "$(cat "$T/w1.out")"
+    chmod 755 "$T/store/mailbox/inbox"
+    as dw2 consume "$(as dw2 list | sed 's#.*/##')" >/dev/null 2>&1
+    chmod 111 "$T/store/mailbox"
+    rm -f "$T/m2"
+    (SLEEP_MARK="$T/m2" PATH="$T/sleepshim:$PATH" as dw2 watch 1 6 > "$T/w2.out" 2>&1; echo "exit $?" >> "$T/w2.out") & wj=$!
+    wait_mark "$wj" "$T/m2"
+    echo hi | as dw1 send dw2 ping2 - >/dev/null 2>&1
+    wait "$wj"
+    [ -f "$T/m2" ] && grep -q '^mail for dw2:' "$T/w2.out" && grep -q -- '-dw1-ping2\.md$' "$T/w2.out" && grep -qx 'exit 0' "$T/w2.out" &&
+      ok "and when mailbox/ itself is traversable-only (chmod 111)" ||
+      no "watch missed new mail with mailbox/ chmod 111" "$(cat "$T/w2.out")"
+    chmod 755 "$T/store/mailbox"
+    as dw2 consume "$(as dw2 list | sed 's#.*/##')" >/dev/null 2>&1
+  else
+    chmod 755 "$T/store/mailbox/inbox"
+    sk "watch wakes on new mail when mailbox/inbox or mailbox/ is traversable-only ($SHIM_SLEEP_WHY)"
+  fi
   # direct ad_poll <dir> fails non-zero and prints no token when the watched folder can't be listed
   chmod 000 "$T/store/mailbox/inbox/dw2"
   ptok=$(AD_DIR=$T/store ROOT=mailbox "$SH" -c 'die() { exit 1; }; warn() { :; }; . "$1"; ad_poll mailbox/inbox/dw2' sh "$ROOTDIR/adapters/dir.sh" 2>/dev/null); prc=$?
@@ -12136,10 +12181,8 @@ out=$(PATH="$T/mvmd:$PATH" as dw2 watch 1 2 2>&1); rc=$?
 mv "$T/store.md.away" "$T/store/mailbox/store.md" 2>/dev/null
 # 2b. watch where only the initial poll and check succeeded (store.md moved away once the watcher enters its first
 #     sleep, so zero loop ticks succeed before max expires) still exits 2 ("no mail"), not 1
-rm -f "$T/m4" "$T/m4.probe"
-# (it finds the first sleep through the shim, which a shell whose sleep is a builtin never runs)
-SLEEP_MARK="$T/m4.probe" PATH="$T/sleepshim:$PATH" "$SH" -c 'sleep 0' >/dev/null 2>&1 || :
-if [ -f "$T/m4.probe" ]; then
+rm -f "$T/m4"
+if can_shim_sleep; then
   (SLEEP_MARK="$T/m4" PATH="$T/sleepshim:$PATH" as dw2 watch 2 3 > "$T/w4.out" 2>&1; echo "exit $?" >> "$T/w4.out") & wj=$!
   wait_mark "$wj" "$T/m4"
   mv "$T/store/mailbox/store.md" "$T/store.md.away"
@@ -12147,7 +12190,7 @@ if [ -f "$T/m4.probe" ]; then
   [ -f "$T/m4" ] && grep -qx 'exit 2' "$T/w4.out" && grep -q '^no mail for dw2 after 3s$' "$T/w4.out" &&
     ok "watch whose initial poll and check succeeded still exits 2 when store.md disappears before the first tick" ||
     no "watch after a successful initial check didn't exit 2 at max" "$(cat "$T/w4.out")"
-else sk "watch whose initial poll and check succeeded still exits 2 when store.md disappears before the first tick ($SH runs its own sleep, not the one on PATH)"; fi
+else sk "watch whose initial poll and check succeeded still exits 2 when store.md disappears before the first tick ($SHIM_SLEEP_WHY)"; fi
 mv "$T/store.md.away" "$T/store/mailbox/store.md" 2>/dev/null
 # 3a. find fails once with a vanished-entry error, then succeeds on retry: holds and watch get the full listing with no leaked stderr
 REAL_FIND=$(command -v find)
