@@ -7637,7 +7637,9 @@ else
       w_cnt=0
       [ "$rc_a" = 2 ] && grep -q "1 new message" "$T/to2-a.out" && w_cnt=$((w_cnt+1))
       [ "$rc_b" = 2 ] && grep -q "1 new message" "$T/to2-b.out" && w_cnt=$((w_cnt+1))
-      [ "$w_cnt" = 1 ] && { [ "$rc_a" = 0 ] || [ "$rc_b" = 0 ]; } &&
+      # one hook wakes; the other is stopped by the takeover (0) or, when A commits and exits before B's takeover
+      # check, B finds no running hook, watches, and ends at its limit with no new mail (2)
+      [ "$w_cnt" = 1 ] && case "$rc_a$rc_b" in (02|20|22) true ;; (*) false ;; esac &&
         ok "mail arriving during hand-off wakes the session exactly once" ||
         no "mail arriving during hand-off didn't wake exactly once (rc_a=$rc_a rc_b=$rc_b wakes=$w_cnt)" "a=[$(cat "$T/to2-a.out")] b=[$(cat "$T/to2-b.out")]"
       as rw consume "$(as rw list | grep rw-to2)" >/dev/null 2>&1
@@ -7692,9 +7694,9 @@ else
   as rw consume "$(as rw list | grep rw-to3)" >/dev/null 2>&1
 fi
 rm -f "$R1/pid" "$R1/started" "$R1/woke" "$R1"/committed.* "$R1/last" "$R1/start" "$R1/declined" "$RS/run/rw.pid" "$RS/run/rw@"*.pid
-# Build one deterministic mark-wait hook copy for (5b), (5c), (5d), and (5f):
+# Build one deterministic mark-wait hook copy for (5b), (5c) and (5d):
 # - PAUSE_B_MARK / RELEASE_B / PAUSE_B_TIMEOUT: pauses B between the fast-path check and the start/rm lines
-# - PAUSE_MID_MARK / RELEASE_MID / PAUSE_MID_TIMEOUT: pauses B between reading cur_last and removing $run/last
+# - PAUSE_MID_MARK / RELEASE_MID / PAUSE_MID_TIMEOUT: pauses B between reading the earlier `last` and removing it
 # - PAUSE_A_MARK / RELEASE_A / PAUSE_A_TIMEOUT: pauses A right after `note last` in `0)`
 awk '
   /^mine && \{ ! hook_old "\$mp" \|\| \[ -f "\$run\/committed\.\$mp" \]; \} && exit 0$/ {
@@ -7795,7 +7797,7 @@ if command -v jq >/dev/null 2>&1; then
       no "hook A never started for the busy-mutex keep-last check"
     fi
     rm -f "$R1/pid" "$R1/started" "$R1/woke" "$R1"/committed.* "$R1/last" "$R1/start" "$R1/declined" "$RS/run/rw.pid" "$RS/run/rw@"*.pid
-    # (5d) A commits and writes `last` in the gap between B reading cur_last and running `rm -f "$run/last"`:
+    # (5d) A commits and writes `last` in the gap between B reading the earlier `last` and running `rm -f "$run/last"`:
     # B deletes A's `last`, then the step-aside clause (`[ ! -f "$run/committed.$mp" ] || note last`) restores it
     : > "$T/km-a.out"; : > "$T/km-b.out"; rm -f "$T/km-a-m" "$T/km-a-go" "$T/km-a-to" "$T/km-b-m" "$T/km-b-go" "$T/km-b-to"
     rewakej '{"session_id":"r1","prompt_id":"p-kma"}' RHOOK="$PH" PAUSE_A_MARK="$T/km-a-m" RELEASE_A="$T/km-a-go" PAUSE_A_TIMEOUT="$T/km-a-to" \
@@ -7830,46 +7832,6 @@ if command -v jq >/dev/null 2>&1; then
     else
       : > "$T/km-a-go"; kill -TERM "$bg_a" 2>/dev/null; wait "$bg_a" 2>/dev/null
       no "hook A never started for mid-rm keep-last check"
-    fi
-    rm -f "$R1/pid" "$R1/started" "$R1/woke" "$R1"/committed.* "$R1/last" "$R1/start" "$R1/declined" "$RS/run/rw.pid" "$RS/run/rw@"*.pid
-    # (5f) stop_hook_active=true: aged hook A commits this stop's wake and exits BEFORE hook B resumes past line 232;
-    # B must not mistake A's concurrent wake for an earlier synchronous wake (looped) or write `declined` over it
-    : > "$T/ki-a.out"; : > "$T/ki-b.out"; rm -f "$T/ki-b-m" "$T/ki-b-go" "$T/ki-b-to"
-    rewakej '{"session_id":"r1","prompt_id":"p-kia"}' RHOOK="$PH" AGENT_MAILBOX_REWAKE_MAX=60 AGENT_MAILBOX_REWAKE_REFRESH=10 CCOUT="$T/ki-a.out" & bg_a=$!
-    if up "$R1/pid"; then
-      pa=$(cut -d' ' -f1 "$R1/pid" 2>/dev/null)
-      printf '%s %s\n' "$pa" "$(( $(date +%s) - 30 ))" > "$R1/started"
-      rewakej '{"session_id":"r1","prompt_id":"p-kib","stop_hook_active":true}' RHOOK="$PH" PAUSE_B_MARK="$T/ki-b-m" RELEASE_B="$T/ki-b-go" PAUSE_B_TIMEOUT="$T/ki-b-to" \
-        AGENT_MAILBOX_REWAKE_MAX=60 AGENT_MAILBOX_REWAKE_REFRESH=10 CCOUT="$T/ki-b.out" & bg_b=$!
-      i=0; while [ ! -e "$T/ki-b-m" ] && kill -0 "$bg_b" 2>/dev/null && [ $i -lt 50 ]; do
-        sleep 0.1 2>/dev/null || sleep 1; i=$((i+1))
-      done
-      echo hi | as rx send rw rw-ki - >/dev/null 2>&1
-      wait "$bg_a"; rc_a=$?
-      if [ ! -f "$R1/last" ] || [ -e "$T/ki-b-to" ] || ! kill -0 "$bg_b" 2>/dev/null; then
-        : > "$T/ki-b-go"; kill -TERM "$bg_b" 2>/dev/null; wait "$bg_b" 2>/dev/null
-        no "5f precondition failed: hook B resumed before hook A exited (rc_a=$rc_a last=$(cat "$R1/last" 2>/dev/null) b_to=$(ls "$T/ki-b-to" 2>&1))"
-      else
-        : > "$T/ki-b-go"
-        # wait briefly for B to either take the lock or exit
-        i=0; while [ ! -s "$R1/pid" ] && kill -0 "$bg_b" 2>/dev/null && [ $i -lt 50 ]; do
-          sleep 0.1 2>/dev/null || sleep 1; i=$((i+1))
-        done
-        t0=$(date +%s); g=$(guardr p-kib); dt=$(( $(date +%s) - t0 ))
-        dec_f=$(cat "$R1/declined" 2>/dev/null)
-        last_f=$(cat "$R1/last" 2>/dev/null)
-        p_b=$(cut -d' ' -f1 "$R1/pid" 2>/dev/null)
-        [ -z "$p_b" ] || kill -TERM "$p_b" 2>/dev/null
-        wait "$bg_b" 2>/dev/null
-        [ "$rc_a" = 2 ] && grep -q "1 new message" "$T/ki-a.out" && [ -z "$dec_f" ] &&
-          [ "$last_f" = "p-kib" ] && [ -z "$g" ] && [ "$dt" -le 2 ] &&
-          ok "with stop_hook_active=true, hook B does not mistake A's concurrent wake for looped or write declined" ||
-          no "stop_hook_active=true concurrent wake wrote declined or guard blocked (rc_a=$rc_a last=$last_f declined=$dec_f dt=${dt}s)" "a=[$(cat "$T/ki-a.out")] b=[$(cat "$T/ki-b.out")] g=[$g]"
-      fi
-      as rw consume "$(as rw list | grep rw-ki)" >/dev/null 2>&1
-    else
-      kill -TERM "$bg_a" 2>/dev/null; wait "$bg_a" 2>/dev/null
-      no "hook A never started for stop_hook_active keep-last check"
     fi
     rm -f "$R1/pid" "$R1/started" "$R1/woke" "$R1"/committed.* "$R1/last" "$R1/start" "$R1/declined" "$RS/run/rw.pid" "$RS/run/rw@"*.pid
   fi

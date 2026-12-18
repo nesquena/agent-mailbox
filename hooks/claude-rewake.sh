@@ -223,9 +223,6 @@ case "$cli" in (*'
     mv -f "$state/rewake/$name/cli.new.$$" "$state/rewake/$name/cli" ) >/dev/null 2>&1 ||
     rm -f "$state/rewake/$name/cli.new.$$" 2>/dev/null || : ;;
 esac
-# snapshot any earlier wake for this stop BEFORE publishing $key to $run/key, so a concurrent wake by an already-running
-# hook for this stop isn't mistaken for an earlier synchronous wake at this same prompt (looped)
-prev=$(cat "$run/last" 2>/dev/null)
 # this stop's key, for a hook already watching that may wake the session during this stop
 printf '%s\n' "$key" > "$run/key"
 refresh=${AGENT_MAILBOX_REWAKE_REFRESH:-14400}
@@ -236,8 +233,8 @@ mine && { ! hook_old "$mp" || [ -f "$run/committed.$mp" ]; } && exit 0
 # tell the guard this hook is starting at this stop (it waits for the outcome, which can take a few seconds on a node
 # install's --version), and drop the outcome (a wake or a decline) of an earlier stop; keep `last` if it already names
 # this stop's key (an older hook may have committed this stop's wake between the check above and here)
-cur_last=$(cat "$run/last" 2>/dev/null); printf '%s\n' "$key" > "$run/start"; rm -f "$run/declined"
-[ "$cur_last" = "$key" ] || rm -f "$run/last"
+prev=$(cat "$run/last" 2>/dev/null); printf '%s\n' "$key" > "$run/start"; rm -f "$run/declined"
+[ "$prev" = "$key" ] || rm -f "$run/last"
 
 # Claude Code runs asyncRewake hooks in the background from 2.1.69, and (in newer versions) only in a session that is
 # interactive or has streaming input. Anywhere else (an older version that drops the key, `claude -p`, output to a file
@@ -327,9 +324,8 @@ case "$ccpid" in (*[!0-9]*) ccpid="" ;; esac
 if ! printf '%s\n' "$ccv" | awk -F. '{ exit !($1 > 2 || $1 == 2 && ($2 > 1 || $2 == 1 && $3 >= 69)) }' || ! background || looped
 then
   # a note for claude-watch-guard.sh (this stop's key), which then asks for a re-arm at once instead of waiting
-  # (leave any already-running hook's guard state untouched if this turn's hook declined during a hand-off check, or if
-  # another hook already committed this stop's wake concurrently while this hook wasn't looping synchronously)
-  mine || { ! looped && [ "$(cat "$run/last" 2>/dev/null)" = "$key" ]; } || printf '%s\n' "$key" > "$run/declined"; exit 0
+  # (leave any already-running hook's guard state untouched if this turn's hook declined during a hand-off check)
+  mine || printf '%s\n' "$key" > "$run/declined"; exit 0
 fi
 rm -f "$run/declined"
 # a watcher already running for this name (one the agent started by hand) wakes the session itself; this hook starts
