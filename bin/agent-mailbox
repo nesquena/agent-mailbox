@@ -675,9 +675,11 @@ no_link() {
     cur="$cur/$part"; [ -L "$cur" ] && die "refusing to $nl_act through a symlink in the store: $(rel "$cur")"
   done; return 0
 }
+# has_glob <name>: true when a message file name holds a shell glob character (*, ?, [)
+has_glob() { case "$1" in (*'*'*|*'?'*|*'['*) return 0 ;; (*) return 1 ;; esac; }
 valid_msg() {
   matches "$MSG_RE" "$1" && return 0
-  case "$1" in (*'*'*|*'?'*|*'['*) die "'$1' isn't a message file name (exact names, not globs; run 'agent-mailbox list' to see names)" ;; esac
+  ! has_glob "$1" || die "'$1' isn't a message file name (exact names, not globs; run 'agent-mailbox list' to see names)"
   die "'$1' isn't a message file name"; }
 # msg_name_raw <arg>: refuse whitespace (spaces, tabs, line breaks) in <arg> before taking its basename, so a value
 # holding several paths (such as "$(agent-mailbox list)") isn't silently narrowed to its last basename. Sets MSG_NAME.
@@ -705,9 +707,14 @@ msg_name() {
   valid_msg "$MSG_NAME"
   msg_in_inbox "$1"
 }
-# msg_name_soft <arg>: like msg_name, for read/watch --except: whitespace or a path outside your inbox stops the
-# command, while a non-message name returns 1. Sets MSG_NAME.
-msg_name_soft() { msg_name_raw "$1"; matches "$MSG_RE" "$MSG_NAME" || return 1; msg_in_inbox "$1"; }
+# msg_name_soft <arg>: like msg_name, for read/watch --except: whitespace, a glob pattern, or a path outside your
+# inbox stops the command, while any other non-message name returns 1. Sets MSG_NAME.
+msg_name_soft() {
+  msg_name_raw "$1"
+  ! has_glob "$MSG_NAME" || die "'$1' isn't a message file name (exact names, not globs; run 'agent-mailbox list' to see names)"
+  matches "$MSG_RE" "$MSG_NAME" || return 1
+  msg_in_inbox "$1"
+}
 # local `later` marks: one message file name per line under $STATE/later/$STORE_ID/$ME. Never touches the store; `watch`
 # (and the wake hook through `watch`) skips marked names, `list --long` marks them, `consume` (and `send --consume` /
 # `reply`) removes them, and `list`/`later` drop stale marks for files no longer in the inbox. A marks file that's there
@@ -1612,8 +1619,8 @@ read)
         --) e=1; shift; continue ;; (-*) matches "$MSG_RE" "$1" || unknown "$1" ;; esac
     fi
     msg_name_raw "$1"
-    case "$MSG_NAME" in (*'*'*|*'?'*|*'['*)
-      die "'$1' isn't a message file name (read takes exact names, not globs; run 'agent-mailbox read' for all mail, or 'agent-mailbox list' to see names)" ;; esac
+    ! has_glob "$MSG_NAME" ||
+      die "'$1' isn't a message file name (read takes exact names, not globs; run 'agent-mailbox read' for all mail, or 'agent-mailbox list' to see names)"
     msg_name "$1" "an inbox's .keep isn't a message"
     ids="$ids $MSG_NAME"; shift
   done
@@ -1777,7 +1784,10 @@ verify)
   # by path, by path in the store, or by message file name in your own inbox (a name only, never a pattern)
   # (by name it's checked as mail to you, so a copy addressed to someone else reads misrouted, as in read)
   f=$1 inb=""; [ -f "$f" ] || f="$AD_DIR/$1"
-  if [ ! -f "$f" ]; then f=""; msg_name_raw "$1"; case "$1" in (*/*) ;; (*) matches "$MSG_RE" "$MSG_NAME" && { need_me; f="$M/inbox/$ME/$MSG_NAME" inb=$ME; } ;; esac; fi
+  if [ ! -f "$f" ]; then f=""; msg_name_raw "$1"
+    ! has_glob "$MSG_NAME" || die "no such message $1 (exact names, not globs; run 'agent-mailbox list' to see names)"
+    case "$1" in (*/*) ;; (*) matches "$MSG_RE" "$MSG_NAME" && { need_me; f="$M/inbox/$ME/$MSG_NAME" inb=$ME; } ;; esac
+  fi
   # (a symlink in the store anywhere along the path, followed as the system follows it, refuses the read however the
   # path is spelled: relative, through .., through another name for the store's folder (a link to it, or a bind mount
   # of the whole store), or through a link outside the store that leads into it. A link is in the store when a folder

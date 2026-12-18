@@ -8769,7 +8769,13 @@ cp "$(ls "$T"/store/mailbox/inbox/o2/*dash-body.md)" "$T/store/mailbox/inbox/o2/
 echo r | as o2 send o1 c-w - --in-reply-to -w.md >/dev/null
 expect "send --in-reply-to alone takes a value starting with - as a file name" 0 "in_reply_to: -w\.md" block o1 c-w
 expect "verify refuses a misplaced --as" 1 "goes before the command" as o1 verify x.md --as o2
-expect "verify takes a name, never a pattern" 1 "no such message" as o1 verify '*.md'
+expect "verify takes a name, never a pattern" 1 "no such message \*\.md \(exact names, not globs; run 'agent-mailbox list' to see names\)" as o1 verify '*.md'
+expect "verify refuses ? glob with exact-names hint" 1 "no such message 2026\?\.md \(exact names, not globs; run 'agent-mailbox list' to see names\)" as o1 verify '2026?.md'
+expect "verify refuses [ glob with exact-names hint" 1 "no such message a\[1\]\.md \(exact names, not globs; run 'agent-mailbox list' to see names\)" as o1 verify 'a[1].md'
+# (a file that exists is verified whatever its name holds: the hint is only for a name that matched nothing)
+cp "$(ls "$T"/store/mailbox/inbox/o1/*c-y.md)" "$T/lit[1]*?.md"
+expect "verify still checks an existing file whose name holds glob characters" 6 "^(unsigned|nokey)$" as o1 verify "$T/lit[1]*?.md"
+rm -f "$T/lit[1]*?.md"
 cp "$(ls "$T"/store/mailbox/inbox/o1/*c-y.md)" "$T/store/mailbox/inbox/o1/-z.md"
 expect "verify takes a name starting with - as a file name" 6 "^(unsigned|nokey)$" env HOME="$W/home-o1" "$SH" "$CLI" verify -z.md
 # consume takes a message name starting with '-', and any name after --; other options are still refused
@@ -8828,6 +8834,12 @@ out=$(as mw2 read --except not-a-message 2>&1); rc=$?
 [ "$rc" = 0 ] && printf '%s\n' "$out" | grep -q -- "-mw1-ma\.md" && printf '%s\n' "$out" | grep -q -- "-mw1-mb\.md" &&
   ok "read --except ignores a non-message name" || no "read --except failed on a non-message name (exit $rc)" "$out"
 expect "watch --except ignores a non-message name" 2 "no mail" as mw2 watch 1 1 --except not-a-message --except "$ma" --except "$mb"
+for gp in '*.md' '2026?.md' 'a[1].md'; do
+  expect "read --except refuses glob '$gp' with exact-names hint" 1 "exact names, not globs; run 'agent-mailbox list' to see names" as mw2 read --except "$gp"
+  expect "watch --except refuses glob '$gp' with exact-names hint" 1 "exact names, not globs; run 'agent-mailbox list' to see names" as mw2 watch 1 1 --except "$gp"
+done
+expect "read --except still accepts a parent directory containing [ and ?" 3 "no mail" \
+  as mw2 read --except "/tmp/store[1]?x/mailbox/inbox/mw2/$(basename "$ma")" --except "$mb"
 expect "send --in-reply-to accepts none" 0 "^sent " as mw2 send mw1 sp-irt-none "$T/mw.body" --in-reply-to none
 out=$(as mw1 read 2>&1); rc=$?
 [ "$rc" = 0 ] && printf '%s\n' "$out" | grep -q '^in_reply_to: none$' &&
