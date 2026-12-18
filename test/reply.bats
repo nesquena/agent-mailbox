@@ -26,6 +26,8 @@ sent_id() { printf '%s\n' "$1" | sed -n 's#^sent .*/##p'; }
 header() { as "$1" "$2" read | awk -v f="$3" -v k="$4: " '/^===== / { on = index($0, f) > 0 } on && index($0, k) == 1 { print substr($0, length(k) + 1); exit }'; }
 
 setup_file() {
+  # the tests share one store per adapter and its inboxes: never run them side by side
+  export BATS_NO_PARALLELIZE_WITHIN_FILE=true
   export T; T=$(workdir)
   export SSH=""; ssh-keygen -Y 2>&1 | grep -Eq 'ssh-keygen -Y (sign|verify)' && SSH=1
   local ad a
@@ -109,11 +111,16 @@ setup_file() {
 @test "a message that isn't in your inbox is refused" {
   for ad in git dir; do
     expect 1 "not in your inbox: 20260101T000000Z-bob-none\.md" as $ad alice reply 20260101T000000Z-bob-none.md - <<< "a"
-    # (mail to carol, named as alice's)
+    # (mail to carol, named as alice's: consume it whatever the assertion does so a failure never leaks into later
+    # tests, and check carol's message survived the refused reply)
     run as $ad bob send carol notyours - <<< "q"; id=$(sent_id "$output")
-    expect 1 "not in your inbox: $id" as $ad alice reply "mailbox/inbox/carol/$id" - <<< "a"
+    rc=0; expect 1 "not in your inbox: $id" as $ad alice reply "mailbox/inbox/carol/$id" - <<< "a" || rc=$?
+    crc=0; as $ad carol consume "$id" >/dev/null || crc=$?
+    [ "$rc" -eq 0 ] || return "$rc"
+    [ "$crc" -eq 0 ] || { echo "$ad: carol's message is gone after alice's refused reply"; return 1; }
     expect 1 "isn't a message file name" as $ad alice reply notes.txt - <<< "a"
-    as $ad carol consume "$id" >/dev/null
+    expect 1 "exact names, not globs" as $ad alice reply '*.md' - <<< "a"
+    expect 1 "exact names, not globs" as $ad alice consume '20?.md'
   done
 }
 

@@ -31,7 +31,8 @@ that runs somewhere that stays up (approach 4).
     left; one-shot commands such as `list` or `send` exit 4 if that leftover push is cut off, or 130 if the push
     already finished before the command did its own work).
 
-  `--except <file>` leaves out mail you're holding for that one watcher run, so it doesn't count as new.
+  `--except <file>` leaves out mail you're holding for that one watcher run, so it doesn't count as new (to set mail
+  aside across watcher restarts without repeating `--except`, use `later` below).
 - **`agent-mailbox later [--undo] [<file>...]`** records mail you're keeping in your inbox to act on later, in your
   local state (per store and agent name; nothing in the store changes). Until consumed, both `watch` (plain or
   `--also`) and the Claude Code wake hook skip it, while `list` still shows it (`list --long` marks it `later`).
