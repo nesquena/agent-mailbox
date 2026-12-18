@@ -77,6 +77,10 @@ pass=0 fail=0 skip=0
 ok() { pass=$((pass+1)); echo "  ok   $1"; times_note ok "$1"; }
 no() { fail=$((fail+1)); echo "  FAIL $1"; [ -z "${2:-}" ] || printf '%s\n' "$2" | sed 's/^/       | /'; times_note FAIL "$1"; }
 sk() { skip=$((skip+1)); echo "  skip $1"; times_note skip "$1"; }
+# path_sleep: the first sleep program on PATH, or nothing (never a shell's builtin, which command -v names in a shell
+# whose sleep is one: a sleep shim that exec'd that name would find itself on PATH and never sleep)
+path_sleep() { ( set -f; IFS=:; for _pd in $PATH; do [ -n "$_pd" ] && [ -f "$_pd/sleep" ] && [ -x "$_pd/sleep" ] &&
+    { printf '%s\n' "$_pd/sleep"; exit 0; }; done; exit 1 ); }
 # TEST_TIMES=<file> (opt-in, to find the slow checks): each check's own time, counted from the result before it (or
 # its section's start), one "<ms><tab><section><tab><ok|FAIL|skip><tab><check>" line each in <file>, and the slowest
 # listed at the end; bats tests too, from bats --timing. Milliseconds where date has %N, whole seconds elsewhere. (It's
@@ -3273,7 +3277,7 @@ EOF
   #    so CPU load can't make TERM land on a startup subshell before ad_lock sets its trap)
   ld=$(find "$W/home-sp1/.local/state/agent-mailbox/locks" -maxdepth 1 -mindepth 1 -type d | head -n 1)
   printf '999999 %s other-host-sigtest\n' "$(date +%s)" > "$ld/lock"
-  mkdir -p "$T/slpbin"; REAL_SLEEP=$(command -v sleep)
+  mkdir -p "$T/slpbin"; REAL_SLEEP=$(path_sleep)
   printf '#!/bin/sh\n: > "%s"\nexec "%s" "$@"\n' "$T/in-lock-wait" "$REAL_SLEEP" > "$T/slpbin/sleep"
   chmod +x "$T/slpbin/sleep"
   rm -f "$T/p6" "$T/in-lock-wait"
@@ -5624,14 +5628,18 @@ if "$SH" -c 'trap "exit 0" HUP; kill -HUP $$; sleep 1; exit 1' 2>/dev/null; then
 else sk "HUP ends the watcher, removing its pid files (HUP is ignored in this suite's environment)"; fi
 # watch stopped by TERM, INT (pid-only and group), or HUP during a long interval (60s) exits promptly (exit 130),
 # removes its pid files, and leaves no sleep child running
-REAL_SLEEP=$(command -v sleep)
+REAL_SLEEP=$(path_sleep); unset SLEEP_PROBE_FILE SLEEP_PID_FILE
 mkdir -p "$T/wrapsleep"
 cat > "$T/wrapsleep/sleep" <<EOF
 #!/bin/sh
+if [ -n "\${SLEEP_PROBE_FILE:-}" ]; then echo "\$\$" > "\$SLEEP_PROBE_FILE"; exit 0; fi
 if [ "\$1" = 60 ] && [ -n "\${SLEEP_PID_FILE:-}" ]; then echo "\$\$" > "\$SLEEP_PID_FILE"; fi
 exec '$REAL_SLEEP' "\$@"
 EOF
 chmod +x "$T/wrapsleep/sleep"
+rm -f "$T/sp.probe"
+[ -z "$REAL_SLEEP" ] || SLEEP_PROBE_FILE="$T/sp.probe" PATH="$T/wrapsleep:$PATH" "$SH" -c 'sleep 0' >/dev/null 2>&1 || :
+if [ -s "$T/sp.probe" ]; then
 # (1) pid-only TERM during a 60s sleep
 rm -f "$RD"/w1*.pid "$T/sp.term"
 HOME="$W/home-w1" AGENT_MAILBOX_SESSION=s1 SLEEP_PID_FILE="$T/sp.term" PATH="$T/wrapsleep:$PATH" "$SH" "$CLI" watch 60 0 >/dev/null 2>&1 & wp=$!
@@ -5685,6 +5693,8 @@ if command -v perl >/dev/null 2>&1; then
     rm -f "$RD"/w1*.pid
   done
 else sk "watch stopped by INT/HUP during a 60s sleep (no perl)"; fi
+elif [ -z "$REAL_SLEEP" ]; then sk "watch stopped by pid-only TERM, pid-INT, group-INT and pid-HUP during a 60s sleep (no sleep program on PATH)"
+else sk "watch stopped by pid-only TERM, pid-INT, group-INT and pid-HUP during a 60s sleep ($SH runs its own sleep, not the one on PATH)"; fi
 expect "a bad root is refused" 1 "root must be" env HOME="$W/home-w1" AGENT_MAILBOX_ROOT=../x "$SH" "$CLI" agents
 # branch names git refuses are refused by every adapter, from the environment, the config file or setup
 for b in a/../b a..b a//b a/ /a a.lock a.lock/b a/b.lock -a .a a/.b a. HEAD 'a@{b'; do
@@ -11999,7 +12009,7 @@ echo "== dir: watch poll, max-expiry failure exit, and concurrent-consume peek"
 T="$W/dwr"; mkdir -p "$T/store" "$T/sleepshim"
 for a in dw1 dw2; do as $a setup --store "$T/store" --adapter dir --name $a >/dev/null; done
 as dw1 init >/dev/null; for a in dw1 dw2; do as $a register --kind t --about t --no-key >/dev/null 2>&1; done
-REAL_SLEEP=$(command -v sleep); REAL_LS=$(command -v ls)
+REAL_SLEEP=$(path_sleep); REAL_LS=$(command -v ls); unset SLEEP_MARK
 printf '#!/bin/sh\n[ -z "${SLEEP_MARK:-}" ] || : > "$SLEEP_MARK"\nexec "%s" "$@"\n' "$REAL_SLEEP" > "$T/sleepshim/sleep"
 chmod +x "$T/sleepshim/sleep"
 wait_mark() { _wj=$1 _mf=$2 _i=0; while [ ! -f "$_mf" ] && kill -0 "$_wj" 2>/dev/null && [ $_i -lt 50 ]; do "$REAL_SLEEP" 0.1; _i=$((_i+1)); done; }
@@ -12053,14 +12063,18 @@ out=$(PATH="$T/mvmd:$PATH" as dw2 watch 1 2 2>&1); rc=$?
 mv "$T/store.md.away" "$T/store/mailbox/store.md" 2>/dev/null
 # 2b. watch where only the initial poll and check succeeded (store.md moved away once the watcher enters its first
 #     sleep, so zero loop ticks succeed before max expires) still exits 2 ("no mail"), not 1
-rm -f "$T/m4"
-(SLEEP_MARK="$T/m4" PATH="$T/sleepshim:$PATH" as dw2 watch 2 3 > "$T/w4.out" 2>&1; echo "exit $?" >> "$T/w4.out") & wj=$!
-wait_mark "$wj" "$T/m4"
-mv "$T/store/mailbox/store.md" "$T/store.md.away"
-wait "$wj"
-[ -f "$T/m4" ] && grep -qx 'exit 2' "$T/w4.out" && grep -q '^no mail for dw2 after 3s$' "$T/w4.out" &&
-  ok "watch whose initial poll and check succeeded still exits 2 when store.md disappears before the first tick" ||
-  no "watch after a successful initial check didn't exit 2 at max" "$(cat "$T/w4.out")"
+rm -f "$T/m4" "$T/m4.probe"
+# (it finds the first sleep through the shim, which a shell whose sleep is a builtin never runs)
+SLEEP_MARK="$T/m4.probe" PATH="$T/sleepshim:$PATH" "$SH" -c 'sleep 0' >/dev/null 2>&1 || :
+if [ -f "$T/m4.probe" ]; then
+  (SLEEP_MARK="$T/m4" PATH="$T/sleepshim:$PATH" as dw2 watch 2 3 > "$T/w4.out" 2>&1; echo "exit $?" >> "$T/w4.out") & wj=$!
+  wait_mark "$wj" "$T/m4"
+  mv "$T/store/mailbox/store.md" "$T/store.md.away"
+  wait "$wj"
+  [ -f "$T/m4" ] && grep -qx 'exit 2' "$T/w4.out" && grep -q '^no mail for dw2 after 3s$' "$T/w4.out" &&
+    ok "watch whose initial poll and check succeeded still exits 2 when store.md disappears before the first tick" ||
+    no "watch after a successful initial check didn't exit 2 at max" "$(cat "$T/w4.out")"
+else sk "watch whose initial poll and check succeeded still exits 2 when store.md disappears before the first tick ($SH runs its own sleep, not the one on PATH)"; fi
 mv "$T/store.md.away" "$T/store/mailbox/store.md" 2>/dev/null
 # 3a. find fails once with a vanished-entry error, then succeeds on retry: holds and watch get the full listing with no leaked stderr
 REAL_FIND=$(command -v find)
