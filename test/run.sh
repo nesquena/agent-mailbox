@@ -9597,6 +9597,12 @@ if [ -n "$SSH" ]; then
   k3=$(grep '^key:' "$T/store/mailbox/agents/hpc3.md" 2>/dev/null); kb=$(grep '^key:' "$T/store/mailbox/agents/hpb3.md" 2>/dev/null)
   [ -n "$k3" ] && [ "$k3" != "$kb" ] && ok "and registers that new key, not the config's" ||
     no "register with AGENT_MAILBOX_KEY reused the config's key" "hpc3: $k3; hpb3: $kb"
+  rm -f "$T/store/mailbox/agents/hpb3.md" "$T/store/mailbox/agents/hpb3.md.sig"
+  expect "register without --key still works on the agent's own config with key =, once its record is removed" 0 "^register: hpb3 " \
+    env HOME="$W/home-hp1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+      AGENT_MAILBOX_NAME= "$SH" "$CLI" --config "$T/hpb3.config" register --kind t --about t
+  [ "$(grep '^key:' "$T/store/mailbox/agents/hpb3.md" 2>/dev/null)" = "$kb" ] && ok "and republishes the config's key" ||
+    no "re-register on the agent's own config changed its key" "$(grep '^key:' "$T/store/mailbox/agents/hpb3.md" 2>&1)"
   expect "register without --key still works with --as on a shared config that has no key =" 0 "^register: hpc2 " \
     as hp1 --as hpc2 register --kind t --about t
   expect "register --no-key still works with --as on another agent's config" 0 "^register: hpd " \
