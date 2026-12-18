@@ -7813,6 +7813,34 @@ else
   no "hook never started for stale run/child pid check"
 fi
 kill -TERM "$decoy" 2>/dev/null; wait "$decoy" 2>/dev/null
+rm -f "$R1/pid" "$R1/started" "$R1/woke" "$R1/declined" "$R1"/committed.* "$RS/run/rw.pid" "$RS/run/rw@"*.pid
+# (10) a later turn's hook that declines (here a Claude Code too old for it) while an old hook past the threshold is
+# between watcher runs leaves no declined note, so the Stop guard doesn't ask for a re-arm while that hook still watches
+: > "$T/to-dl-a.out"
+rewake r1 AGENT_MAILBOX_REWAKE_INTERVAL=15 AGENT_MAILBOX_REWAKE_MAX=60 AGENT_MAILBOX_REWAKE_REFRESH=10 CCOUT="$T/to-dl-a.out" & bg_a=$!
+if up "$R1/pid"; then
+  pa=$(cut -d' ' -f1 "$R1/pid" 2>/dev/null)
+  i=0; while [ ! -s "$R1/child" ] && [ $i -lt 30 ]; do sleep 0.1 2>/dev/null || sleep 1; i=$((i+1)); done
+  wa=$(cat "$R1/child" 2>/dev/null)
+  [ -z "$wa" ] || kill_tree "$wa" 2>/dev/null
+  i=0; while [ -n "$wa" ] && kill -0 "$wa" 2>/dev/null && [ $i -lt 30 ]; do sleep 0.1 2>/dev/null || sleep 1; i=$((i+1)); done
+  rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid
+  printf '%s %s\n' "$pa" "$(( $(date +%s) - 30 ))" > "$R1/started"
+  r_dl=$(rewakej '{"session_id":"r1","prompt_id":"pdl"}' AI_AGENT=claude-code_2-1-68_harness \
+    AGENT_MAILBOX_REWAKE_MAX=60 AGENT_MAILBOX_REWAKE_REFRESH=10 2>&1); rc_dl=$?
+  [ "$rc_dl" = 0 ] && [ -z "$r_dl" ] && [ ! -f "$R1/declined" ] && kill -0 "$pa" 2>/dev/null &&
+    ok "a later hook that declines while an old hook is past the threshold leaves no declined note, and the old hook goes on" ||
+    no "a later hook that declined during a hand-off check left a declined note or stopped the old hook (rc=$rc_dl declined=$(cat "$R1/declined" 2>/dev/null))" "$r_dl"
+  if command -v jq >/dev/null 2>&1; then
+    g=$(printf '{"session_id":"r1","prompt_id":"pdl"}' | env HOME="$W/home-rw" XDG_CONFIG_HOME= XDG_STATE_HOME= \
+      AGENT_MAILBOX_STATE= "$SH" "$P/hooks/claude-watch-guard.sh" | jq -r '.reason // empty')
+    [ -z "$g" ] && ok "and the Stop guard asks for no re-arm" || no "and the Stop guard asks for no re-arm" "$g"
+  fi
+  kill -TERM "$pa" 2>/dev/null; wait "$bg_a" 2>/dev/null
+else
+  kill -TERM "$bg_a" 2>/dev/null; wait "$bg_a" 2>/dev/null
+  no "hook never started for the declined hand-off check"
+fi
 # (at the end, every hook and watcher the section left running is stopped, with what it started, by the pid its pid file
 # holds: their command lines name the plugin, not this run's folder, so the exit cleanup wouldn't find them, and one
 # still running holds the run's output open until its 60 s limit)
