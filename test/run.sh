@@ -9878,7 +9878,7 @@ if [ -n "$SSH" ]; then
   ssh-keygen -q -t ed25519 -N '' -f "$T/k-hpb"; ssh-keygen -q -t ed25519 -N '' -f "$T/k-hpe"
   cfg_hp1="$W/home-hp1/.config/agent-mailbox/config"
   expect "register --key with --as another name refuses to write into another agent's config" 1 \
-    "is for 'hp1', not 'hpb1', so register --key won't write the key for 'hpb1' into it: use a config for 'hpb1'.*--config" \
+    "is for 'hp1', not 'hpb1', so register --key won't write the key for 'hpb1' into it: use a config for 'hpb1'.*--config <file> \(and --as, if you use it\) on every command" \
     as hp1 --as hpb1 register --kind t --about t --key "$T/k-hpb.pub"
   expect "register --key with AGENT_MAILBOX_NAME set to another name refuses the same way" 1 \
     "is for 'hp1', not 'hpb2', so register --key won't write the key for 'hpb2' into it" \
@@ -9891,7 +9891,7 @@ if [ -n "$SSH" ]; then
   expect "register --key succeeds with a config for that agent" 0 "^register: hpb3 " \
     sh -c "HOME='$W/home-hp1' XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= '$SH' '$CLI' --config '$T/hpb3.config' setup --store '$T/store' --adapter dir --name hpb3 >/dev/null && HOME='$W/home-hp1' XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= '$SH' '$CLI' --config '$T/hpb3.config' register --kind t --about t --key '$T/k-hpb.pub'"
   expect "register without --key refuses when another agent's config sets key =" 1 \
-    "is for 'hpb3' and names its key, not 'hpc1', so register won't reuse that key for 'hpc1'" \
+    "is for 'hpb3' and names its key, not 'hpc1', so register won't reuse that key for 'hpc1'.*--config <file> \(and --as, if you use it\) on every command" \
     env HOME="$W/home-hp1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
       AGENT_MAILBOX_NAME= "$SH" "$CLI" --config "$T/hpb3.config" --as hpc1 register --kind t --about t
   [ ! -e "$T/store/mailbox/agents/hpc1.md" ] && [ ! -e "$T/store/mailbox/inbox/hpc1" ] &&
