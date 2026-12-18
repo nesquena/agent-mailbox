@@ -7710,6 +7710,58 @@ if command -v jq >/dev/null 2>&1; then
   fi
   rm -f "$R1/pid" "$R1/started" "$R1/woke" "$R1"/committed.* "$R1/last" "$R1/start" "$R1/declined" "$RS/run/rw.pid" "$RS/run/rw@"*.pid
 else sk "keep-last hand-off check (no jq)"; fi
+# (5c) the same, but B then finds the mutex busy and exits before any takeover: the note it kept still names this stop,
+# so the Stop guard lets it through
+if command -v jq >/dev/null 2>&1; then
+  awk '
+    /^mine && \{ ! hook_old "\$mp" \|\| \[ -f "\$run\/committed\.\$mp" \]; \} && exit 0$/ {
+      print
+      print "[ -z \"${PAUSE_PRE_RM:-}\" ] || { : > \"${PAUSE_PRE_RM_MARK:-/dev/null}\"; sleep \"$PAUSE_PRE_RM\"; }"
+      next
+    }
+    /^    0\)/ { in0=1 }
+    in0 && /^      note last$/ {
+      print
+      print "      [ -z \"${PAUSE_AFTER_LAST:-}\" ] || sleep \"$PAUSE_AFTER_LAST\""
+      in0=0
+      next
+    }
+    { print }
+  ' "$P/hooks/claude-rewake.sh" > "$PH"
+  if [ "$(grep -c 'PAUSE_PRE_RM' "$PH")" != 1 ] || [ "$(grep -c 'PAUSE_AFTER_LAST' "$PH")" != 1 ]; then
+    no "hook copy for the busy-mutex keep-last check has its pauses in place" "$(grep -n 'PAUSE_PRE_RM\|PAUSE_AFTER_LAST' "$PH")"
+  else
+    : > "$T/kc-a.out"; : > "$T/kc-b.out"; rm -f "$T/kc-b-at-232"
+    rewakej '{"session_id":"r1","prompt_id":"p-kca"}' RHOOK="$PH" PAUSE_AFTER_LAST=4 AGENT_MAILBOX_REWAKE_MAX=60 AGENT_MAILBOX_REWAKE_REFRESH=10 CCOUT="$T/kc-a.out" & bg_a=$!
+    if up "$R1/pid"; then
+      pa=$(cut -d' ' -f1 "$R1/pid" 2>/dev/null)
+      printf '%s %s\n' "$pa" "$(( $(date +%s) - 30 ))" > "$R1/started"
+      rewakej '{"session_id":"r1","prompt_id":"p-kcb"}' RHOOK="$PH" PAUSE_PRE_RM=3 PAUSE_PRE_RM_MARK="$T/kc-b-at-232" AGENT_MAILBOX_REWAKE_MAX=60 AGENT_MAILBOX_REWAKE_REFRESH=10 CCOUT="$T/kc-b.out" & bg_b=$!
+      i=0; while [ ! -e "$T/kc-b-at-232" ] && kill -0 "$bg_b" 2>/dev/null && [ $i -lt 50 ]; do
+        sleep 0.1 2>/dev/null || sleep 1; i=$((i+1))
+      done
+      echo hi | as rx send rw rw-kc - >/dev/null 2>&1
+      i=0; while [ ! -f "$R1/last" ] && kill -0 "$bg_a" 2>/dev/null && [ $i -lt 50 ]; do
+        sleep 0.1 2>/dev/null || sleep 1; i=$((i+1))
+      done
+      # (another hook holds the mutex, as a cleanup would, so B exits at the claim)
+      : > "$R1/claiming"
+      wait "$bg_b"; rc_b=$?
+      wait "$bg_a"; rc_a=$?
+      t0=$(date +%s); g=$(guardr p-kcb); dt=$(( $(date +%s) - t0 ))
+      [ "$rc_a" = 2 ] && grep -q "1 new message" "$T/kc-a.out" && [ "$rc_b" = 0 ] && [ ! -s "$T/kc-b.out" ] &&
+        [ "$(cat "$R1/last" 2>/dev/null)" = "p-kcb" ] && [ -z "$g" ] && [ "$dt" -le 2 ] &&
+        ok "and when B then finds the mutex busy, the note it kept still names this stop, so the Stop guard lets it through" ||
+        no "hook B exiting on a busy mutex dropped hook A's wake note or guard blocked (rc_a=$rc_a rc_b=$rc_b last=$(cat "$R1/last" 2>/dev/null) dt=${dt}s)" "a=[$(cat "$T/kc-a.out")] b=[$(cat "$T/kc-b.out")] g=[$g]"
+      rm -f "$R1/claiming"
+      as rw consume "$(as rw list | grep rw-kc)" >/dev/null 2>&1
+    else
+      kill -TERM "$bg_a" 2>/dev/null; wait "$bg_a" 2>/dev/null
+      no "hook A never started for the busy-mutex keep-last check"
+    fi
+  fi
+  rm -f "$R1/pid" "$R1/started" "$R1/woke" "$R1"/committed.* "$R1/last" "$R1/start" "$R1/declined" "$RS/run/rw.pid" "$RS/run/rw@"*.pid
+else sk "busy-mutex keep-last check (no jq)"; fi
 # (6) multi-store (r-ss2): after the refresh threshold (backdated started), a second parent hands off both stores cleanly
 for f in $(as rw list 2>/dev/null | sed 's#.*/##'); do as rw consume "$f" >/dev/null 2>&1; done
 for f in $(am2 list 2>/dev/null | sed 's#.*/##'); do am2 consume "$f" >/dev/null 2>&1; done
