@@ -7444,20 +7444,27 @@ if up "$R1/pid"; then
   r_cli_b=$(rewake r1 AGENT_MAILBOX_REWAKE_MAX=60 RHOOK="$PCLI/hooks/claude-rewake.sh" 2>&1); rc_b=$?
   got_cli=$(cat "$RS/rewake/rw/cli" 2>/dev/null)
   [ "$rc_b" = 0 ] && [ -z "$r_cli_b" ] && [ "$got_cli" = "$p_real/bin/agent-mailbox" ] &&
-    ok "a second hook copy that loses the lock leaves rewake/<name>/cli naming the lock holder" ||
-    no "a second hook copy that loses the lock overwrote rewake/<name>/cli (rc=$rc_b)" "got=[$got_cli] want=[$p_real/bin/agent-mailbox] out=[$r_cli_b]"
+    ok "a second hook copy, run while the first one watches, leaves rewake/<name>/cli naming the watching copy" ||
+    no "a second hook copy, run while the first one watches, overwrote rewake/<name>/cli (rc=$rc_b)" "got=[$got_cli] want=[$p_real/bin/agent-mailbox] out=[$r_cli_b]"
   kill -TERM "$(cut -d' ' -f1 "$R1/pid" 2>/dev/null)" 2>/dev/null; wait "$h_cli_a" 2>/dev/null
+  # (no watcher now, and another hook holds the mutex: the second copy loses it)
+  rm -f "$R1/pid" "$RS/run/rw.pid" "$RS/run/rw@"*.pid; : > "$R1/claiming"
+  r_cli_b=$(rewake r1 AGENT_MAILBOX_REWAKE_MAX=60 RHOOK="$PCLI/hooks/claude-rewake.sh" 2>&1); rc_b=$?
+  got_cli=$(cat "$RS/rewake/rw/cli" 2>/dev/null); rm -f "$R1/claiming"
+  [ "$rc_b" = 0 ] && [ -z "$r_cli_b" ] && [ "$got_cli" = "$p_real/bin/agent-mailbox" ] &&
+    ok "a second hook copy that loses the mutex leaves rewake/<name>/cli naming the earlier copy" ||
+    no "a second hook copy that loses the mutex overwrote rewake/<name>/cli (rc=$rc_b)" "got=[$got_cli] want=[$p_real/bin/agent-mailbox] out=[$r_cli_b]"
 else
   kill -TERM "$h_cli_a" 2>/dev/null; wait "$h_cli_a" 2>/dev/null
   no "lock holder never started for two-copy rewake/<name>/cli check"
 fi
-rm -f "$R1/pid" "$RS/run/rw.pid" "$RS/run/rw@"*.pid
+rm -f "$R1/pid" "$R1/declined" "$RS/run/rw.pid" "$RS/run/rw@"*.pid
 printf '%s\n' "$p_real/bin/agent-mailbox" > "$RS/rewake/rw/cli"
-expect "a declining hook copy leaves rewake/<name>/cli untouched" 0 '^$' \
+expect "a declining hook copy exits 0 silently" 0 '^$' \
   rewake r1 RHOOK="$PCLI/hooks/claude-rewake.sh" AI_AGENT=claude-code_2-1-68_harness
-[ "$(cat "$RS/rewake/rw/cli" 2>/dev/null)" = "$p_real/bin/agent-mailbox" ] &&
-  ok "and rewake/<name>/cli still names the earlier active hook" ||
-  no "a declining hook copy overwrote rewake/<name>/cli" "got=[$(cat "$RS/rewake/rw/cli" 2>&1)]"
+[ -e "$R1/declined" ] && [ "$(cat "$RS/rewake/rw/cli" 2>/dev/null)" = "$p_real/bin/agent-mailbox" ] &&
+  ok "and it declined, and rewake/<name>/cli still names the earlier active hook" ||
+  no "a declining hook copy overwrote rewake/<name>/cli, or didn't decline" "declined=$([ -e "$R1/declined" ] && echo yes || echo no) got=[$(cat "$RS/rewake/rw/cli" 2>&1)]"
 # later: a marked message does not wake the hook (Stop or SessionStart), new mail still wakes, and --undo restores wake
 rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid
 for f in $(as rw list 2>/dev/null | sed 's#.*/##'); do as rw consume "$f" >/dev/null 2>&1; done
