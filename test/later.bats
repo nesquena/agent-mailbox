@@ -27,6 +27,28 @@ setup_file() {
   printf 'body\n' > "$T/body.md"
 }
 
+teardown() {
+  # on a passing (or skipped) test, the test cleaned up its mail and state; on a failure, restore permissions, clear
+  # leaked later marks/dirs, and drain any leaked mail from the shared stores so one failure never cascades
+  [ -z "${BATS_TEST_COMPLETED:-}" ] && [ -z "${BATS_TEST_SKIPPED:-}" ] || return 0
+  local ad a ids f ld
+  local -a files
+  for ad in dir git; do
+    for a in alice bob carol; do
+      ld="$T/home-$ad-$a/.local/state/agent-mailbox/later"
+      if [ -d "$ld" ]; then
+        chmod -R u+rwX "$ld" 2>/dev/null || true
+        find "$ld" -type f -exec rm -f -- {} + 2>/dev/null || true
+        find "$ld" -depth -mindepth 1 -type d -exec rmdir -- {} + 2>/dev/null || true
+      fi
+      ids=$(as "$ad" "$a" list 2>/dev/null) || continue
+      files=()
+      while IFS= read -r f; do [ -n "$f" ] && files+=("$f"); done <<< "$ids"
+      [ "${#files[@]}" -eq 0 ] || as "$ad" "$a" consume -- "${files[@]}" >/dev/null 2>&1 || true
+    done
+  done
+}
+
 @test "later with no marks exits 3, and marking leaves the git store untouched" {
   for ad in dir git; do
     expect 3 "no mail marked for later for bob" as "$ad" bob later
