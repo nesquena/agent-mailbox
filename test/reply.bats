@@ -242,6 +242,7 @@ teardown() {
     expect 0 "^sent " as $ad alice reply "$id" - <<< "a"; rid=$(sent_id "$output")
     expect 0 "^verified$" as $ad bob verify "$rid"
     expect 3 - as $ad alice list
+    as $ad bob consume "$rid" >/dev/null
   done
 }
 
