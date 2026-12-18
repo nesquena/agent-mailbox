@@ -1193,7 +1193,7 @@ register|update)
       # register --key writes key = into $CONFIG: refuse when $CONFIG belongs to another agent, or it would pair that
       # agent's name with this one's key
       [ -z "$cfg_name" ] || [ "$cfg_name" = "$ME" ] ||
-        die "$CONFIG is for '$cfg_name', not '$ME', so register --key won't write the key for '$ME' into it: use a config for '$ME' (create one with 'agent-mailbox --config <file> setup --store <store> --name $ME', then pass --config <file> or set AGENT_MAILBOX_CONFIG=<file>)"
+        die "$CONFIG is for '$cfg_name', not '$ME', so register --key won't write the key for '$ME' into it: use a config for '$ME' (copy $CONFIG to a new file, set its name = line to '$ME' and remove its key = line, then pass --config <file>), or if '$ME' isn't the name you meant, pass --as <name>"
       [ -f "$keyfile" ] || die "no such key file $keyfile"
       pub=$(cut -d' ' -f1,2 "$keyfile"); KEY="${keyfile%.pub}"
       [ -f "$KEY" ] || die "the private key ${KEY} (beside $keyfile) is missing"
@@ -1206,7 +1206,7 @@ register|update)
       # without --key or AGENT_MAILBOX_KEY, $KEY comes from the config's key = line when set: refuse to reuse another
       # agent's configured key for $ME
       [ -z "$cfg_name" ] || [ "$cfg_name" = "$ME" ] || [ -n "${AGENT_MAILBOX_KEY:-}" ] || [ -z "$(cfg key 2>/dev/null)" ] ||
-        die "$CONFIG is for '$cfg_name' and names its key, not '$ME', so register won't reuse that key for '$ME': use a config for '$ME' (pass --config <file> or set AGENT_MAILBOX_CONFIG=<file>), or set AGENT_MAILBOX_KEY"
+        die "$CONFIG is for '$cfg_name' and names its key, not '$ME', so register won't reuse that key for '$ME': use a config for '$ME' (pass --config <file> or set AGENT_MAILBOX_CONFIG=<file>), set AGENT_MAILBOX_KEY to a key path for '$ME' alone (a new path makes a new key), or if '$ME' isn't the name you meant, pass --as <name>"
       [ -n "$KEY" ] || die "no signing key path (set AGENT_MAILBOX_KEY, XDG_CONFIG_HOME or HOME, or pass --no-key)"
       if [ ! -f "$KEY" ]; then
         mkdir -p "$(dirname "$KEY")" && chmod 700 "$(dirname "$KEY")"
