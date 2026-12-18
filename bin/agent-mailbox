@@ -1188,7 +1188,12 @@ register|update)
     fi
   fi
   if [ "$cmd" = register ] && [ -z "$nokey" ]; then
+    cfg_name=$(cfg name 2>/dev/null)
     if [ -n "$keyfile" ]; then
+      # register --key writes key = into $CONFIG: refuse when $CONFIG belongs to another agent, or it would pair that
+      # agent's name with this one's key
+      [ -z "$cfg_name" ] || [ "$cfg_name" = "$ME" ] ||
+        die "$CONFIG is for '$cfg_name', not '$ME', so register --key won't write the key for '$ME' into it: use a config for '$ME' (copy $CONFIG to a new file, set its name = line to '$ME' and remove its key = line, then pass --config <file> on every command), or if '$ME' isn't the name you meant, pass --as <name>"
       [ -f "$keyfile" ] || die "no such key file $keyfile"
       pub=$(cut -d' ' -f1,2 "$keyfile"); KEY="${keyfile%.pub}"
       [ -f "$KEY" ] || die "the private key ${KEY} (beside $keyfile) is missing"
@@ -1198,6 +1203,10 @@ register|update)
       kd=$(phys "$(dirname "$KEY")") || die "can't read back the path of $(dirname "$KEY"), the key's folder, to record it: move the key to a folder whose path can be read"
       newkey="${kd%/}/$(basename "$KEY")"
     elif have_ssh; then
+      # without --key or AGENT_MAILBOX_KEY, $KEY comes from the config's key = line when set: refuse to reuse another
+      # agent's configured key for $ME
+      [ -z "$cfg_name" ] || [ "$cfg_name" = "$ME" ] || [ -n "${AGENT_MAILBOX_KEY:-}" ] || [ -z "$(cfg key 2>/dev/null)" ] ||
+        die "$CONFIG is for '$cfg_name' and names its key, not '$ME', so register won't reuse that key for '$ME': use a config for '$ME' (copy $CONFIG to a new file, set its name = line to '$ME' and remove its key = line, then pass --config <file> on every command), or if '$ME' isn't the name you meant, pass --as <name>"
       [ -n "$KEY" ] || die "no signing key path (set AGENT_MAILBOX_KEY, XDG_CONFIG_HOME or HOME, or pass --no-key)"
       if [ ! -f "$KEY" ]; then
         mkdir -p "$(dirname "$KEY")" && chmod 700 "$(dirname "$KEY")"

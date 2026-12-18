@@ -9566,6 +9566,51 @@ if [ -n "$SSH" ]; then
       ok "$ad: nor the inbox it made" || no "$ad: a register that failed left its inbox" "$(ls -A "$sp/mailbox/inbox" 2>&1)"
     expect "$ad: once the config can be written, register works" 0 "^register: hp4 " rk "$T/hp4-$ad.config"
   done
+  # register --key against a config whose name = is another agent is refused without modifying that config or the store;
+  # register without --key against another agent's config that names a key = is refused too, while a config with no key =
+  # or no name = still works as documented
+  ssh-keygen -q -t ed25519 -N '' -f "$T/k-hpb"; ssh-keygen -q -t ed25519 -N '' -f "$T/k-hpe"
+  cfg_hp1="$W/home-hp1/.config/agent-mailbox/config"
+  expect "register --key with --as another name refuses to write into another agent's config" 1 \
+    "is for 'hp1', not 'hpb1', so register --key won't write the key for 'hpb1' into it: use a config for 'hpb1'.*--config" \
+    as hp1 --as hpb1 register --kind t --about t --key "$T/k-hpb.pub"
+  expect "register --key with AGENT_MAILBOX_NAME set to another name refuses the same way" 1 \
+    "is for 'hp1', not 'hpb2', so register --key won't write the key for 'hpb2' into it" \
+    env HOME="$W/home-hp1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+      AGENT_MAILBOX_NAME=hpb2 "$SH" "$CLI" register --kind t --about t --key "$T/k-hpb.pub"
+  ! grep -q '^key[[:space:]]*=' "$cfg_hp1" && [ ! -e "$T/store/mailbox/agents/hpb1.md" ] && [ ! -e "$T/store/mailbox/inbox/hpb1" ] &&
+    [ ! -e "$T/store/mailbox/agents/hpb2.md" ] && [ ! -e "$T/store/mailbox/inbox/hpb2" ] &&
+    ok "refused register --key leaves the other agent's config and the store untouched" ||
+    no "refused register --key mutated config or store" "$(cat "$cfg_hp1"); $(ls -A "$T/store/mailbox/agents")"
+  expect "register --key succeeds with a config for that agent" 0 "^register: hpb3 " \
+    sh -c "HOME='$W/home-hp1' XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= '$SH' '$CLI' --config '$T/hpb3.config' setup --store '$T/store' --adapter dir --name hpb3 >/dev/null && HOME='$W/home-hp1' XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= '$SH' '$CLI' --config '$T/hpb3.config' register --kind t --about t --key '$T/k-hpb.pub'"
+  expect "register without --key refuses when another agent's config sets key =" 1 \
+    "is for 'hpb3' and names its key, not 'hpc1', so register won't reuse that key for 'hpc1'" \
+    env HOME="$W/home-hp1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+      AGENT_MAILBOX_NAME= "$SH" "$CLI" --config "$T/hpb3.config" --as hpc1 register --kind t --about t
+  [ ! -e "$T/store/mailbox/agents/hpc1.md" ] && [ ! -e "$T/store/mailbox/inbox/hpc1" ] &&
+    ok "refused register without --key leaves no record or inbox" ||
+    no "refused register without --key left store files" "$(ls -A "$T/store/mailbox/agents")"
+  expect "register without --key works on another agent's config when AGENT_MAILBOX_KEY names a new key path" 0 "^register: hpc3 " \
+    env HOME="$W/home-hp1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+      AGENT_MAILBOX_NAME= AGENT_MAILBOX_KEY="$T/k-hpc3" "$SH" "$CLI" --config "$T/hpb3.config" --as hpc3 register --kind t --about t
+  k3=$(grep '^key:' "$T/store/mailbox/agents/hpc3.md" 2>/dev/null); kb=$(grep '^key:' "$T/store/mailbox/agents/hpb3.md" 2>/dev/null)
+  [ -n "$k3" ] && [ "$k3" != "$kb" ] && ok "and registers that new key, not the config's" ||
+    no "register with AGENT_MAILBOX_KEY reused the config's key" "hpc3: $k3; hpb3: $kb"
+  rm -f "$T/store/mailbox/agents/hpb3.md" "$T/store/mailbox/agents/hpb3.md.sig"
+  expect "register without --key still works on the agent's own config with key =, once its record is removed" 0 "^register: hpb3 " \
+    env HOME="$W/home-hp1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+      AGENT_MAILBOX_NAME= "$SH" "$CLI" --config "$T/hpb3.config" register --kind t --about t
+  [ "$(grep '^key:' "$T/store/mailbox/agents/hpb3.md" 2>/dev/null)" = "$kb" ] && ok "and republishes the config's key" ||
+    no "re-register on the agent's own config changed its key" "$(grep '^key:' "$T/store/mailbox/agents/hpb3.md" 2>&1)"
+  expect "register without --key still works with --as on a shared config that has no key =" 0 "^register: hpc2 " \
+    as hp1 --as hpc2 register --kind t --about t
+  expect "register --no-key still works with --as on another agent's config" 0 "^register: hpd " \
+    as hp1 --as hpd register --kind t --about t --no-key
+  printf 'store = %s\nadapter = dir\n' "$T/store" > "$T/nameless.config"
+  expect "register --key still works on a config with no name = line" 0 "^register: hpe " \
+    env HOME="$W/home-hp1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+      AGENT_MAILBOX_NAME= "$SH" "$CLI" --config "$T/nameless.config" --as hpe register --kind t --about t --key "$T/k-hpe.pub"
   # the passphrase prompt: a shim ssh reports a version and a shim ssh-keygen logs SSH_ASKPASS_REQUIRE for each signing.
   # Signing asks in the terminal (never) only when the command's stdin is a terminal, the variable isn't set, and
   # OpenSSH is 8.4 or later
