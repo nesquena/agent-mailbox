@@ -19,7 +19,7 @@ CLI="$ROOTDIR/bin/agent-mailbox"
 SH="${TEST_SHELL:-sh}"
 # each simulated agent's HOME must decide its config and state: clear anything the host sets (CI runners set XDG_*)
 unset XDG_CONFIG_HOME XDG_STATE_HOME AGENT_MAILBOX_CONFIG AGENT_MAILBOX_STATE AGENT_MAILBOX_NAME AGENT_MAILBOX_STORE \
-  AGENT_MAILBOX_ADAPTER AGENT_MAILBOX_ROOT AGENT_MAILBOX_BRANCH AGENT_MAILBOX_KEY AGENT_MAILBOX_SESSION CLAUDE_CODE_SESSION_ID \
+  AGENT_MAILBOX_ADAPTER AGENT_MAILBOX_ROOT AGENT_MAILBOX_BRANCH AGENT_MAILBOX_KEY AGENT_MAILBOX_LIB AGENT_MAILBOX_SESSION CLAUDE_CODE_SESSION_ID \
   AI_AGENT CLAUDE_PID CLAUDE_CODE_ENTRYPOINT RWMAX CLAUDE_CONFIG_DIR
 LIST="" ONLY="" SHARD="" ORDER="" ADAPTERS="" BAD=""
 while [ $# -gt 0 ]; do
@@ -5634,30 +5634,97 @@ cp "$W/home-w1/.config/agent-mailbox/config" "$T/w1.config"; printf 'branch = a/
 expect "a bad branch in the config file is refused" 1 "bad branch name 'a/\.\./b' \(from the config\)" env HOME="$W/home-w1" "$SH" "$CLI" --config "$T/w1.config" agents
 expect "and one from AGENT_MAILBOX_BRANCH says so" 1 "bad branch name 'a//b' \(from AGENT_MAILBOX_BRANCH" env HOME="$W/home-w1" AGENT_MAILBOX_BRANCH=a//b "$SH" "$CLI" --config "$T/w1.config" agents
 expect "and doctor says why" 1 "FAIL the branch name is valid" env HOME="$W/home-w1" "$SH" "$CLI" --config "$T/w1.config" doctor
-expect "setup refuses a bad branch" 1 "bad branch name 'a//b'" as wb setup --store "$T/store" --adapter dir --branch a//b --name wb
+expect "setup refuses a bad branch" 1 "bad branch name 'a//b' \(from --branch\): pass --branch <name>" as wb setup --store "$T/store" --adapter dir --branch a//b --name wb
 [ ! -e "$W/home-wb/.config/agent-mailbox/config" ] && ok "and writes no config" || no "setup wrote a config with a bad branch"
+expect "setup refusing a bad branch from AGENT_MAILBOX_BRANCH names it and unset" 1 \
+  "bad branch name 'a//b' \(from AGENT_MAILBOX_BRANCH, which overrides the config\): unset AGENT_MAILBOX_BRANCH\$" \
+  env HOME="$W/home-wb" AGENT_MAILBOX_BRANCH=a//b "$SH" "$CLI" setup --store "$T/store" --adapter dir --name wb
 expect "an empty --branch still means the default" 0 "^wrote " as wb2 setup --store "$T/store" --adapter dir --branch "" --name wb2
 expect "which is main" 0 "^branch: *main\$" as wb2 whoami
 expect "setup takes a good one" 0 "^wrote " as wb setup --store "$T/store" --adapter dir --branch team/inbox --name wb
 for r in ../evil /abs .git/sub a/.Git/b -bad a//b a/..; do
-  expect "setup refuses bad root '$r'" 1 "root must be a relative path" as wr setup --store "$T/store" --adapter dir --root "$r" --name wr
+  expect "setup refuses bad root '$r'" 1 "root must be a relative path.*\(from --root\): pass --root <dir>\$" as wr setup --store "$T/store" --adapter dir --root "$r" --name wr
 done
 [ ! -e "$W/home-wr/.config/agent-mailbox/config" ] && ok "setup writes no config on bad root" || no "setup wrote a config with a bad root"
+expect "setup refusing a bad root from AGENT_MAILBOX_ROOT names it and unset" 1 \
+  "root must be a relative path.*\(from AGENT_MAILBOX_ROOT, which overrides the config\): unset AGENT_MAILBOX_ROOT\$" \
+  env HOME="$W/home-wr" AGENT_MAILBOX_ROOT=../bad "$SH" "$CLI" setup --store "$T/store" --adapter dir --name wr
+expect "load_adapter refusing a bad root from AGENT_MAILBOX_ROOT names it and unset" 1 \
+  "root must be a relative path.*\(from AGENT_MAILBOX_ROOT, which overrides the config\): unset AGENT_MAILBOX_ROOT\$" \
+  env HOME="$W/home-w1" AGENT_MAILBOX_ROOT=../bad "$SH" "$CLI" agents
 expect "an empty --root still means the default" 0 "^wrote " as wr2 setup --store "$T/store" --adapter dir --root "" --name wr2
 expect "which is mailbox" 0 "^root: *mailbox\$" as wr2 whoami
 expect "setup takes a valid root" 0 "^wrote " as wr setup --store "$T/store" --adapter dir --root team/mail --name wr
-expect "and keeps existing config when a later bad --root is refused" 1 "root must be a relative path" as wr setup --root ../bad
+expect "and keeps existing config when a later bad --root is refused" 1 "root must be a relative path.*\(from --root\): pass --root <dir>\$" as wr setup --root ../bad
 expect "still team/mail" 0 "^root: *team/mail\$" as wr whoami
+cp "$W/home-wr/.config/agent-mailbox/config" "$T/badroot.config"; printf 'root = ../bad\n' >> "$T/badroot.config"
+expect "setup refusing a bad root from the config names the config and --root" 1 \
+  "root must be a relative path.*\(from the config\): pass --root <dir>\$" \
+  env HOME="$W/home-wr" "$SH" "$CLI" --config "$T/badroot.config" setup --name wr
+expect "load_adapter refusing a bad root from --config names --config and setup --root" 1 \
+  "root must be a relative path.*\(from the config\): run agent-mailbox --config '.*/badroot\.config' setup --root <dir>\$" \
+  env HOME="$W/home-wr" "$SH" "$CLI" --config "$T/badroot.config" agents
+expect "and leaves a plain --config path unquoted" 1 \
+  "root must be a relative path.*\(from the config\): run agent-mailbox --config badroot\.config setup --root <dir>\$" \
+  sh -c "cd '$T' && HOME='$W/home-wr' '$SH' '$CLI' --config badroot.config agents"
+mkdir -p "$W/home-wrd/.config/agent-mailbox"; cp "$T/badroot.config" "$W/home-wrd/.config/agent-mailbox/config"
+expect "load_adapter refusing a bad root from the default config omits --config" 1 \
+  "root must be a relative path.*\(from the config\): run agent-mailbox setup --root <dir>\$" \
+  env HOME="$W/home-wrd" "$SH" "$CLI" agents
 for a in ../bad GIT a/b; do
-  expect "setup refuses invalid adapter name '$a'" 1 "bad adapter name" as wa setup --store "$T/store" --adapter "$a" --name wa
+  expect "setup refuses invalid adapter name '$a'" 1 "bad adapter name.*\(from --adapter\): pass --adapter <name>\$" as wa setup --store "$T/store" --adapter "$a" --name wa
 done
-expect "setup refuses unknown adapter 'bogus'" 1 "no adapter 'bogus'" as wa setup --store "$T/store" --adapter bogus --name wa
+expect "setup refuses unknown adapter 'bogus'" 1 "no adapter 'bogus' \(from --adapter; looked in .*\): pass --adapter <name>\$" as wa setup --store "$T/store" --adapter bogus --name wa
 [ ! -e "$W/home-wa/.config/agent-mailbox/config" ] && ok "setup writes no config on bad adapter" || no "setup wrote a config with a bad adapter"
+expect "setup refusing a bad adapter from AGENT_MAILBOX_ADAPTER names it and unset" 1 \
+  "bad adapter name '\.\./bad' \(from AGENT_MAILBOX_ADAPTER, which overrides the config\): unset AGENT_MAILBOX_ADAPTER\$" \
+  env HOME="$W/home-wa" AGENT_MAILBOX_ADAPTER=../bad "$SH" "$CLI" setup --store "$T/store" --name wa
+expect "setup refusing an unknown adapter from AGENT_MAILBOX_ADAPTER names it and unset" 1 \
+  "no adapter 'bogus' \(from AGENT_MAILBOX_ADAPTER, which overrides the config; looked in .*\): unset AGENT_MAILBOX_ADAPTER\$" \
+  env HOME="$W/home-wa" AGENT_MAILBOX_ADAPTER=bogus "$SH" "$CLI" setup --store "$T/store" --name wa
+expect "load_adapter refusing an unknown adapter from AGENT_MAILBOX_ADAPTER names it and unset" 1 \
+  "no adapter 'bogus' \(from AGENT_MAILBOX_ADAPTER, which overrides the config; looked in .*\): unset AGENT_MAILBOX_ADAPTER\$" \
+  env HOME="$W/home-w1" AGENT_MAILBOX_ADAPTER=bogus "$SH" "$CLI" agents
 expect "an empty --adapter still means the default" 0 "^wrote " as wa2 setup --store "$T/store" --adapter "" --name wa2
 expect "which is git" 0 "^adapter: *git\$" as wa2 whoami
 expect "setup takes a valid adapter" 0 "^wrote " as wa setup --store "$T/store" --adapter dir --name wa
-expect "and keeps existing config when a later bad --adapter is refused" 1 "no adapter 'bogus'" as wa setup --adapter bogus
+expect "and keeps existing config when a later bad --adapter is refused" 1 "no adapter 'bogus' \(from --adapter; looked in .*\): pass --adapter <name>\$" as wa setup --adapter bogus
 expect "still dir" 0 "^adapter: *dir\$" as wa whoami
+cp "$W/home-wa/.config/agent-mailbox/config" "$T/badad.config"; printf 'adapter = ../bad\n' >> "$T/badad.config"
+expect "setup refusing a bad adapter from the config names the config and --adapter" 1 \
+  "bad adapter name '\.\./bad' \(from the config\): pass --adapter <name>\$" \
+  env HOME="$W/home-wa" "$SH" "$CLI" --config "$T/badad.config" setup --name wa
+expect "load_adapter refusing a bad adapter from --config names --config and setup --adapter" 1 \
+  "bad adapter name '\.\./bad' \(from the config\): run agent-mailbox --config '.*/badad\.config' setup --adapter <name>\$" \
+  env HOME="$W/home-wa" "$SH" "$CLI" --config "$T/badad.config" agents
+cp "$W/home-wa/.config/agent-mailbox/config" "$T/unkad.config"; printf 'adapter = bogus\n' >> "$T/unkad.config"
+expect "setup refusing an unknown adapter from the config names the config and --adapter" 1 \
+  "no adapter 'bogus' \(from the config; looked in .*\): pass --adapter <name>\$" \
+  env HOME="$W/home-wa" "$SH" "$CLI" --config "$T/unkad.config" setup --name wa
+expect "load_adapter refusing an unknown adapter from --config names --config and setup --adapter" 1 \
+  "no adapter 'bogus' \(from the config; looked in .*\): run agent-mailbox --config '.*/unkad\.config' setup --adapter <name>\$" \
+  env HOME="$W/home-wa" "$SH" "$CLI" --config "$T/unkad.config" agents
+# default adapter ('git') missing while another adapter exists: names "from the default"
+mkdir -p "$T/dir-only"; cp "$ROOTDIR/adapters/dir.sh" "$T/dir-only/"
+expect "setup refusing missing default adapter when other adapters exist names the default" 1 \
+  "no adapter 'git' \(from the default; looked in .*\): pass --adapter <name>\$" \
+  env HOME="$W/home-wad" AGENT_MAILBOX_LIB="$T/dir-only" "$SH" "$CLI" setup --store "$T/store" --name wad
+expect "load_adapter refusing missing default adapter when other adapters exist names the default" 1 \
+  "no adapter 'git' \(from the default; looked in .*\): run agent-mailbox setup --adapter <name>\$" \
+  env HOME="$W/home-wad" AGENT_MAILBOX_LIB="$T/dir-only" AGENT_MAILBOX_STORE="$T/store" "$SH" "$CLI" agents
+# missing adapters folder or empty AGENT_MAILBOX_LIB: gives install/AGENT_MAILBOX_LIB hint rather than a looping setup hint
+mkdir -p "$T/lone-cli/bin" "$T/empty-lib"; cp "$CLI" "$T/lone-cli/bin/agent-mailbox"
+expect "no adapter on a standalone CLI copy gives the install/AGENT_MAILBOX_LIB hint" 1 \
+  "no adapter 'dir' \(looked in .*\): run it by its path or through install\.sh's link, or set AGENT_MAILBOX_LIB\$" \
+  env HOME="$W/home-wa" "$SH" "$T/lone-cli/bin/agent-mailbox" agents
+expect "and setup with an empty AGENT_MAILBOX_LIB gives the same hint without looping" 1 \
+  "no adapter 'dir' \(looked in .*\): run it by its path or through install\.sh's link, or set AGENT_MAILBOX_LIB\$" \
+  env HOME="$W/home-wae" AGENT_MAILBOX_LIB="$T/empty-lib" "$SH" "$CLI" setup --store "$T/store" --adapter dir --name wae
+# (an invalid name that no case-insensitive disk can take for dir.sh)
+mkdir -p "$T/badname-lib"; : > "$T/badname-lib/x_y.sh"; mkdir "$T/badname-lib/git.sh"
+expect "and the same when the folder holds only files and folders that aren't adapters" 1 \
+  "no adapter 'dir' \(looked in .*\): run it by its path or through install\.sh's link, or set AGENT_MAILBOX_LIB\$" \
+  env HOME="$W/home-wae" AGENT_MAILBOX_LIB="$T/badname-lib" "$SH" "$CLI" setup --store "$T/store" --adapter dir --name wae
 if [ -n "$SSH" ]; then
   ssh-keygen -q -t ed25519 -N '' -f "$T/own" -C own
   as w2 setup --store "$T/store" --adapter dir --name w2 >/dev/null
@@ -5665,7 +5732,59 @@ if [ -n "$SSH" ]; then
   expect "the key path is kept in the config" 0 "^key = .*/own$" grep '^key' "$W/home-w2/.config/agent-mailbox/config"
   expect "later sends are signed with it" 0 "^sent" sh -c "echo hi | HOME='$W/home-w2' '$SH' '$CLI' send w1 signed-own -"
   expect "and verify" 0 "signed-own.md \\[verified: from w2\\]" as w1 read
+  expect "a later setup with the same name keeps the key line" 0 "^wrote " as w2 setup --root mailbox
+  expect "key = .../own is still in the config" 0 "^key = .*/own$" grep '^key' "$W/home-w2/.config/agent-mailbox/config"
+  expect "and sends after setup still sign and verify" 0 "^sent" sh -c "echo hi2 | HOME='$W/home-w2' '$SH' '$CLI' send w1 signed-after-setup -"
+  expect "verified after setup" 0 "signed-after-setup.md \\[verified: from w2\\]" as w1 read
+  expect "setup with explicit equal --name keeps the key line" 0 "^wrote " as w2 setup --name w2
+  expect "still key = .../own" 0 "^key = .*/own$" grep '^key' "$W/home-w2/.config/agent-mailbox/config"
+  expect "setup ignores AGENT_MAILBOX_KEY when keeping the config's key" 0 "^wrote " \
+    env HOME="$W/home-w2" AGENT_MAILBOX_KEY="$T/other" "$SH" "$CLI" setup --root mailbox
+  expect "config still holds .../own, not AGENT_MAILBOX_KEY" 0 "^key = .*/own$" grep '^key' "$W/home-w2/.config/agent-mailbox/config"
+  expect "setup with a different --name drops the key line" 0 "^wrote " as w2 setup --name w2b
+  ! grep -q '^key' "$W/home-w2/.config/agent-mailbox/config" &&
+    ok "key = line dropped when setup changes the name" ||
+    no "setup kept key = line after changing name" "$(cat "$W/home-w2/.config/agent-mailbox/config")"
 fi
+# setup key-preservation edge cases (work with or without ssh-keygen)
+as wk1 setup --store "$T/store" --adapter dir --name wk1 >/dev/null
+expect "setup on a config with no key line stays without one" 0 "^wrote " as wk1 setup --root mailbox
+! grep -q '^key' "$W/home-wk1/.config/agent-mailbox/config" &&
+  ok "no key line stays none" || no "setup added an unexpected key line"
+expect "AGENT_MAILBOX_KEY is never written into the config by setup" 0 "^wrote " \
+  env HOME="$W/home-wk1" AGENT_MAILBOX_KEY="$T/envkey" "$SH" "$CLI" setup --root mailbox
+! grep -q '^key' "$W/home-wk1/.config/agent-mailbox/config" &&
+  ok "AGENT_MAILBOX_KEY stayed out of the config" || no "setup wrote AGENT_MAILBOX_KEY into config"
+printf 'key = ./missing-rel-key\n' >> "$W/home-wk1/.config/agent-mailbox/config"
+expect "setup with same name keeps a relative/missing key path verbatim" 0 "^wrote " as wk1 setup --root mailbox
+expect "relative missing key path kept as written" 0 "^key = \./missing-rel-key$" grep '^key' "$W/home-wk1/.config/agent-mailbox/config"
+wk1c="$W/home-wk1/.config/agent-mailbox/config"
+expect "setup naming the same store keeps the key line" 0 "^wrote " as wk1 setup --store "$T/store" --root mailbox
+expect "the key line is kept with the same store" 0 "^key = \./missing-rel-key$" grep '^key' "$wk1c"
+printf 'key = ./missing-rel-key\r\n' >> "$wk1c"
+expect "setup with a key line holding a line break still writes the config" 0 "^wrote " as wk1 setup --store "$T/store" --root mailbox
+! grep -q '^key' "$wk1c" && ok "and drops that key line" || no "setup kept a key = line holding a line break" "$(cat "$wk1c")"
+printf 'key = ./missing-rel-key\n' >> "$wk1c"
+expect "setup naming the config's store while AGENT_MAILBOX_STORE names another writes the config" 0 "^wrote " \
+  env HOME="$W/home-wk1" AGENT_MAILBOX_STORE="$T/store-b" "$SH" "$CLI" setup --store "$T/store" --root mailbox
+! grep -q '^key' "$wk1c" && ok "and drops the key line (it can't tell which store the key was for)" ||
+  no "setup kept key = line when the store in use differed from the config's" "$(cat "$wk1c")"
+printf 'store = %s\nkey = ./missing-rel-key\n' "$T/store" >> "$wk1c"
+expect "setup naming another store writes the config" 0 "^wrote " as wk1 setup --store "$T/store-b" --root mailbox
+! grep -q '^key' "$wk1c" && ok "and drops the key line" || no "setup kept key = line after a store change" "$(cat "$wk1c")"
+printf 'key = ./missing-rel-key\n' >> "$wk1c"
+expect "setup with --as changing the name drops the key line" 0 "^wrote " as wk1 --as wk1b setup --root mailbox
+! grep -q '^key' "$W/home-wk1/.config/agent-mailbox/config" &&
+  ok "key = line dropped when --as changes the name" || no "setup kept key = line when --as changed name"
+as wk2 setup --store "$T/store" --adapter dir >/dev/null
+printf 'key = /some/shared-key\n' >> "$W/home-wk2/.config/agent-mailbox/config"
+expect "setup on a nameless config drops any key line" 0 "^wrote " as wk2 setup --root mailbox
+! grep -q '^key' "$W/home-wk2/.config/agent-mailbox/config" &&
+  ok "nameless config dropped key = line" || no "setup kept key = line on a nameless config"
+printf 'key = /some/shared-key\n' >> "$W/home-wk2/.config/agent-mailbox/config"
+expect "setup assigning a new name to a nameless config drops any key line" 0 "^wrote " as wk2 setup --name wk2
+! grep -q '^key' "$W/home-wk2/.config/agent-mailbox/config" &&
+  ok "new name on nameless config dropped key = line" || no "setup kept key = line when assigning a new name"
 }
 section watcher-lifecycle sec_watcher_lifecycle
 
@@ -8581,7 +8700,10 @@ expect "an error quotes a value as given" 1 "v1.cZ" as o1 send o2 h - --hold 'p#
 as o3 setup --store "$T/store-dash" --adapter dir --name o3 >/dev/null
 printf 'root = -mb\n' >> "$W/home-o3/.config/agent-mailbox/config"
 expect "a root part starting with - is refused" 1 "root must be" as o3 init
-expect "and doctor says why" 1 "FAIL the mailbox folder \(root\) is valid" as o3 doctor
+expect "and doctor says why" 1 "FAIL the mailbox folder \(root\) is valid: set it with setup --root: " as o3 doctor
+expect "and doctor mentions unsetting AGENT_MAILBOX_ROOT when set" 1 \
+  "FAIL the mailbox folder \(root\) is valid: set it with setup --root and unset AGENT_MAILBOX_ROOT:" \
+  env HOME="$W/home-o3" AGENT_MAILBOX_ROOT=../bad "$SH" "$CLI" doctor
 expect "a root part named .git is refused" 1 "root must be" env HOME="$W/home-o3" AGENT_MAILBOX_ROOT=x/.git "$SH" "$CLI" init
 expect "in any case (a case-insensitive disk makes .GIT git's own folder)" 1 "root must be" env HOME="$W/home-o3" AGENT_MAILBOX_ROOT=x/.GIT "$SH" "$CLI" init
 # a backslash in the store path (paths are printed with printf, never echo)
@@ -9352,9 +9474,13 @@ expect "a store with no mailbox doesn't tell every agent to init" 1 "if that's w
 expect "update refuses --key, pointing at Replacing your key" 1 "update can't change a key; see JOIN.md's .Replacing your key." \
   as hp1 update --key "$T/any.pub"
 expect "and refuses --no-key the same way" 1 "update can't change a key" as hp1 update --no-key
-expect "setup refuses an adapter with a line break" 1 "adapter can't hold a line break" as hp2 setup --store "$T/store" \
-  --adapter "dir
+expect "setup refuses an adapter with a line break" 1 "adapter can't hold a line break \(from --adapter\): pass --adapter <name>\$" \
+  as hp2 setup --store "$T/store" --adapter "dir
 x" --name hp2
+expect "and a root with one from AGENT_MAILBOX_ROOT, naming it" 1 \
+  "root can't hold a line break \(from AGENT_MAILBOX_ROOT, which overrides the config\): unset AGENT_MAILBOX_ROOT\$" \
+  env HOME="$W/home-hp2" AGENT_MAILBOX_ROOT="a
+b" "$SH" "$CLI" setup --store "$T/store" --name hp2
 expect "a store from AGENT_MAILBOX_STORE with a line break is refused" 1 "store \(from AGENT_MAILBOX_STORE.*can't hold a line break" \
   env HOME="$W/home-hp1" AGENT_MAILBOX_STORE="$T/store
 x" "$SH" "$CLI" list
@@ -10305,6 +10431,97 @@ out=$(run_dpid dw2 "$T/rmbin" "$T/p4" send dw1 sc-ans "$T/m" --consume "$m2" 2>&
   no "dir: send --consume TERMed before consume split or failed silently (exit $rc)" "$out"
 expect "and dw2's consumed message is gone" 3 "no mail for dw2" as dw2 list
 expect "and dw1 received sc-ans" 0 "-dw2-sc-ans\.md$" as dw1 list
+# stale temp sweep (tmp_sweep): read, list, sent, holds, verify and reply remove stale $STATE/tmp.{read,list,sent,holds,allowed}.<deadpid>
+# older than an hour, while keeping recent dead-pid entries, live-pid entries (including EPERM), non-numeric suffixes,
+# and symlink targets (unlinking only the symlink itself)
+clean_inboxes
+as dw1 send dw2 sw-msg "$T/m" >/dev/null 2>&1
+sw_m=$(as dw2 list | grep -- '-dw1-sw-msg\.md$' | head -n 1)
+ST_DW2="$W/home-dw2/.local/state/agent-mailbox"
+mkdir -p "$ST_DW2"
+sh -c ':' & deadp=$!; wait "$deadp"
+sh -c ':' & deadp2=$!; wait "$deadp2"
+sh -c ':' & deadp3=$!; wait "$deadp3"
+if kill -0 "$deadp" 2>/dev/null; then deadp=999991; fi
+if kill -0 "$deadp2" 2>/dev/null; then deadp2=999992; fi
+if kill -0 "$deadp3" 2>/dev/null; then deadp3=999993; fi
+sleep 30 & livep=$!
+# plant old dead-pid entries for all 5 prefixes
+for k in read list sent holds; do
+  mkdir -p "$ST_DW2/tmp.$k.$deadp"
+  echo x > "$ST_DW2/tmp.$k.$deadp/m"
+  touch -t 202001010000 "$ST_DW2/tmp.$k.$deadp/m" "$ST_DW2/tmp.$k.$deadp"
+done
+echo x > "$ST_DW2/tmp.allowed.$deadp"
+touch -t 202001010000 "$ST_DW2/tmp.allowed.$deadp"
+# plant entries that MUST be kept: recent dead-pid, live pid (old), non-numeric/leading-zero suffixes (old)
+mkdir -p "$ST_DW2/tmp.read.$deadp2" "$ST_DW2/tmp.read.$livep" "$ST_DW2/tmp.read.abc" "$ST_DW2/tmp.read.foo.$deadp" "$ST_DW2/tmp.read.0$deadp"
+for keep_old in "$ST_DW2/tmp.read.$livep" "$ST_DW2/tmp.read.abc" "$ST_DW2/tmp.read.foo.$deadp" "$ST_DW2/tmp.read.0$deadp"; do
+  touch -t 202001010000 "$keep_old"
+done
+# plant EPERM pid (pid 1) when running non-root and kill -0 1 reports EPERM (not No such process)
+eperm_chk=""
+if ! kill -0 1 2>/dev/null; then
+  case "$(LC_ALL=C kill -0 1 2>&1)" in (*"No such process"*) ;; (*)
+    eperm_chk=1
+    mkdir -p "$ST_DW2/tmp.read.1"
+    touch -t 202001010000 "$ST_DW2/tmp.read.1" ;; esac
+fi
+# plant a stale symlink pointing to an outside directory holding a sentinel file
+mkdir -p "$T/sw-target"; echo keep > "$T/sw-target/sentinel"
+ln -s "$T/sw-target" "$ST_DW2/tmp.read.$deadp3"
+sym_old=""
+if touch -h -t 202001010000 "$ST_DW2/tmp.read.$deadp3" 2>/dev/null; then sym_old=1; fi
+# run read -> sweeps all 5 old dead-pid entries (and old symlink), keeps the rest
+as dw2 read >/dev/null 2>&1
+if [ ! -e "$ST_DW2/tmp.read.$deadp" ] && [ ! -e "$ST_DW2/tmp.list.$deadp" ] &&
+   [ ! -e "$ST_DW2/tmp.sent.$deadp" ] && [ ! -e "$ST_DW2/tmp.holds.$deadp" ] &&
+   [ ! -e "$ST_DW2/tmp.allowed.$deadp" ]; then
+  ok "read sweeps stale dead-pid temp entries older than an hour"
+else
+  no "read did not sweep all stale dead-pid temp entries" "$(ls -la "$ST_DW2" 2>/dev/null)"
+fi
+[ -d "$ST_DW2/tmp.read.$deadp2" ] &&
+  ok "read keeps a dead-pid temp entry with a recent mtime" ||
+  no "read removed a recent dead-pid temp entry"
+[ -d "$ST_DW2/tmp.read.$livep" ] &&
+  ok "read keeps a live-pid temp entry even when older than an hour" ||
+  no "read removed a live-pid temp entry"
+if [ -n "$eperm_chk" ]; then
+  [ -d "$ST_DW2/tmp.read.1" ] &&
+    ok "read treats an EPERM pid as alive and keeps its temp entry" ||
+    no "read removed an EPERM pid temp entry"
+  rm -rf "$ST_DW2/tmp.read.1"
+fi
+[ -d "$ST_DW2/tmp.read.abc" ] && [ -d "$ST_DW2/tmp.read.foo.$deadp" ] && [ -d "$ST_DW2/tmp.read.0$deadp" ] &&
+  ok "read keeps temp entries with non-numeric or leading-zero suffixes" ||
+  no "read removed a non-numeric or leading-zero temp entry" "$(ls -la "$ST_DW2" 2>/dev/null)"
+if [ -n "$sym_old" ]; then
+  [ ! -L "$ST_DW2/tmp.read.$deadp3" ] && [ -d "$T/sw-target" ] && [ "$(cat "$T/sw-target/sentinel" 2>/dev/null)" = keep ] &&
+    ok "read unlinks a stale symlink temp entry without touching its target" ||
+    no "read failed symlink sweep safety" "link=$(ls -ld "$ST_DW2/tmp.read.$deadp3" 2>&1) target=$(ls -la "$T/sw-target" 2>&1)"
+else
+  rm -f "$ST_DW2/tmp.read.$deadp3"
+  sk "read unlinks a stale symlink temp entry without touching its target (touch -h unsupported)"
+fi
+kill "$livep" 2>/dev/null; wait "$livep" 2>/dev/null
+rm -rf "$ST_DW2/tmp.read.$deadp2" "$ST_DW2/tmp.read.$livep" "$ST_DW2/tmp.read.abc" "$ST_DW2/tmp.read.foo.$deadp" "$ST_DW2/tmp.read.0$deadp"
+# also verify list, sent, holds, verify, and reply sweep stale leftovers
+for sw_cmd in list sent holds verify reply; do
+  mkdir -p "$ST_DW2/tmp.read.$deadp"
+  touch -t 202001010000 "$ST_DW2/tmp.read.$deadp"
+  case "$sw_cmd" in
+    (list) as dw2 list >/dev/null 2>&1 || : ;;
+    (sent) as dw2 sent >/dev/null 2>&1 || : ;;
+    (holds) as dw2 holds >/dev/null 2>&1 || : ;;
+    (verify) as dw2 verify "$sw_m" >/dev/null 2>&1 || : ;;
+    (reply) as dw2 reply "$sw_m" "$T/m" >/dev/null 2>&1 || : ;;
+  esac
+  [ ! -e "$ST_DW2/tmp.read.$deadp" ] &&
+    ok "$sw_cmd sweeps stale dead-pid temp entries older than an hour" ||
+    no "$sw_cmd did not sweep stale dead-pid temp entry"
+done
+clean_inboxes
 }
 section dir-interrupted-write sec_dir_interrupted_write dir
 sec_second_watcher() {
@@ -11362,6 +11579,8 @@ out=$(PATH="$T/f2shim:$PATH" as dw2 holds "dwr#1" --version v0 2>&1); rc=$?
 [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "can't read this store's full, latest history" &&
   ok "holds fails closed when find fails twice (persistent read error), never deciding on fewer rows" ||
   no "holds decided on a partial listing after find failed twice (exit $rc)" "$out"
+printf '%s\n' "$out" | grep -qx "agent-mailbox: can't read mailbox/inbox/dw2" &&
+  ok "and names the inbox folder it couldn't read" || no "holds didn't name the inbox folder it couldn't read" "$out"
 }
 section dir-watch-reads sec_dir_watch_reads dir
 sec_dir_unreadable() {
@@ -11397,8 +11616,16 @@ else
   [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "^agent-mailbox: can't list mailbox/inbox" &&
     ok "watch with the mailbox's inbox folder not searchable stops at once, saying so" || no "watch with an inbox it can't search didn't stop, saying so (exit $rc)" "$out"
   expect "and so does holds" 1 "^agent-mailbox: can't list mailbox/inbox" as ub holds "u#1" --version v1
-  st=$( (AD_DIR=$T/store ROOT=mailbox; die() { :; }; warn() { :; }; . "$ROOTDIR/adapters/dir.sh"; ad_peek mailbox/inbox/ub >/dev/null; printf '%s' $?) )
-  [ "$st" = 1 ] && ok "and the dir adapter's peek fails there, rather than listing no files" || no "the dir peek read an inbox it can't search as empty (exit $st)"
+  out=$(AD_DIR=$T/store ROOT=mailbox "$SH" -c 'die() { :; }; warn() { :; }; . "$1"; ad_peek mailbox/inbox/ub' sh "$ROOTDIR/adapters/dir.sh" 2>&1); st=$?
+  [ "$st" = 1 ] && [ "$out" = "agent-mailbox: can't read mailbox/inbox/ub" ] &&
+    ok "and the dir adapter's peek fails there, saying which folder can't be read" ||
+    no "the dir peek read an inbox it can't search as empty or gave unexpected output (exit $st)" "$out"
+  chmod 755 "$I"; chmod 000 "$I/ub"
+  out=$(AD_DIR=$T/store ROOT=mailbox "$SH" -c 'die() { :; }; warn() { :; }; . "$1"; ad_peek mailbox/inbox/ub' sh "$ROOTDIR/adapters/dir.sh" 2>&1); st=$?
+  [ "$st" = 1 ] && [ "$out" = "agent-mailbox: can't read mailbox/inbox/ub" ] &&
+    ok "dir ad_peek on an unreadable inbox folder reports one line naming the folder, not raw find text" ||
+    no "dir ad_peek on an unreadable inbox folder gave no reason or unexpected output (exit $st)" "$out"
+  chmod 755 "$I/ub"; chmod 600 "$I"
   chmod 000 "$I"
   expect "and watch at 000" 1 "^agent-mailbox: can't list mailbox/inbox" as ub watch 1 5
   # an agent with no inbox folder, where the mailbox's inbox can be searched but not listed (100) or not read (300),
