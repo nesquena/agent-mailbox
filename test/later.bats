@@ -31,6 +31,7 @@ teardown() {
   # on a passing (or skipped) test, the test cleaned up its mail and state; on a failure, restore permissions, clear
   # leaked later marks/dirs, and drain any leaked mail from the shared stores so one failure never cascades
   [ -z "${BATS_TEST_COMPLETED:-}" ] && [ -z "${BATS_TEST_SKIPPED:-}" ] || return 0
+  [ -z "${wp:-}" ] || { kill "$wp" 2>/dev/null || true; wait "$wp" 2>/dev/null || true; wp=""; }
   local ad a ids f ld
   local -a files
   for ad in dir git; do
@@ -97,11 +98,13 @@ teardown() {
     ! printf '%s\n' "$output" | grep -q "$id1" || { printf 'watch reported deferred mail:\n%s\n' "$output" >&2; return 1; }
     as "$ad" bob consume "$id2" >/dev/null
     # --undo wakes an already-running plain watch (no --except for it) with no store change, and restores list/watch
-    as "$ad" bob watch 1 8 > "$T/watch-$ad.out" 2>&1 &
+    # started directly, not through `as`: then $! is the watch itself (the teardown's kill reaches it) and 3>&- closes
+    # bats' fd 3 in it (a function call run in the background keeps a copy)
+    HOME="$T/home-$ad-bob" AGENT_MAILBOX_NAME= "$SH" "$CLI" watch 1 8 > "$T/watch-$ad.out" 2>&1 3>&- &
     wp=$!
     sleep 1
     expect 0 "$id1" as "$ad" bob later --undo "$id1"
-    wait "$wp"; wrc=$?
+    wrc=0; wait "$wp" || wrc=$?; wp=""
     [ "$wrc" -eq 0 ] && grep -q "mailbox/inbox/bob/$id1" "$T/watch-$ad.out" ||
       { printf 'running watch after undo (rc=%s):\n%s\n' "$wrc" "$(cat "$T/watch-$ad.out")" >&2; return 1; }
     expect 3 "no mail marked for later for bob" as "$ad" bob later
