@@ -1994,7 +1994,9 @@ watch)
   # (touched only while it still names this watcher: another watcher for the name may have started since. If an earlier
   # watcher found above still runs, put its saved line back via temp-then-rename so doctor still reports it; otherwise
   # remove the file. The traps are set before the files are written, so a TERM or INT the moment they appear still cleans up)
+  sp=""
   unmark() { trap '' INT TERM HUP; um_keep=""
+    [ -z "$sp" ] || { kill "$sp" 2>/dev/null && wait "$sp" 2>/dev/null || :; }
     [ -n "$prev_w" ] && other_watcher_line "$prev_w" >/dev/null 2>&1 && um_keep=1
     for pf in "$STATE/run/$ME.pid" "$STATE/run/$ME@$STORE_ID.pid"; do
       [ "$(cut -d' ' -f1 "$pf" 2>/dev/null)" = $$ ] || continue
@@ -2048,7 +2050,8 @@ watch)
   # or check succeeding during the watch, so the agent wakes and sees why instead of getting "no mail" (exit 2)
   start=$(date +%s); fail_why=""
   while [ "$max" -eq 0 ] || [ $(( $(date +%s) - start )) -lt "$max" ]; do
-    sleep "$interval"; inbox_ok "$ME"
+    sleep "$interval" </dev/null >/dev/null 2>&1 & sp=$!; wait "$sp" 2>/dev/null; sp=""
+    inbox_ok "$ME"
     if now=$(ad_poll "$ROOT/inbox/$ME" 2>/dev/null) && [ -n "$now" ]; then polled=1; else
       fails=$((fails+1)) fail_why="can't reach the store" le="$(date +%s) can't reach the store"; hput
       [ "$fails" -lt 10 ] && continue; die "watch: $fail_why ($fails tries in a row)"

@@ -5622,6 +5622,69 @@ if "$SH" -c 'trap "exit 0" HUP; kill -HUP $$; sleep 1; exit 1' 2>/dev/null; then
   else no "the watcher never started (no pid file), so HUP wasn't tested"; kill -9 "$wp" 2>/dev/null; wait "$wp" 2>/dev/null; fi
   rm -f "$RD"/w1*.pid
 else sk "HUP ends the watcher, removing its pid files (HUP is ignored in this suite's environment)"; fi
+# watch stopped by TERM, INT (pid-only and group), or HUP during a long interval (60s) exits promptly (exit 130),
+# removes its pid files, and leaves no sleep child running
+REAL_SLEEP=$(command -v sleep)
+mkdir -p "$T/wrapsleep"
+cat > "$T/wrapsleep/sleep" <<EOF
+#!/bin/sh
+if [ "\$1" = 60 ] && [ -n "\${SLEEP_PID_FILE:-}" ]; then echo "\$\$" > "\$SLEEP_PID_FILE"; fi
+exec '$REAL_SLEEP' "\$@"
+EOF
+chmod +x "$T/wrapsleep/sleep"
+# (1) pid-only TERM during a 60s sleep
+rm -f "$RD"/w1*.pid "$T/sp.term"
+HOME="$W/home-w1" AGENT_MAILBOX_SESSION=s1 SLEEP_PID_FILE="$T/sp.term" PATH="$T/wrapsleep:$PATH" "$SH" "$CLI" watch 60 0 >/dev/null 2>&1 & wp=$!
+i=0; while [ ! -s "$T/sp.term" ] && kill -0 "$wp" 2>/dev/null && [ $i -lt 300 ]; do "$REAL_SLEEP" 0.1; i=$((i+1)); done
+spid=$(cat "$T/sp.term" 2>/dev/null)
+if [ -n "$spid" ] && kill -0 "$wp" 2>/dev/null; then
+  kill -TERM "$wp" 2>/dev/null
+  i=0; while kill -0 "$wp" 2>/dev/null && [ $i -lt 30 ]; do "$REAL_SLEEP" 0.1; i=$((i+1)); done
+  if kill -0 "$wp" 2>/dev/null; then
+    kill -9 "$wp" "$spid" 2>/dev/null; wait "$wp" 2>/dev/null
+    no "watch stopped by pid-only TERM during a 60s sleep exits promptly" "still alive 3s after TERM"
+  else
+    wait "$wp"; rc=$?
+    [ "$rc" = 130 ] && [ -z "$(ls "$RD" 2>/dev/null | grep '^w1.*\.pid$')" ] && ! kill -0 "$spid" 2>/dev/null &&
+      ok "watch stopped by pid-only TERM during a 60s sleep exits promptly (exit 130, pid files and sleep gone)" ||
+      { kill -9 "$spid" 2>/dev/null || :; no "watch pid-only TERM during 60s sleep failed (rc=$rc pids=$(ls "$RD" 2>/dev/null | grep '^w1.*\.pid$') sleep_alive=$(kill -0 "$spid" 2>/dev/null && echo yes || echo no))"; }
+  fi
+else
+  kill -9 "$wp" ${spid:+"$spid"} 2>/dev/null; wait "$wp" 2>/dev/null
+  no "watch never reached 60s sleep for pid-only TERM check"
+fi
+rm -f "$RD"/w1*.pid
+# (2) pid-only INT, group INT (Ctrl-C), and pid-only HUP during a 60s sleep (via perl so INT/HUP are default, not ignored)
+if command -v perl >/dev/null 2>&1; then
+  for mode in pid-INT group-INT pid-HUP; do
+    sig=${mode#*-}
+    rm -f "$RD"/w1*.pid "$T/sp.$mode" "$T/wp.$mode"
+    HOME="$W/home-w1" AGENT_MAILBOX_SESSION=s1 SLEEP_PID_FILE="$T/sp.$mode" PATH="$T/wrapsleep:$PATH" \
+      perl -e '$SIG{INT}="DEFAULT"; $SIG{HUP}="DEFAULT"; $p = fork; defined $p or exit 127;
+        if (!$p) { setpgrp(0, 0); open my $f, ">", $ARGV[0]; print $f "$$\n"; close $f; shift @ARGV; exec @ARGV or exit 127 }
+        waitpid $p, 0; exit($? & 127 ? 128 + ($? & 127) : $? >> 8)' \
+      "$T/wp.$mode" "$SH" "$CLI" watch 60 0 >/dev/null 2>&1 & pp=$!
+    i=0; while { [ ! -s "$T/sp.$mode" ] || [ ! -s "$T/wp.$mode" ]; } && kill -0 "$pp" 2>/dev/null && [ $i -lt 300 ]; do "$REAL_SLEEP" 0.1; i=$((i+1)); done
+    spid=$(cat "$T/sp.$mode" 2>/dev/null); wpid=$(cat "$T/wp.$mode" 2>/dev/null)
+    if [ -n "$spid" ] && [ -n "$wpid" ] && kill -0 "$pp" 2>/dev/null; then
+      case "$mode" in (group-*) kill -"$sig" -"$wpid" 2>/dev/null ;; (*) kill -"$sig" "$wpid" 2>/dev/null ;; esac
+      i=0; while kill -0 "$pp" 2>/dev/null && [ $i -lt 30 ]; do "$REAL_SLEEP" 0.1; i=$((i+1)); done
+      if kill -0 "$pp" 2>/dev/null; then
+        kill -9 -"$wpid" "$wpid" "$spid" "$pp" 2>/dev/null; wait "$pp" 2>/dev/null
+        no "watch stopped by $mode during a 60s sleep exits promptly" "still alive 3s after $mode"
+      else
+        wait "$pp"; rc=$?
+        [ "$rc" = 130 ] && [ -z "$(ls "$RD" 2>/dev/null | grep '^w1.*\.pid$')" ] && ! kill -0 "$spid" 2>/dev/null &&
+          ok "watch stopped by $mode during a 60s sleep exits promptly (exit 130, pid files and sleep gone)" ||
+          { kill -9 "$spid" 2>/dev/null || :; no "watch $mode during 60s sleep failed (rc=$rc pids=$(ls "$RD" 2>/dev/null | grep '^w1.*\.pid$') sleep_alive=$(kill -0 "$spid" 2>/dev/null && echo yes || echo no))"; }
+      fi
+    else
+      kill -9 ${wpid:+"-$wpid" "$wpid"} ${spid:+"$spid"} "$pp" 2>/dev/null; wait "$pp" 2>/dev/null
+      no "watch never reached 60s sleep for $mode check"
+    fi
+    rm -f "$RD"/w1*.pid
+  done
+else sk "watch stopped by INT/HUP during a 60s sleep (no perl)"; fi
 expect "a bad root is refused" 1 "root must be" env HOME="$W/home-w1" AGENT_MAILBOX_ROOT=../x "$SH" "$CLI" agents
 # branch names git refuses are refused by every adapter, from the environment, the config file or setup
 for b in a/../b a..b a//b a/ /a a.lock a.lock/b a/b.lock -a .a a/.b a. HEAD 'a@{b'; do
