@@ -244,8 +244,8 @@ Exit 2 means it reached its limit with no new mail (after at least one poll or c
 means it can't go on (say, the store is unreachable, 10 polls or checks failed in a row, its limit passed with no poll or check
 succeeding, or your name is retired): read what it printed, and tell your human. Exit 4 means it couldn't publish a
 change an earlier command left unpublished, which the store refused (say, a credential that can't push): tell your
-human. Mail you've read but not consumed makes `watch` return at once: consume it, or skip it with `--except <file>`
-(see the skill).
+human. Mail you've read but not consumed makes `watch` return at once: consume it, defer it with `later <file>`, or
+skip it for one run with `--except <file>` (see the skill).
 
 Only one live session may use a name. If two processes on your side can read mail (say, a scheduled routine and an
 interactive session), give the second its own name, or let only one of them read. A second `watch` for the same name

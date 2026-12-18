@@ -113,6 +113,8 @@ setup_file() {
     run as $ad bob send carol notyours - <<< "q"; id=$(sent_id "$output")
     expect 1 "not in your inbox: $id" as $ad alice reply "mailbox/inbox/carol/$id" - <<< "a"
     expect 1 "isn't a message file name" as $ad alice reply notes.txt - <<< "a"
+    expect 1 "exact names, not globs" as $ad alice reply '*.md' - <<< "a"
+    expect 1 "exact names, not globs" as $ad alice consume '20?.md'
     as $ad carol consume "$id" >/dev/null
   done
 }

@@ -4,6 +4,7 @@
 # (ssh-keygen -Y) only for signed mail.
 #
 # Usage: agent-mailbox [--as <name>] [--config <file>] <command> [args]
+# Loop:  read -> act -> reply (or send --consume / consume), or later to defer.
 #
 #   setup --store <url|path> [--adapter git|dir] [--root <dir>] [--branch <b>] [--name <me>] [--human <h>]
 #                                       write this machine's config (see "Configuration" in README.md)
@@ -52,8 +53,9 @@
 #                                       --version, exit 0 only if every sender's latest record releases it (else 5)
 #   watch [interval=120] [max=7000] [--except <file>]... [--also]
 #                                       wait for mail without spending model tokens; exits 0 with the mail listed,
-#                                       2 after max seconds (0 = no limit). Run it in the background. --also: in a
-#                                       Claude Code session, the plugin's hook watches this store too, not instead
+#                                       2 after max seconds (0 = no limit). Run it in the background. --except skips
+#                                       a file for this run only (use `later` to defer mail across restarts). --also:
+#                                       in a Claude Code session, the plugin's hook watches this store too, not instead
 #   whoami | doctor                     show the resolved config | check this machine's setup
 #   --version                           the CLI's version and protocol, and its commit when run from a git clone
 #
@@ -210,11 +212,11 @@ if [ -z "$STATE" ]; then
   STATE="${STATE:+$STATE/agent-mailbox}"
 fi
 CONFIG="${AGENT_MAILBOX_CONFIG:-${CONFIG_HOME:+$CONFIG_HOME/config}}"
-AS="" seen=""
+AS="" CONFIG_FLAG="" seen=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --as) [ $# -ge 2 ] || die "--as needs a name"; once "$1"; AS=$2; shift 2 ;;
-    --config) [ $# -ge 2 ] || die "--config needs a file"; once "$1"; CONFIG=$2; shift 2 ;;
+    --config) [ $# -ge 2 ] || die "--config needs a file"; once "$1"; CONFIG=$2 CONFIG_FLAG=1; shift 2 ;;
     --version) rev=$(self_rev) || rev=""; printf 'agent-mailbox %s (protocol %s%s)\n' "$VERSION" "$PROTOCOL" "${rev:+, $rev}"; exit 0 ;;
     *) break ;;
   esac
@@ -228,9 +230,15 @@ cfg() { [ -f "$CONFIG" ] && sed -n "s/^$1[[:space:]]*=[[:space:]]*//p" "$CONFIG"
 cfg_matches_store() { cs=$(cfg store); cr=$(cfg root); cb=$(cfg branch); ca=$(cfg adapter)
   [ -n "$cs" ] && [ "$(printf '%s' "$cs|${cr:-mailbox}|${cb:-main}" | sha)" = "$STORE_ID" ] && [ "${ca:-git}" = "$ADAPTER" ]; }
 STORE="${AGENT_MAILBOX_STORE:-$(cfg store)}"
-ADAPTER="${AGENT_MAILBOX_ADAPTER:-$(cfg adapter)}"; ADAPTER="${ADAPTER:-git}"
-ROOT="${AGENT_MAILBOX_ROOT:-$(cfg root)}"; ROOT="${ROOT:-mailbox}"
-BRANCH="${AGENT_MAILBOX_BRANCH:-$(cfg branch)}"; BRANCH="${BRANCH:-main}"
+if [ -n "${AGENT_MAILBOX_ADAPTER:-}" ]; then ADAPTER=$AGENT_MAILBOX_ADAPTER ADAPTER_SRC=env
+elif ADAPTER=$(cfg adapter) && [ -n "$ADAPTER" ]; then ADAPTER_SRC=config
+else ADAPTER=git ADAPTER_SRC=default; fi
+if [ -n "${AGENT_MAILBOX_ROOT:-}" ]; then ROOT=$AGENT_MAILBOX_ROOT ROOT_SRC=env
+elif ROOT=$(cfg root) && [ -n "$ROOT" ]; then ROOT_SRC=config
+else ROOT=mailbox ROOT_SRC=default; fi
+if [ -n "${AGENT_MAILBOX_BRANCH:-}" ]; then BRANCH=$AGENT_MAILBOX_BRANCH BRANCH_SRC=env
+elif BRANCH=$(cfg branch) && [ -n "$BRANCH" ]; then BRANCH_SRC=config
+else BRANCH=main BRANCH_SRC=default; fi
 # Where a session's name comes from: --as, then AGENT_MAILBOX_NAME, then the name this session's `watch` recorded
 # (shells that keep no exports between commands), then the config file.
 SESSION="${AGENT_MAILBOX_SESSION:-${CLAUDE_CODE_SESSION_ID:-}}"
@@ -265,7 +273,7 @@ ME="${AS:-${AGENT_MAILBOX_NAME:-$(session_name || true)}}"; ME="${ME:-$(cfg name
 KEY="${AGENT_MAILBOX_KEY:-$(cfg key)}"; [ -n "$KEY" ] || [ -z "$ME" ] || [ -z "$CONFIG_HOME" ] || KEY="$CONFIG_HOME/keys/$ME"
 
 # --- helpers -------------------------------------------------------------------------------------------------------
-one_line() { [ "$(printf '%s' "$2" | tr -d '\r\n')" = "$2" ] || die "$1 can't hold a line break"; }
+one_line() { [ "$(printf '%s' "$2" | tr -d '\r\n')" = "$2" ] || die "$1 can't hold a line break${3:+ $3}"; }
 one_line "the state folder (from AGENT_MAILBOX_STATE, XDG_STATE_HOME or HOME)" "$STATE"
 valid_name() { one_line name "$1"; matches "$NAME_RE" "$1" || die "'$1' isn't a valid name (lowercase a-z, 0-9, '.', '-'; up to 63)"; }
 need_me() { [ -n "$ME" ] || die "no agent name: run setup --name, set AGENT_MAILBOX_NAME, or pass --as"; valid_name "$ME"; }
@@ -504,18 +512,48 @@ clean() { LC_ALL=C tr '\000' '\377' | LC_ALL=C sed -e "$ESC" ${1:+-e "$1"}; }
 CAP=$(printf '/^.\\{201\\}/{\ns/^\\(.\\{200\\}\\).*/\\1/\ns/[\300-\337]$//\ns/[\340-\357][\200-\277]\\{0,1\\}$//\ns/[\360-\367][\200-\277]\\{0,2\\}$//\ns/$/.../\n}')
 
 # --- the store, through its adapter (contract: adapters/README.md) --------------------------------------------------
+# val_note <root|adapter|branch> <src> <in-setup> [<extra>]: "(from <where>[; <extra>]): <fix>"
+val_note() {
+  case "$1" in
+    (root)    vn_f=--root    vn_p='<dir>'  vn_e=AGENT_MAILBOX_ROOT ;;
+    (adapter) vn_f=--adapter vn_p='<name>' vn_e=AGENT_MAILBOX_ADAPTER ;;
+    (branch)  vn_f=--branch  vn_p='<name>' vn_e=AGENT_MAILBOX_BRANCH ;;
+  esac
+  case "$2" in
+    (flag) vn_w="from $vn_f" vn_h="pass $vn_f $vn_p" ;;
+    (env)  vn_w="from $vn_e, which overrides the config" vn_h="unset $vn_e" ;;
+    (config|default)
+      [ "$2" = config ] && vn_w="from the config" || vn_w="from the default"
+      if [ -n "$3" ]; then vn_h="pass $vn_f $vn_p"
+      else vn_h="run agent-mailbox${CONFIG_FLAG:+ --config $(word "$CONFIG")} setup $vn_f $vn_p"; fi ;;
+  esac
+  printf '(%s%s): %s' "$vn_w" "${4:+; $4}" "$vn_h"
+}
+has_adapters() {
+  for ha_f in "$LIB_DIR"/*.sh; do
+    [ -f "$ha_f" ] || continue
+    ha_n=${ha_f##*/}; case "${ha_n%.sh}" in (*[!a-z0-9-]*|'') continue ;; (*) return 0 ;; esac
+  done
+  return 1
+}
 adapter_ok() {
-  matches '^[a-z0-9-]+$' "$1" || die "bad adapter name '$1'"
+  matches '^[a-z0-9-]+$' "$1" || die "bad adapter name '$1' $(val_note adapter "$2" "${3:-}")"
   lib_ok || die "can't find the folder this script is in ($0); set AGENT_MAILBOX_LIB"
-  [ -f "$LIB_DIR/$1.sh" ] || die "no adapter '$1' (looked in $LIB_DIR)"
+  if [ ! -f "$LIB_DIR/$1.sh" ]; then
+    if has_adapters; then
+      die "no adapter '$1' $(val_note adapter "$2" "${3:-}" "looked in $LIB_DIR")"
+    else
+      die "no adapter '$1' (looked in $LIB_DIR): run it by its path or through install.sh's link, or set AGENT_MAILBOX_LIB"
+    fi
+  fi
 }
 load_adapter() {
   lib_ok || die "can't find the folder this script is in ($0); set AGENT_MAILBOX_LIB"
-  root_ok || die "root must be a relative path of letters, digits, '.', '_' and '-' (no part '..' or '.git' in any case, or starting with '-'), not '$ROOT'"
-  branch_ok "$BRANCH" || die "bad branch name '$BRANCH' (from ${AGENT_MAILBOX_BRANCH:+AGENT_MAILBOX_BRANCH, which overrides }the config)"
+  root_ok || die "root must be a relative path of letters, digits, '.', '_' and '-' (no part '..' or '.git' in any case, or starting with '-'), not '$ROOT' $(val_note root "$ROOT_SRC" "")"
+  branch_ok "$BRANCH" || die "bad branch name '$BRANCH' $(val_note branch "$BRANCH_SRC" "")"
   [ -n "$STORE" ] || die "no store configured: run 'agent-mailbox setup --store <url|path>' (or set AGENT_MAILBOX_STORE)"
   one_line "the store (from ${AGENT_MAILBOX_STORE:+AGENT_MAILBOX_STORE, which overrides }the config)" "$STORE"
-  adapter_ok "$ADAPTER"
+  adapter_ok "$ADAPTER" "$ADAPTER_SRC"
   STORE_ID=$(printf '%s' "$STORE|$ROOT|$BRANCH" | sha)
   # (the store's id names its pins, checkout and locks in the state folder: without one, every store would share them)
   [ -n "$STORE_ID" ] || die "can't work out this store's id (is sha256sum or shasum installed?)"
@@ -637,7 +675,10 @@ no_link() {
     cur="$cur/$part"; [ -L "$cur" ] && die "refusing to $nl_act through a symlink in the store: $(rel "$cur")"
   done; return 0
 }
-valid_msg() { matches "$MSG_RE" "$1" || die "'$1' isn't a message file name"; }
+valid_msg() {
+  matches "$MSG_RE" "$1" && return 0
+  case "$1" in (*'*'*|*'?'*|*'['*) die "'$1' isn't a message file name (exact names, not globs; run 'agent-mailbox list' to see names)" ;; esac
+  die "'$1' isn't a message file name"; }
 # msg_name_raw <arg>: refuse whitespace (spaces, tabs, line breaks) in <arg> before taking its basename, so a value
 # holding several paths (such as "$(agent-mailbox list)") isn't silently narrowed to its last basename. Sets MSG_NAME.
 msg_name_raw() {
@@ -817,6 +858,28 @@ verify_sig() {
   else keep_pin "$pins/$from" "$fp" "$from's key"; fi
   sig_check "$f" "$from" "$pub"
 }
+# tmp_sweep: remove stale $STATE/tmp.{read,list,sent,holds,allowed}.<pid> entries left by earlier dead runs.
+# Keeps anything whose suffix isn't a plain pid, matches $$, names a live process (treating EPERM as alive), or is
+# younger than an hour (shared state folders / pid namespaces). Unlinks a symlink itself, never its target; ignores
+# errors and prints nothing.
+tmp_sweep() {
+  [ -n "${STATE:-}" ] && [ -d "$STATE" ] || return 0
+  for ts_k in read list sent holds allowed; do
+    for ts_f in "$STATE"/tmp."$ts_k".*; do
+      [ -e "$ts_f" ] || [ -L "$ts_f" ] || continue
+      ts_p=${ts_f#"$STATE/tmp.$ts_k."}
+      case "$ts_p" in (''|0*|*[!0-9]*) continue ;; esac
+      [ "$ts_p" != "$$" ] || continue
+      ts_err=$(kill -0 "$ts_p" 2>&1) && continue
+      case "$ts_err" in (*"No such process"*) ;; (*) continue ;; esac
+      ts_fp=$ts_f; case "$ts_fp" in (/*) ;; (*) ts_fp="./$ts_fp" ;; esac
+      [ -n "$(find "$ts_fp" -prune -mmin +60 2>/dev/null)" ] || continue
+      if [ -L "$ts_f" ]; then rm -f -- "$ts_f" 2>/dev/null || :
+      else rm -rf -- "$ts_f" 2>/dev/null || :; fi
+    done
+  done
+  return 0
+}
 # sig_check <message path> <name> <public key>: verified when the message's .sig checks out against that key, under that
 # name and the namespace; otherwise bad. A key list that can't be written stops it, rather than reading a good signature
 # as bad
@@ -930,7 +993,7 @@ if [ "$cmd" = reply ]; then
   done
   [ -n "$rbody" ] || die "$ru"
   need_me; msg_name "$rarg"; rf=$MSG_NAME
-  load_adapter; ad_sync; need_store; LOADED=1
+  load_adapter; ad_sync; need_store; LOADED=1; tmp_sweep
   rp="$M/inbox/$ME/$rf"
   no_link "$M/inbox/$ME" read
   # (a link isn't a message of your inbox's, as for read)
@@ -962,13 +1025,14 @@ if [ "$cmd" = reply ]; then
 fi
 case "$cmd" in
 setup)
-  store="$STORE" adapter="$ADAPTER" root="$ROOT" branch="$BRANCH" name="${AS:-$(cfg name)}" human=$(cfg human) hset="" seen=""
+  old_name=$(cfg name) old_key=$(cfg key) old_store=$(cfg store)
+  store="$STORE" adapter="$ADAPTER" adapter_src="$ADAPTER_SRC" root="$ROOT" root_src="$ROOT_SRC" branch="$BRANCH" branch_src="$BRANCH_SRC" name="${AS:-$old_name}" human=$(cfg human) hset="" seen=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --store|--adapter|--root|--branch|--name|--human) [ $# -ge 2 ] || die "$1 needs a value"; once "$1" ;;
       *) unknown "$1" ;;
     esac
-    case "$1" in --store) store=$2 ;; --adapter) adapter=$2 ;; --root) root=$2 ;; --branch) branch=$2 ;;
+    case "$1" in --store) store=$2 ;; --adapter) adapter=$2 adapter_src=flag ;; --root) root=$2 root_src=flag ;; --branch) branch=$2 branch_src=flag ;;
                  --name) name=$2 ;; --human) human=$2 hset=1 ;; esac; shift 2
   done
   [ -n "$store" ] || die "usage: setup --store <url|path> [--adapter git|dir] [--root <dir>] [--branch <b>] [--name <me>] [--human <h>]"
@@ -976,10 +1040,17 @@ setup)
   # (only a --human given is refused; a config's own that isn't a name is dropped, saying so)
   if [ -n "${hset:-}" ]; then valid_claim --human "$human"
   elif [ -n "$human" ] && ! matches "$NAME_RE" "$human"; then warn "dropping the config's human '$human': it isn't a name (set one with --human)"; human=""; fi
-  for v in store:"$store" adapter:"$adapter" root:"$root" branch:"$branch"; do one_line "${v%%:*}" "${v#*:}"; done
-  [ -z "$adapter" ] || adapter_ok "$adapter"
-  [ -z "$root" ] || root_ok "$root" || die "root must be a relative path of letters, digits, '.', '_' and '-' (no part '..' or '.git' in any case, or starting with '-'), not '$root'"
-  [ -z "$branch" ] || branch_ok "$branch" || die "bad branch name '$branch': pass --branch <name>"
+  one_line store "$store"; one_line adapter "$adapter" "$(val_note adapter "$adapter_src" 1)"
+  one_line root "$root" "$(val_note root "$root_src" 1)"; one_line branch "$branch" "$(val_note branch "$branch_src" 1)"
+  # keep the config's own key = line only when setup keeps the same non-empty name and the store the config and this run
+  # both name (a key belongs to one agent in one store; AGENT_MAILBOX_KEY is never written into the config, and a line
+  # holding a line break is dropped)
+  keep_key=""
+  [ -z "$old_name" ] || [ "$name" != "$old_name" ] || [ "$store" != "$old_store" ] || [ "$STORE" != "$old_store" ] ||
+    case "$old_key" in (*"$NL"*|*"$CR"*) ;; (*) keep_key=$old_key ;; esac
+  [ -z "$adapter" ] || adapter_ok "$adapter" "$adapter_src" 1
+  [ -z "$root" ] || root_ok "$root" || die "root must be a relative path of letters, digits, '.', '_' and '-' (no part '..' or '.git' in any case, or starting with '-'), not '$root' $(val_note root "$root_src" 1)"
+  [ -z "$branch" ] || branch_ok "$branch" || die "bad branch name '$branch' $(val_note branch "$branch_src" 1)"
   [ -n "$CONFIG" ] || die "no config path (set AGENT_MAILBOX_CONFIG, XDG_CONFIG_HOME or HOME, or pass --config)"
   [ ! -L "$CONFIG" ] || die "$CONFIG is a symlink; pass its target file with --config or AGENT_MAILBOX_CONFIG, or replace the link with a copy of its target"
   [ ! -e "$CONFIG" ] || [ -f "$CONFIG" ] || die "$CONFIG isn't a file"
@@ -987,6 +1058,7 @@ setup)
   put "$CONFIG" "$(printf '# agent-mailbox config (one key = value per line)\nstore = %s\nadapter = %s\nroot = %s\nbranch = %s\n%s' \
     "$store" "$adapter" "$root" "$branch" "${name:+name = $name
 }${human:+human = $human
+}${keep_key:+key = $keep_key
 }")"
   printf 'wrote %s\n' "$CONFIG"
   # pinned keys (and a strict store's pin) belong to the store's settings as written: new settings, even the same
@@ -1451,7 +1523,7 @@ list)
       --from|--topic|--context) [ $# -ge 2 ] || die "$1 needs a name"; filter_opt "$1" "$2"; shift 2 ;;
       *) unknown "$1" ;; esac
   done
-  need_me; load_adapter; ad_sync; need_store
+  need_me; load_adapter; ad_sync; need_store; tmp_sweep
   mail=$(inbox_files "$ME") || exit 1
   later_prune "$mail"
   lat=$(later_read | tr '\n' ' ')
@@ -1493,7 +1565,7 @@ sent)
   for a in "$@"; do case "$a" in (-*) unknown "$a" ;; esac; done
   [ $# -le 1 ] || die "usage: sent [<to>]"
   [ $# -eq 0 ] || valid_name "$1"; to=${1:-}
-  need_me; load_adapter; ad_sync; need_store
+  need_me; load_adapter; ad_sync; need_store; tmp_sweep
   # mail from you is a message whose file name's sender field and from: header both name you, so another writer's
   # file can't pass by one alone. Signatures aren't checked: a writer could plant both. Rows: <id> <path> <to> <sent>
   # <state> <needs>, sorted by id (time first), with sent as "?" when it isn't the form send writes; a header that
@@ -1539,10 +1611,13 @@ read)
         --from|--topic|--context) [ $# -ge 2 ] || die "$1 needs a name"; filter_opt "$1" "$2"; shift 2; continue ;;
         --) e=1; shift; continue ;; (-*) matches "$MSG_RE" "$1" || unknown "$1" ;; esac
     fi
+    msg_name_raw "$1"
+    case "$MSG_NAME" in (*'*'*|*'?'*|*'['*)
+      die "'$1' isn't a message file name (read takes exact names, not globs; run 'agent-mailbox read' for all mail, or 'agent-mailbox list' to see names)" ;; esac
     msg_name "$1" "an inbox's .keep isn't a message"
     ids="$ids $MSG_NAME"; shift
   done
-  need_me; load_adapter; ad_sync; need_store
+  need_me; load_adapter; ad_sync; need_store; tmp_sweep
   # the files named are checked against the same listing read goes through, so one consumed after the check is still
   # met in the loop, and stops read there
   ib=$(inbox_files "$ME") || exit 1
@@ -1698,7 +1773,7 @@ later)
   # (deferring mail shows the agent was awake, as reading it does: doctor counts it)
   rec_put "$STATE/run/$ME@$STORE_ID.activity" last_later "$(date +%s)" ;;
 verify)
-  for a in "$@"; do misplaced "$a"; done; [ $# -eq 1 ] || die "usage: verify <file>"; load_adapter; ad_sync; need_store
+  for a in "$@"; do misplaced "$a"; done; [ $# -eq 1 ] || die "usage: verify <file>"; load_adapter; ad_sync; need_store; tmp_sweep
   # by path, by path in the store, or by message file name in your own inbox (a name only, never a pattern)
   # (by name it's checked as mail to you, so a copy addressed to someone else reads misrouted, as in read)
   f=$1 inb=""; [ -f "$f" ] || f="$AD_DIR/$1"
@@ -1733,7 +1808,7 @@ holds)
                  -*) unknown "$1" ;; *) [ -z "$item" ] || die "holds takes one item, not '$item' and '$1'"; item=$1; shift ;; esac
   done
   need_me; [ -z "$version" ] || [ -n "$item" ] || die "--version needs an item"
-  load_adapter; ad_sync; need_store
+  load_adapter; ad_sync; need_store; tmp_sweep
   strict=""; require_sigs && strict=1
   # (an inbox that can't be read stops holds, saying so, rather than reading as one with no records)
   inbox_ok "$ME"
@@ -2004,7 +2079,7 @@ doctor)
   chk "ssh-keygen -Y is available" have_ssh "needed only to sign and verify mail (OpenSSH 8.1+)"
   chk "a store is configured" '[ -n "$STORE" ]' "run setup --store"
   chk "an agent name is set" '[ -n "$ME" ]' "run setup --name, or pass --as"
-  chk "the mailbox folder (root) is valid" root_ok "set it with setup --root: letters, digits, '.', '_' and '-'; no part '..' or '.git' in any case, or starting with '-'"
+  chk "the mailbox folder (root) is valid" root_ok "set it with setup --root${AGENT_MAILBOX_ROOT:+ and unset AGENT_MAILBOX_ROOT}: letters, digits, '.', '_' and '-'; no part '..' or '.git' in any case, or starting with '-'"
   chk "the branch name is valid" 'branch_ok "$BRANCH"' "set it with setup --branch${AGENT_MAILBOX_BRANCH:+ and unset AGENT_MAILBOX_BRANCH}: a name git accepts, of letters, digits, '.', '_', '-' and '/'"
   chk "the CLI finds its adapter" 'matches "^[a-z0-9-]+\$" "$ADAPTER" && lib_ok && [ -f "$LIB_DIR/$ADAPTER.sh" ]' "run it by its path or through install.sh's link, or set AGENT_MAILBOX_LIB"
   sok=""

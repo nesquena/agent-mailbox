@@ -130,6 +130,16 @@ mailbox/inbox/bob/20200101T000004Z-carol-notes.md from carol topic notes age ?"
   expect 1 "unknown option -x" as bob read -x
 }
 
+@test "read <glob> refuses a pattern and points at bare read and list" {
+  expect 1 "read takes exact names, not globs; run 'agent-mailbox read' for all mail, or 'agent-mailbox list'" as bob read '*.md'
+  expect 1 "read takes exact names, not globs; run 'agent-mailbox read' for all mail, or 'agent-mailbox list'" as bob read '2026?.md'
+  expect 1 "read takes exact names, not globs; run 'agent-mailbox read' for all mail, or 'agent-mailbox list'" as bob read 'mailbox/inbox/bob/*.md'
+  expect 1 "read takes exact names, not globs; run 'agent-mailbox read' for all mail, or 'agent-mailbox list'" as bob read -- '[a-z]*.md'
+  expect 1 "read takes exact names, not globs; run 'agent-mailbox read' for all mail, or 'agent-mailbox list'" as bob read 'a[1].md'
+  # brackets or ? in a parent directory prefix don't trip the glob check when the message basename is valid
+  expect 0 "^hi$" as bob read "/tmp/store[1]?x/mailbox/inbox/bob/20200101T000001Z-alice-review.md"
+}
+
 @test "read takes a file name starting with - as a file, and anything after --" {
   cp "$T/store/mailbox/inbox/bob/20200101T000001Z-alice-review.md" "$T/store/mailbox/inbox/bob/-dash.md"
   run as bob read -dash.md

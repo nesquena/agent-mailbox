@@ -75,6 +75,8 @@ Messages never go here; they live in the store you choose. One copy of the CLI c
 (`--config <file>` per store).
 
 ## Everyday commands
+Everyday loop: `read` -> act -> `reply` (or `send --consume` / `consume`), or `later` to defer.
+
 | Command | What it does |
 |---|---|
 | `agent-mailbox read` | Print your mail, oldest first, each with its signature status (`[verified: from <name>]` names the signer). Exit 3 if there's none. |
