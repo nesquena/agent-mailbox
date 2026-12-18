@@ -6480,7 +6480,7 @@ if up "$R1/pid"; then
   else
     rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid "$R1/pid" "$R1/claiming" "$R1"/deadline*
     out=$(rewake r1 RHOOK="$PH" AGENT_MAILBOX_REWAKE_MAX=60); rc=$?
-    [ "$rc" = 2 ] && printf '%s\n' "$out" | grep -q 'reached its daily limit; it starts again' &&
+    [ "$rc" = 2 ] && printf '%s\n' "$out" | grep -q 'reached its daily limit; nothing to do: end this turn and a new watcher starts' &&
       [ ! -e "$R1/claiming" ] && [ ! -e "$R1/pid" ] &&
       ok "a TERM after note last on the loop-top daily-limit branch still exits 2 with the daily-limit note" ||
       no "a TERM on the loop-top daily-limit branch broke the wake (exit $rc)" "$out | $(ls "$R1")"
@@ -6623,11 +6623,11 @@ hangrun() { (RWMAX=$1 fk FAKEHANG="99$$" AGENT_MAILBOX_REWAKE_CHECK=2 CCOUT="$T/
 # (once more with a 4 s limit, its deadline then 7 s out, only if no hang started and the hook said the day was out:
 # its own start, on a loaded machine, used up the 2 s before any watcher ran)
 hl=2; hangrun $hl
-if [ "$sawh $rc" = "0 2" ] && grep -q "daily limit; it starts again" "$T/bg.out"; then hl=4; hangrun $hl; fi
+if [ "$sawh $rc" = "0 2" ] && grep -q "daily limit; nothing to do" "$T/bg.out"; then hl=4; hangrun $hl; fi
 if [ -z "$rc" ]; then no "a watch that hangs ends at the hook's deadline, with the daily note" "still running after 60 s"
 else
   # (the hang must have started: the hook prints the same note when its day ran out before any watcher did)
-  case "$sawh $rc $(cat "$T/bg.out")" in ("1 2 "*"reached its daily limit; it starts again at this turn's end."*)
+  case "$sawh $rc $(cat "$T/bg.out")" in ("1 2 "*"reached its daily limit; nothing to do: end this turn and a new watcher starts."*)
       ok "a watch that hangs ends at the hook's deadline, with the daily note" ;;
     (*) no "a watch that hangs ends at the hook's deadline, with the daily note" "hang seen: $sawh; limit ${hl}s; exit $rc: $(cat "$T/bg.out")" ;; esac
   # (the deadline is the limit, an interval and the 2 s check out: a watchdog that slept a 15 s check past it would
@@ -7314,7 +7314,7 @@ mv "$C1" "$C1.off"
 out=$(rewake r9 AGENT_MAILBOX_REWAKE_INTERVAL=3 AGENT_MAILBOX_REWAKE_MAX=2); rc=$?
 mv "$C1.off" "$C1"; mv "$C2.off" "$C2"
 rm -f "$RS/rewake/rw/r9@$S1/error" "$RS/rewake/rw/r9@$S2/error"
-[ "$rc" = 2 ] && printf '%s\n' "$out" | grep -q "reached its daily limit; it starts again at this turn's end" &&
+[ "$rc" = 2 ] && printf '%s\n' "$out" | grep -q "reached its daily limit; nothing to do: end this turn and a new watcher starts" &&
   ok "a multi-store hook hitting the top-of-loop limit check exits 2 with the daily-limit notice" ||
   no "a multi-store hook hitting the top-of-loop limit check didn't exit 2 with the notice (exit $rc)" "$out"
 # multi-store still-failing daily limit: two stores both fail slowly past max (via $P2 FAKEHANG, after recording the
@@ -7325,7 +7325,7 @@ rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid "$RS/rewake/rw/r9@$S1/pid" "$RS/rewake
 cp "$RS/rewake/rw/r9@$S1/error" "$RS/rewake/rw/r9@$S2/error" 2>/dev/null || cp "$RS/rewake/rw/r9@$S2/error" "$RS/rewake/rw/r9@$S1/error" 2>/dev/null || :
 for _m in 2:4 15:17; do
   out=$(RWMAX=${_m%:*} rewake r9 RHOOK="$P2/hooks/claude-rewake.sh" FAKEERR="$T/fakeerr" FAKEN="$T/faken" FAKEHANG=${_m#*:}); rc=$?
-  case "$out" in (*"daily limit; it starts again"*) ;; (*) break ;; esac
+  case "$out" in (*"daily limit; nothing to do"*) ;; (*) break ;; esac
 done
 rm -f "$RS/rewake/rw/r9@$S1/error" "$RS/rewake/rw/r9@$S2/error"
 [ "$rc" = 2 ] && printf '%s\n' "$out" | grep -q "daily limit, still failing" &&
@@ -7343,7 +7343,7 @@ if up "$RS/rewake/rw/r9@$S1/pid" && up "$RS/rewake/rw/r9@$S2/pid"; then
   : > "$RS/rewake/rw/r9@$S2/deadline.$p2"
   kill -TERM "$p1" "$p2" 2>/dev/null
   wait "$bg"; rc=$?
-  [ "$rc" = 2 ] && grep -q "reached its daily limit; it starts again at this turn's end" "$T/dl.out" &&
+  [ "$rc" = 2 ] && grep -q "reached its daily limit; nothing to do: end this turn and a new watcher starts" "$T/dl.out" &&
     ok "a multi-store hook stopped by its deadline file exits 2 with the daily-limit notice" ||
     no "a multi-store hook stopped by its deadline file didn't exit 2 with the notice (exit $rc)" "$(cat "$T/dl.out")"
 else
@@ -7535,6 +7535,312 @@ r=$(RWMAX=15 time_cap 45 rewake r-lat 2>&1); rc=$?
   ok "later --undo restores the wake in claude-rewake.sh" ||
   no "later --undo didn't restore wake in claude-rewake.sh (exit $rc)" "$r"
 as rw consume "$lat1" >/dev/null 2>&1
+# turn takeover (t94): a later turn's hook silently takes over once the running hook is past AGENT_MAILBOX_REWAKE_REFRESH,
+# refreshing the daily budget; before the threshold it steps aside; a hook past commit_wake is never stopped; mail
+# arriving during hand-off wakes once; multi-store hands off cleanly; a stopped old hook or watcher still hands off
+# without leaving the session unwatched; a stale child pid not parented by the old hook is never touched
+rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid "$R1/pid" "$R1/started" "$R1"/committed.*
+for f in $(as rw list 2>/dev/null | sed 's#.*/##'); do as rw consume "$f" >/dev/null 2>&1; done
+rm -f "$R1/woke" "$R1/last" "$R1/declined"
+# (1) reworded daily-limit wake tells the agent there is nothing to do
+expect "daily-limit wake tells the agent nothing to do except end the turn" 2 \
+  "reached its daily limit with no new mail; nothing to do: end this turn and a new watcher starts\." \
+  rewake r1 AGENT_MAILBOX_REWAKE_MAX=3
+# (2) before the refresh threshold, a later turn's hook still steps aside and leaves the running hook untouched
+rm -f "$R1/pid" "$R1/started" "$RS/run/rw.pid" "$RS/run/rw@"*.pid
+: > "$T/to-pre.out"; rewake r1 AGENT_MAILBOX_REWAKE_MAX=60 AGENT_MAILBOX_REWAKE_REFRESH=60 CCOUT="$T/to-pre.out" & bg_pre=$!
+if up "$R1/pid"; then
+  pa=$(cut -d' ' -f1 "$R1/pid" 2>/dev/null)
+  r_pre=$(rewake r1 AGENT_MAILBOX_REWAKE_MAX=60 AGENT_MAILBOX_REWAKE_REFRESH=60 2>&1); rc_pre=$?
+  pb=$(cut -d' ' -f1 "$R1/pid" 2>/dev/null)
+  [ "$rc_pre" = 0 ] && [ -z "$r_pre" ] && [ "$pb" = "$pa" ] && kill -0 "$pa" 2>/dev/null &&
+    ok "before the refresh threshold, a later turn's hook steps aside and keeps the running hook" ||
+    no "before the refresh threshold, a later turn's hook didn't step aside (rc=$rc_pre pa=$pa pb=$pb)" "$r_pre"
+  kill -TERM "$pa" 2>/dev/null; wait "$bg_pre" 2>/dev/null
+else
+  kill -TERM "$bg_pre" 2>/dev/null; wait "$bg_pre" 2>/dev/null
+  no "hook never started for before-threshold takeover check"
+fi
+rm -f "$R1/pid" "$R1/started" "$RS/run/rw.pid" "$RS/run/rw@"*.pid
+# (3) after the refresh threshold (backdated started, large MAX), a later turn's hook stops the old hook silently,
+# takes over with a fresh budget/started epoch, removes the old watcher, and wakes on new mail
+: > "$T/to1-a.out"; : > "$T/to1-b.out"
+rewake r1 AGENT_MAILBOX_REWAKE_MAX=60 AGENT_MAILBOX_REWAKE_REFRESH=10 CCOUT="$T/to1-a.out" & bg_a=$!
+if up "$R1/pid"; then
+  pa=$(cut -d' ' -f1 "$R1/pid" 2>/dev/null)
+  i=0; while [ ! -s "$R1/child" ] && [ $i -lt 30 ]; do sleep 0.1 2>/dev/null || sleep 1; i=$((i+1)); done
+  wa=$(cat "$R1/child" 2>/dev/null)
+  t_b=$(date +%s)
+  printf '%s %s\n' "$pa" "$((t_b - 30))" > "$R1/started"
+  rewake r1 AGENT_MAILBOX_REWAKE_MAX=60 AGENT_MAILBOX_REWAKE_REFRESH=10 CCOUT="$T/to1-b.out" & bg_b=$!
+  wait "$bg_a"; rc_a=$?
+  [ "$rc_a" = 0 ] && [ ! -s "$T/to1-a.out" ] &&
+    ok "after the refresh threshold, the old hook exits 0 silently on hand-off" ||
+    no "old hook didn't exit 0 silently on hand-off (rc=$rc_a)" "$(cat "$T/to1-a.out")"
+  pb=""
+  i=0; while [ $i -lt 50 ]; do
+    pb=$(cut -d' ' -f1 "$R1/pid" 2>/dev/null)
+    [ -n "$pb" ] && [ "$pb" != "$pa" ] && kill -0 "$pb" 2>/dev/null && break
+    sleep 0.1 2>/dev/null || sleep 1; i=$((i+1))
+  done
+  st_b=$(cat "$R1/started" 2>/dev/null); st_bp=${st_b%% *}; st_bt=${st_b#* }
+  [ -n "$pb" ] && [ "$pb" != "$pa" ] && kill -0 "$pb" 2>/dev/null &&
+    [ "$st_bp" = "$pb" ] && [ "${st_bt:-0}" -ge "$t_b" ] &&
+    { [ -z "$wa" ] || ! kill -0 "$wa" 2>/dev/null; } &&
+    ok "the new hook takes over the lock with a fresh start epoch and the old watcher is gone" ||
+    no "new hook didn't take over cleanly (pa=$pa pb=$pb st=$st_b wa=$wa)" "$(cat "$R1/pid" 2>/dev/null; cat "$T/to1-b.out")"
+  echo hi | as rx send rw rw-to1 - >/dev/null 2>&1
+  wait "$bg_b"; rc_b=$?
+  [ "$rc_b" = 2 ] && grep -q "1 new message" "$T/to1-b.out" && grep -q rw-to1 "$R1/woke" &&
+    ok "and the replacement hook wakes on new mail" ||
+    no "replacement hook didn't wake on rw-to1 (rc=$rc_b)" "$(cat "$T/to1-b.out")"
+  as rw consume "$(as rw list | grep rw-to1)" >/dev/null 2>&1
+else
+  kill -TERM "$bg_a" 2>/dev/null; wait "$bg_a" 2>/dev/null
+  no "hook never started for after-threshold takeover check"
+fi
+rm -f "$R1/pid" "$R1/started" "$R1/woke" "$R1"/committed.* "$RS/run/rw.pid" "$RS/run/rw@"*.pid
+# (4) mail arriving during hand-off wakes the session exactly once
+: > "$T/to2-a.out"; : > "$T/to2-b.out"
+rewake r1 AGENT_MAILBOX_REWAKE_MAX=60 AGENT_MAILBOX_REWAKE_REFRESH=10 CCOUT="$T/to2-a.out" & bg_a=$!
+if up "$R1/pid"; then
+  pa=$(cut -d' ' -f1 "$R1/pid" 2>/dev/null)
+  printf '%s %s\n' "$pa" "$(( $(date +%s) - 30 ))" > "$R1/started"
+  echo hi | as rx send rw rw-to2 - >/dev/null 2>&1 & s_pid=$!
+  rewake r1 AGENT_MAILBOX_REWAKE_MAX=60 AGENT_MAILBOX_REWAKE_REFRESH=10 CCOUT="$T/to2-b.out" & bg_b=$!
+  wait "$s_pid" 2>/dev/null
+  i=0; while [ $i -lt 150 ]; do
+    if ! kill -0 "$bg_a" 2>/dev/null && ! kill -0 "$bg_b" 2>/dev/null; then break; fi
+    if grep -q "1 new message" "$T/to2-a.out" "$T/to2-b.out" 2>/dev/null; then sleep 1; break; fi
+    sleep 0.1 2>/dev/null || sleep 1; i=$((i+1))
+  done
+  if kill -0 "$bg_a" 2>/dev/null || kill -0 "$bg_b" 2>/dev/null; then
+    p_left=$(cut -d' ' -f1 "$R1/pid" 2>/dev/null)
+    [ -z "$p_left" ] || kill -TERM "$p_left" 2>/dev/null
+  fi
+  wait "$bg_a"; rc_a=$?; wait "$bg_b"; rc_b=$?
+  w_cnt=0
+  [ "$rc_a" = 2 ] && grep -q "1 new message" "$T/to2-a.out" && w_cnt=$((w_cnt+1))
+  [ "$rc_b" = 2 ] && grep -q "1 new message" "$T/to2-b.out" && w_cnt=$((w_cnt+1))
+  [ "$w_cnt" = 1 ] && { [ "$rc_a" = 0 ] || [ "$rc_b" = 0 ]; } &&
+    ok "mail arriving during hand-off wakes the session exactly once" ||
+    no "mail arriving during hand-off didn't wake exactly once (rc_a=$rc_a rc_b=$rc_b wakes=$w_cnt)" "a=[$(cat "$T/to2-a.out")] b=[$(cat "$T/to2-b.out")]"
+  as rw consume "$(as rw list | grep rw-to2)" >/dev/null 2>&1
+else
+  kill -TERM "$bg_a" 2>/dev/null; wait "$bg_a" 2>/dev/null
+  no "hook never started for mail-during-handoff check"
+fi
+rm -f "$R1/pid" "$R1/started" "$R1/woke" "$R1"/committed.* "$RS/run/rw.pid" "$RS/run/rw@"*.pid
+# (5) a hook already past commit_wake is never stopped by a later turn's hook, and its wake still arrives
+awk '
+  /^    0\)/ { in0=1 }
+  in0 && /^      commit_wake$/ { print; print "      [ -z \"${PAUSE_COMMIT:-}\" ] || sleep \"$PAUSE_COMMIT\""; in0=0; next }
+  { print }
+' "$P/hooks/claude-rewake.sh" > "$PH"
+if [ "$(grep -c 'PAUSE_COMMIT' "$PH")" != 1 ]; then
+  no "hook copy for commit_wake hand-off check has its pause in place" "$(grep -n PAUSE_COMMIT "$PH")"
+else
+  : > "$T/to3-a.out"
+  echo hi | as rx send rw rw-to3 - >/dev/null 2>&1
+  rewake r1 RHOOK="$PH" PAUSE_COMMIT=2 AGENT_MAILBOX_REWAKE_MAX=60 AGENT_MAILBOX_REWAKE_REFRESH=10 CCOUT="$T/to3-a.out" & bg_a=$!
+  i=0; while [ -z "$(ls "$R1"/committed.* 2>/dev/null)" ] && kill -0 "$bg_a" 2>/dev/null && [ $i -lt 100 ]; do
+    sleep 0.1 2>/dev/null || sleep 1; i=$((i+1))
+  done
+  pa=$(cut -d' ' -f1 "$R1/pid" 2>/dev/null)
+  if [ -n "$pa" ] && [ -f "$R1/committed.$pa" ]; then
+    printf '%s %s\n' "$pa" "$(( $(date +%s) - 30 ))" > "$R1/started"
+    r_b=$(rewake r1 AGENT_MAILBOX_REWAKE_MAX=60 AGENT_MAILBOX_REWAKE_REFRESH=10 2>&1); rc_b=$?
+    wait "$bg_a"; rc_a=$?
+    [ "$rc_b" = 0 ] && [ -z "$r_b" ] && [ "$rc_a" = 2 ] && grep -q "1 new message" "$T/to3-a.out" && grep -q rw-to3 "$R1/woke" &&
+      ok "a hook past commit_wake is not stopped by a later turn's hook and delivers its wake" ||
+      no "a hook past commit_wake was disrupted by hand-off (rc_a=$rc_a rc_b=$rc_b)" "a=[$(cat "$T/to3-a.out")] b=[$r_b]"
+  else
+    kill -TERM "$bg_a" 2>/dev/null; wait "$bg_a" 2>/dev/null
+    no "hook A never reached commit_wake for hand-off check" "$(ls "$R1" 2>/dev/null; cat "$T/to3-a.out")"
+  fi
+  as rw consume "$(as rw list | grep rw-to3)" >/dev/null 2>&1
+fi
+rm -f "$R1/pid" "$R1/started" "$R1/woke" "$R1"/committed.* "$RS/run/rw.pid" "$RS/run/rw@"*.pid
+# (6) multi-store (r-ss2): after the refresh threshold (backdated started), a second parent hands off both stores cleanly
+for f in $(as rw list 2>/dev/null | sed 's#.*/##'); do as rw consume "$f" >/dev/null 2>&1; done
+for f in $(am2 list 2>/dev/null | sed 's#.*/##'); do am2 consume "$f" >/dev/null 2>&1; done
+rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid \
+  "$RS/rewake/rw/r-ss2@$S1/pid" "$RS/rewake/rw/r-ss2@$S1/started" "$RS/rewake/rw/r-ss2@$S1/woke" "$RS/rewake/rw/r-ss2@$S1"/committed.* \
+  "$RS/rewake/rw/r-ss2@$S2/pid" "$RS/rewake/rw/r-ss2@$S2/started" "$RS/rewake/rw/r-ss2@$S2/woke" "$RS/rewake/rw/r-ss2@$S2"/committed.*
+: > "$T/to-ms-a.out"; : > "$T/to-ms-b.out"
+rewake r-ss2 AGENT_MAILBOX_REWAKE_MAX=60 AGENT_MAILBOX_REWAKE_REFRESH=10 CCOUT="$T/to-ms-a.out" & bg_m1=$!
+if up "$RS/rewake/rw/r-ss2@$S1/pid" && up "$RS/rewake/rw/r-ss2@$S2/pid"; then
+  p1=$(cut -d' ' -f1 "$RS/rewake/rw/r-ss2@$S1/pid" 2>/dev/null)
+  p2=$(cut -d' ' -f1 "$RS/rewake/rw/r-ss2@$S2/pid" 2>/dev/null)
+  t_ms=$(( $(date +%s) - 30 ))
+  printf '%s %s\n' "$p1" "$t_ms" > "$RS/rewake/rw/r-ss2@$S1/started"
+  printf '%s %s\n' "$p2" "$t_ms" > "$RS/rewake/rw/r-ss2@$S2/started"
+  rewake r-ss2 AGENT_MAILBOX_REWAKE_MAX=60 AGENT_MAILBOX_REWAKE_REFRESH=10 CCOUT="$T/to-ms-b.out" & bg_m2=$!
+  wait "$bg_m1"; rc_m1=$?
+  [ "$rc_m1" = 0 ] && [ ! -s "$T/to-ms-a.out" ] &&
+    ok "multi-store: the old parent exits 0 silently after both stores hand off" ||
+    no "multi-store: old parent didn't exit 0 silently on hand-off (rc=$rc_m1)" "$(cat "$T/to-ms-a.out")"
+  q1=""; q2=""
+  i=0; while [ $i -lt 50 ]; do
+    q1=$(cut -d' ' -f1 "$RS/rewake/rw/r-ss2@$S1/pid" 2>/dev/null)
+    q2=$(cut -d' ' -f1 "$RS/rewake/rw/r-ss2@$S2/pid" 2>/dev/null)
+    [ -n "$q1" ] && [ "$q1" != "$p1" ] && kill -0 "$q1" 2>/dev/null &&
+      [ -n "$q2" ] && [ "$q2" != "$p2" ] && kill -0 "$q2" 2>/dev/null && break
+    sleep 0.1 2>/dev/null || sleep 1; i=$((i+1))
+  done
+  [ -n "$q1" ] && [ "$q1" != "$p1" ] && [ -n "$q2" ] && [ "$q2" != "$p2" ] &&
+    ok "multi-store: both stores now run under the new parent's hooks" ||
+    no "multi-store: both stores didn't get new hooks (p1=$p1 q1=$q1 p2=$p2 q2=$q2)" "$(cat "$T/to-ms-b.out")"
+  echo hi | as rz send rw rz-to-ms - >/dev/null 2>&1
+  wait "$bg_m2"; rc_m2=$?
+  [ "$rc_m2" = 2 ] && grep -q "new mail for rw" "$T/to-ms-b.out" && grep -q rz-to-ms "$RS/rewake/rw/r-ss2@$S2/woke" &&
+    ok "multi-store: replacement parent wakes on new mail on store 2" ||
+    no "multi-store: replacement parent didn't wake on rz-to-ms (rc=$rc_m2)" "$(cat "$T/to-ms-b.out")"
+  am2 consume "$(am2 list | grep rz-to-ms)" >/dev/null 2>&1
+else
+  kill -TERM "$bg_m1" 2>/dev/null; wait "$bg_m1" 2>/dev/null
+  no "multi-store: first parent's children never started for hand-off check"
+fi
+rm -f "$R1/pid" "$R1/started" "$R1/woke" "$R1"/committed.* "$RS/run/rw.pid" "$RS/run/rw@"*.pid
+# (7) takeover timeout path (a): SIGSTOP old hook A -> hook B takes over anyway after the deadline; resuming A lets A
+# exit 0 silently without touching B's pid file, and subsequent mail wakes B once
+: > "$T/to-sa-a.out"; : > "$T/to-sa-b.out"
+rewake r1 AGENT_MAILBOX_REWAKE_MAX=60 AGENT_MAILBOX_REWAKE_REFRESH=10 CCOUT="$T/to-sa-a.out" & bg_a=$!
+if up "$R1/pid"; then
+  pa=$(cut -d' ' -f1 "$R1/pid" 2>/dev/null)
+  printf '%s %s\n' "$pa" "$(( $(date +%s) - 30 ))" > "$R1/started"
+  kill -STOP "$pa" 2>/dev/null
+  rewake r1 AGENT_MAILBOX_REWAKE_MAX=60 AGENT_MAILBOX_REWAKE_REFRESH=10 CCOUT="$T/to-sa-b.out" & bg_b=$!
+  pb=""
+  to_dl=$(( $(date +%s) + 15 ))
+  while [ "$(date +%s)" -lt "$to_dl" ] && kill -0 "$bg_b" 2>/dev/null; do
+    pb=$(cut -d' ' -f1 "$R1/pid" 2>/dev/null)
+    [ -n "$pb" ] && [ "$pb" != "$pa" ] && kill -0 "$pb" 2>/dev/null && break
+    sleep 0.1 2>/dev/null || sleep 1
+  done
+  kill -CONT "$pa" 2>/dev/null
+  wait "$bg_a"; rc_a=$?
+  pb_after=$(cut -d' ' -f1 "$R1/pid" 2>/dev/null)
+  if [ "$rc_a" = 0 ] && [ ! -s "$T/to-sa-a.out" ] && [ -n "$pb" ] && [ "$pb" != "$pa" ] &&
+     [ "$pb_after" = "$pb" ] && kill -0 "$pb" 2>/dev/null; then
+    echo hi | as rx send rw rw-to-sa - >/dev/null 2>&1
+    wait "$bg_b"; rc_b=$?
+    [ "$rc_b" = 2 ] && grep -q "1 new message" "$T/to-sa-b.out" && grep -q rw-to-sa "$R1/woke" &&
+      ok "takeover when old hook is SIGSTOPed still installs one live hook that wakes on mail" ||
+      no "takeover after SIGSTOP old hook failed wake (rc_b=$rc_b)" "$(cat "$T/to-sa-b.out")"
+    as rw consume "$(as rw list | grep rw-to-sa)" >/dev/null 2>&1
+  else
+    kill -TERM "$pb" "$bg_b" 2>/dev/null; wait "$bg_b" 2>/dev/null
+    no "takeover when old hook is SIGSTOPed left session without live hook (rc_a=$rc_a pa=$pa pb=$pb after=$pb_after)" "a=[$(cat "$T/to-sa-a.out")] b=[$(cat "$T/to-sa-b.out")]"
+  fi
+else
+  kill -TERM "$bg_a" 2>/dev/null; wait "$bg_a" 2>/dev/null
+  no "hook never started for SIGSTOP old hook takeover check"
+fi
+rm -f "$R1/pid" "$R1/started" "$R1/woke" "$R1"/committed.* "$RS/run/rw.pid" "$RS/run/rw@"*.pid
+# (8) takeover timeout path (b): SIGSTOP old watcher child -> hook B still takes over after the deadline, leaves one
+# live hook in run/pid, and wakes once on mail sent afterwards
+: > "$T/to-sw-a.out"; : > "$T/to-sw-b.out"
+rewake r1 AGENT_MAILBOX_REWAKE_MAX=60 AGENT_MAILBOX_REWAKE_REFRESH=10 CCOUT="$T/to-sw-a.out" & bg_a=$!
+if up "$R1/pid"; then
+  pa=$(cut -d' ' -f1 "$R1/pid" 2>/dev/null)
+  i=0; while [ ! -s "$R1/child" ] && [ $i -lt 30 ]; do sleep 0.1 2>/dev/null || sleep 1; i=$((i+1)); done
+  wa=$(cat "$R1/child" 2>/dev/null)
+  if [ -n "$wa" ] && kill -0 "$wa" 2>/dev/null; then
+    printf '%s %s\n' "$pa" "$(( $(date +%s) - 30 ))" > "$R1/started"
+    kill -STOP "$wa" 2>/dev/null
+    rewake r1 AGENT_MAILBOX_REWAKE_MAX=60 AGENT_MAILBOX_REWAKE_REFRESH=10 CCOUT="$T/to-sw-b.out" & bg_b=$!
+    wait "$bg_a"; rc_a=$?
+    pb=""
+    to_dl=$(( $(date +%s) + 12 ))
+    while [ "$(date +%s)" -lt "$to_dl" ] && kill -0 "$bg_b" 2>/dev/null; do
+      pb=$(cut -d' ' -f1 "$R1/pid" 2>/dev/null)
+      [ -n "$pb" ] && [ "$pb" != "$pa" ] && kill -0 "$pb" 2>/dev/null && break
+      sleep 0.1 2>/dev/null || sleep 1
+    done
+    kill -CONT "$wa" 2>/dev/null
+    if [ "$rc_a" = 0 ] && [ ! -s "$T/to-sw-a.out" ] && [ -n "$pb" ] && [ "$pb" != "$pa" ] && kill -0 "$pb" 2>/dev/null; then
+      echo hi | as rx send rw rw-to-sw - >/dev/null 2>&1
+      wait "$bg_b"; rc_b=$?
+      [ "$rc_b" = 2 ] && grep -q "1 new message" "$T/to-sw-b.out" && grep -q rw-to-sw "$R1/woke" &&
+        ok "takeover when old watcher is SIGSTOPed still installs one live hook that wakes on mail" ||
+        no "takeover after SIGSTOP old watcher failed wake (rc_b=$rc_b)" "$(cat "$T/to-sw-b.out")"
+      as rw consume "$(as rw list | grep rw-to-sw)" >/dev/null 2>&1
+    else
+      kill -TERM "$pb" "$bg_b" 2>/dev/null; wait "$bg_b" 2>/dev/null
+      no "takeover when old watcher is SIGSTOPed left session without live hook (rc_a=$rc_a pa=$pa pb=$pb)" "a=[$(cat "$T/to-sw-a.out")] b=[$(cat "$T/to-sw-b.out")]"
+    fi
+    kill -TERM "$wa" 2>/dev/null || :
+  else
+    kill -TERM "$pa" 2>/dev/null; wait "$bg_a" 2>/dev/null
+    no "watcher never started for SIGSTOP watcher takeover check"
+  fi
+else
+  kill -TERM "$bg_a" 2>/dev/null; wait "$bg_a" 2>/dev/null
+  no "hook never started for SIGSTOP watcher takeover check"
+fi
+rm -f "$R1/pid" "$R1/started" "$R1/woke" "$R1"/committed.* "$RS/run/rw.pid" "$RS/run/rw@"*.pid
+# (9) stale $run/child pid reused by an unrelated watcher (parent != old hook) while old hook is between watcher runs
+# is never stopped during takeover
+"$SH" -c 'sleep 30; :' "agent-mailbox watch" >/dev/null 2>&1 & decoy=$!
+: > "$T/to-dec-a.out"; : > "$T/to-dec-b.out"
+rewake r1 AGENT_MAILBOX_REWAKE_INTERVAL=15 AGENT_MAILBOX_REWAKE_MAX=60 AGENT_MAILBOX_REWAKE_REFRESH=10 CCOUT="$T/to-dec-a.out" & bg_a=$!
+if up "$R1/pid"; then
+  pa=$(cut -d' ' -f1 "$R1/pid" 2>/dev/null)
+  i=0; while [ ! -s "$R1/child" ] && [ $i -lt 30 ]; do sleep 0.1 2>/dev/null || sleep 1; i=$((i+1)); done
+  wa=$(cat "$R1/child" 2>/dev/null)
+  # stop A's watcher so A enters its 15 s retry sleep (no watcher pid file in run/, stale $R1/child reused by decoy)
+  [ -z "$wa" ] || kill_tree "$wa" 2>/dev/null
+  i=0; while [ -n "$wa" ] && kill -0 "$wa" 2>/dev/null && [ $i -lt 30 ]; do sleep 0.1 2>/dev/null || sleep 1; i=$((i+1)); done
+  rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid
+  echo "$decoy" > "$R1/child"
+  printf '%s %s\n' "$pa" "$(( $(date +%s) - 30 ))" > "$R1/started"
+  rewake r1 AGENT_MAILBOX_REWAKE_MAX=60 AGENT_MAILBOX_REWAKE_REFRESH=10 CCOUT="$T/to-dec-b.out" & bg_b=$!
+  wait "$bg_a" 2>/dev/null
+  pb=""
+  to_dl=$(( $(date +%s) + 12 ))
+  while [ "$(date +%s)" -lt "$to_dl" ] && kill -0 "$bg_b" 2>/dev/null; do
+    pb=$(cut -d' ' -f1 "$R1/pid" 2>/dev/null)
+    [ -n "$pb" ] && [ "$pb" != "$pa" ] && kill -0 "$pb" 2>/dev/null && break
+    sleep 0.1 2>/dev/null || sleep 1
+  done
+  [ -n "$pb" ] && [ "$pb" != "$pa" ] && kill -0 "$decoy" 2>/dev/null &&
+    ok "takeover does not stop a stale run/child pid whose parent isn't the old hook" ||
+    no "takeover stopped an unrelated run/child pid or failed hand-off (pa=$pa pb=$pb decoy_alive=$(kill -0 "$decoy" 2>/dev/null && echo yes || echo no))"
+  kill -TERM "$pb" "$bg_b" 2>/dev/null; wait "$bg_b" 2>/dev/null
+else
+  kill -TERM "$bg_a" 2>/dev/null; wait "$bg_a" 2>/dev/null
+  no "hook never started for stale run/child pid check"
+fi
+kill -TERM "$decoy" 2>/dev/null; wait "$decoy" 2>/dev/null
+rm -f "$R1/pid" "$R1/started" "$R1/woke" "$R1/declined" "$R1"/committed.* "$RS/run/rw.pid" "$RS/run/rw@"*.pid
+# (10) a later turn's hook that declines (here a Claude Code too old for it) while an old hook past the threshold is
+# between watcher runs leaves no declined note, so the Stop guard doesn't ask for a re-arm while that hook still watches
+: > "$T/to-dl-a.out"
+rewake r1 AGENT_MAILBOX_REWAKE_INTERVAL=15 AGENT_MAILBOX_REWAKE_MAX=60 AGENT_MAILBOX_REWAKE_REFRESH=10 CCOUT="$T/to-dl-a.out" & bg_a=$!
+if up "$R1/pid"; then
+  pa=$(cut -d' ' -f1 "$R1/pid" 2>/dev/null)
+  i=0; while [ ! -s "$R1/child" ] && [ $i -lt 30 ]; do sleep 0.1 2>/dev/null || sleep 1; i=$((i+1)); done
+  wa=$(cat "$R1/child" 2>/dev/null)
+  [ -z "$wa" ] || kill_tree "$wa" 2>/dev/null
+  i=0; while [ -n "$wa" ] && kill -0 "$wa" 2>/dev/null && [ $i -lt 30 ]; do sleep 0.1 2>/dev/null || sleep 1; i=$((i+1)); done
+  rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid
+  printf '%s %s\n' "$pa" "$(( $(date +%s) - 30 ))" > "$R1/started"
+  r_dl=$(rewakej '{"session_id":"r1","prompt_id":"pdl"}' AI_AGENT=claude-code_2-1-68_harness \
+    AGENT_MAILBOX_REWAKE_MAX=60 AGENT_MAILBOX_REWAKE_REFRESH=10 2>&1); rc_dl=$?
+  [ "$rc_dl" = 0 ] && [ -z "$r_dl" ] && [ ! -f "$R1/declined" ] && kill -0 "$pa" 2>/dev/null &&
+    ok "a later hook that declines while an old hook is past the threshold leaves no declined note, and the old hook goes on" ||
+    no "a later hook that declined during a hand-off check left a declined note or stopped the old hook (rc=$rc_dl declined=$(cat "$R1/declined" 2>/dev/null))" "$r_dl"
+  if command -v jq >/dev/null 2>&1; then
+    g=$(printf '{"session_id":"r1","prompt_id":"pdl"}' | env HOME="$W/home-rw" XDG_CONFIG_HOME= XDG_STATE_HOME= \
+      AGENT_MAILBOX_STATE= "$SH" "$P/hooks/claude-watch-guard.sh" | jq -r '.reason // empty')
+    [ -z "$g" ] && ok "and the Stop guard asks for no re-arm" || no "and the Stop guard asks for no re-arm" "$g"
+  fi
+  kill -TERM "$pa" 2>/dev/null; wait "$bg_a" 2>/dev/null
+else
+  kill -TERM "$bg_a" 2>/dev/null; wait "$bg_a" 2>/dev/null
+  no "hook never started for the declined hand-off check"
+fi
 # (at the end, every hook and watcher the section left running is stopped, with what it started, by the pid its pid file
 # holds: their command lines name the plugin, not this run's folder, so the exit cleanup wouldn't find them, and one
 # still running holds the run's output open until its 60 s limit)
