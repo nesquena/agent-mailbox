@@ -5624,14 +5624,19 @@ if "$SH" -c 'trap "exit 0" HUP; kill -HUP $$; sleep 1; exit 1' 2>/dev/null; then
 else sk "HUP ends the watcher, removing its pid files (HUP is ignored in this suite's environment)"; fi
 # watch stopped by TERM, INT (pid-only and group), or HUP during a long interval (60s) exits promptly (exit 130),
 # removes its pid files, and leaves no sleep child running
-REAL_SLEEP=$(command -v sleep)
+REAL_SLEEP=$(command -v sleep 2>/dev/null || :)
+case "$REAL_SLEEP" in (/*) ;; (*) REAL_SLEEP="" ;; esac
 mkdir -p "$T/wrapsleep"
 cat > "$T/wrapsleep/sleep" <<EOF
 #!/bin/sh
+if [ -n "\${SLEEP_PROBE_FILE:-}" ]; then echo "\$\$" > "\$SLEEP_PROBE_FILE"; exit 0; fi
 if [ "\$1" = 60 ] && [ -n "\${SLEEP_PID_FILE:-}" ]; then echo "\$\$" > "\$SLEEP_PID_FILE"; fi
 exec '$REAL_SLEEP' "\$@"
 EOF
 chmod +x "$T/wrapsleep/sleep"
+rm -f "$T/sp.probe"
+[ -z "$REAL_SLEEP" ] || SLEEP_PROBE_FILE="$T/sp.probe" PATH="$T/wrapsleep:$PATH" "$SH" -c 'sleep 0' >/dev/null 2>&1 || :
+if [ -s "$T/sp.probe" ]; then
 # (1) pid-only TERM during a 60s sleep
 rm -f "$RD"/w1*.pid "$T/sp.term"
 HOME="$W/home-w1" AGENT_MAILBOX_SESSION=s1 SLEEP_PID_FILE="$T/sp.term" PATH="$T/wrapsleep:$PATH" "$SH" "$CLI" watch 60 0 >/dev/null 2>&1 & wp=$!
@@ -5685,6 +5690,7 @@ if command -v perl >/dev/null 2>&1; then
     rm -f "$RD"/w1*.pid
   done
 else sk "watch stopped by INT/HUP during a 60s sleep (no perl)"; fi
+else sk "watch stopped by pid-only TERM, pid-INT, group-INT and pid-HUP during a 60s sleep ($SH does not run sleep from PATH, e.g. builtin sleep)"; fi
 expect "a bad root is refused" 1 "root must be" env HOME="$W/home-w1" AGENT_MAILBOX_ROOT=../x "$SH" "$CLI" agents
 # branch names git refuses are refused by every adapter, from the environment, the config file or setup
 for b in a/../b a..b a//b a/ /a a.lock a.lock/b a/b.lock -a .a a/.b a. HEAD 'a@{b'; do
