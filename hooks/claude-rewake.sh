@@ -231,8 +231,10 @@ case "$refresh" in (''|*[!0-9]*) refresh=14400 ;; esac
 { [ "${#refresh}" -le 5 ] && [ "$refresh" -ge 1 ] && [ "$refresh" -le 86400 ]; } || refresh=14400
 mine && { ! hook_old "$mp" || [ -f "$run/committed.$mp" ]; } && exit 0
 # tell the guard this hook is starting at this stop (it waits for the outcome, which can take a few seconds on a node
-# install's --version), and drop the outcome (a wake or a decline) of an earlier stop
-prev=$(cat "$run/last" 2>/dev/null); printf '%s\n' "$key" > "$run/start"; rm -f "$run/last" "$run/declined"
+# install's --version), and drop the outcome (a wake or a decline) of an earlier stop; keep `last` if it already names
+# this stop's key (an older hook may have committed this stop's wake between the check above and here)
+prev=$(cat "$run/last" 2>/dev/null); printf '%s\n' "$key" > "$run/start"; rm -f "$run/declined"
+[ "$prev" = "$key" ] || rm -f "$run/last"
 
 # Claude Code runs asyncRewake hooks in the background from 2.1.69, and (in newer versions) only in a session that is
 # interactive or has streaming input. Anywhere else (an older version that drops the key, `claude -p`, output to a file
@@ -370,11 +372,12 @@ cleanup() { trap '' TERM INT HUP
 # turn's hook considering a hand-off) before writing notes/notice
 commit_wake() { trap '' TERM INT HUP; ( : > "$run/committed.$$" ) 2>/dev/null || :; [ -z "$commit" ] || : > "$commit"; }
 # takeover: stop an older live hook ($mp, verified by mine) before its commit point and wait briefly (by wall clock,
-# never holding the mutex long enough to look stale or exceed the Stop guard's 15 s wait) for it and its verified
-# watcher child to exit before taking the lock with a fresh budget. Once TERM is sent, step aside only if
-# committed.$mp appears: if the old hook or its watcher is still alive at the deadline, take over anyway so the
-# session is never left without a hook (the old hook's later cleanup sees a pid file that isn't its own and leaves the
-# new lock alone).
+# well under the mutex's 1-minute stale limit; a normal hand-off finishes well within the Stop guard's 15 s wait,
+# though the forced timeout path of up to 8 + 2 + 2 s after a slow --version can run past it when an old hook is stuck)
+# for it and its verified watcher child to exit before taking the lock with a fresh budget. Once TERM is sent, step
+# aside only if committed.$mp appears: if the old hook or its watcher is still alive at the deadline, take over anyway
+# so the session is never left without a hook (the old hook's later cleanup sees a pid file that isn't its own and
+# leaves the new lock alone).
 takeover() {
   hook_old "$mp" && [ ! -f "$run/committed.$mp" ] || return 1
   # count $run/child only when its parent is $mp, checked before TERM, so a dead child pid reused by another
@@ -432,8 +435,10 @@ if claim && held=1 ours=1; then :; else
   [ -n "$(find "$run/claiming" -prune -mmin +1 2>/dev/null)" ] &&
     { rm -f "$run/claiming" 2>/dev/null; rmdir "$run/claiming" 2>/dev/null; claim && held=1 ours=1; } || exit 0
 fi
-# (both cleared before the unclaim: cleared after it, cleanup could remove a mutex another hook had just taken)
-if mine; then takeover || { held="" ours=""; unclaim; exit 0; }; fi
+# (both cleared before the unclaim: cleared after it, cleanup could remove a mutex another hook had just taken; if
+# stepping aside because the older hook committed a wake meanwhile, rewrite `last` for this stop in case the earlier
+# `rm -f "$run/last"` raced with its `note last`)
+if mine; then takeover || { [ ! -f "$run/committed.$mp" ] || note last; held="" ours=""; unclaim; exit 0; }; fi
 # (a deadline file an older version wrote, under the shared name, is no deadline of this run's; it goes only once no
 # live hook holds the lock, as it may be that hook's; old committed markers go too)
 rm -f "$run/deadline" "$run"/committed.*
