@@ -8083,8 +8083,9 @@ fi
 # (11) relative AGENT_MAILBOX_STATE containing '=': rewake hook reads session-stores via stdin redirection, not awk operand
 mkdir -p "$T/eqrw/state=1/session-stores"
 printf '1111111111111111 rw %s\n' "$W/home-rw/.config/agent-mailbox/config" > "$T/eqrw/state=1/session-stores/r-eq"
-in_dir "$T/eqrw" sh -c 'printf "{\"session_id\":\"r-eq\",\"prompt_id\":\"peq\"}" | HOME="$1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_CONFIG= AGENT_MAILBOX_STATE="state=1" AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= AI_AGENT=claude-code_2-1-68_harness "$2" "$3"' \
-  sh "$W/home-rw" "$SH" "$P/hooks/claude-rewake.sh" >/dev/null 2>&1
+# (through the stand-in, as the 2.1.68 check above: CLAUDE_PID names cc.sh, so no ancestor Claude Code is found)
+in_dir "$T/eqrw" ccenv AGENT_MAILBOX_STATE=state=1 AI_AGENT=claude-code_2-1-68_harness "$SH" "$T/cc.sh" \
+  '{"session_id":"r-eq","prompt_id":"peq"}' >/dev/null 2>&1
 [ "$(cat "$T/eqrw/state=1/rewake/rw/r-eq@1111111111111111/declined" 2>/dev/null)" = peq ] &&
   ok "rewake hook reads session-stores under relative AGENT_MAILBOX_STATE=state=1" ||
   no "rewake hook missed session-stores under relative AGENT_MAILBOX_STATE=state=1" "$(ls -la "$T/eqrw/state=1/rewake/rw" 2>&1)"
@@ -9484,6 +9485,13 @@ else
   expect "and registers eq2 with store=1" 0 "^register: eq2" eq_in "$W/home-eq2" register --kind t --about t --no-key
 fi
 expect "update works on dir store at relative path store=1" 0 "^update: eq1" eq_in "$W/home-eq1" update --about updated
+# update's record rewrite reads the record by redirection there: it keeps a header line it doesn't manage, and the body
+awk 'NR == 2 { print "x-example: 1" } { print } END { print "notes below the header" }' "$T/eqwork/store=1/mailbox/agents/eq1.md" > "$T/eqwork/eq1.tmp" && mv "$T/eqwork/eq1.tmp" "$T/eqwork/store=1/mailbox/agents/eq1.md"
+expect "update on store=1 with a header line it doesn't manage works" 0 "^update: eq1" eq_in "$W/home-eq1" update --about kept
+grep -qx 'x-example: 1' "$T/eqwork/store=1/mailbox/agents/eq1.md" && grep -qx 'notes below the header' "$T/eqwork/store=1/mailbox/agents/eq1.md" &&
+  grep -qx 'about: kept' "$T/eqwork/store=1/mailbox/agents/eq1.md" &&
+  ok "and keeps the record's other header lines and its body on store=1" ||
+  no "update on store=1 dropped what it doesn't manage" "$(cat "$T/eqwork/store=1/mailbox/agents/eq1.md" 2>&1)"
 printf 'hello eq\n' > "$T/eqwork/body"
 out=$(eq_in "$W/home-eq1" send eq2 eqmsg "$T/eqwork/body" 2>&1); rc=$?
 eqm=$(printf '%s\n' "$out" | sed -n 's|^sent ||p')
@@ -9523,6 +9531,13 @@ in_dir "$T/eqwork" sh -c 'HOME="$1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILB
 grep -qx "1111111111111111 eq4 -" "$T/eqwork/state=1/session-stores/eqs-retire" &&
   ok "plain watch retires another store line under relative AGENT_MAILBOX_STATE=state=1" ||
   no "plain watch did not retire another store line under state=1" "$(cat "$T/eqwork/state=1/session-stores/eqs-retire" 2>&1)"
+# session_store second awk: watching again under state=1 finds the store line it wrote, so it adds no second one
+for i in 1 2; do
+  in_dir "$T/eqwork" sh -c 'HOME="$1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_STATE="state=1" AGENT_MAILBOX_SESSION=eqs-twice "$2" "$3" watch 1 1 </dev/null >/dev/null 2>&1' sh "$W/home-eq4" "$SH" "$CLI"
+done
+[ "$(wc -l < "$T/eqwork/state=1/session-stores/eqs-twice" 2>/dev/null)" -eq 1 ] 2>/dev/null &&
+  ok "watching twice under relative AGENT_MAILBOX_STATE=state=1 records the store line once" ||
+  no "watching twice under state=1 didn't record the store line exactly once" "$(cat "$T/eqwork/state=1/session-stores/eqs-twice" 2>&1)"
 # watch --also awk: detects another store's line under state=1 and refuses a mismatched --config
 printf '1111111111111111 eq4 /tmp/other.cfg\n' > "$T/eqwork/state=1/session-stores/eqs-also"
 expect "watch --also sees another store line under state=1 and refuses mismatched --config" 1 "which doesn't name this store" \
@@ -12604,7 +12619,7 @@ else
   pin_ua=$(ls "$W/home-ub/.local/state/agent-mailbox/pins/"*/ua 2>/dev/null | head -n 1)
   chmod 000 "$pin_ua"
   out=$(as ub verify "$f" 2>&1); rc=$?
-  [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "^agent-mailbox: can't read ua's key pin (.*): check its permissions, or, after confirming ua's key with its human, run trust ua\$" &&
+  [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "^agent-mailbox: can't read ua's key pin (.*): restore read access to it, so its key can be compared again; if you can't, confirm ua's key with its human, ask ua to re-send every hold it still means, and only then run trust ua\$" &&
     ! printf '%s\n' "$out" | grep -Eq "changed|Permission denied" &&
     ok "verify with an unreadable key pin stops with exit 1 instead of reading changed" ||
     no "verify with an unreadable key pin didn't fail closed (exit $rc)" "$out"

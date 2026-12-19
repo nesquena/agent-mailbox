@@ -864,7 +864,7 @@ verify_sig() {
   pins="$STATE/pins/$STORE_ID"
   fp=$(printf '%s\n' "$pub" | sha); [ -n "$fp" ] || die "can't work out the fingerprint of $from's key (is sha256sum or shasum installed?)"
   if there "$pins/$from"; then plain "$pins/$from" || die "can't check $from's key: its pin $pins/$from isn't a plain file (move it aside)"
-    pin_v=$(cat -- "$pins/$from" 2>/dev/null) || die "can't read $from's key pin ($pins/$from): check its permissions, or, after confirming $from's key with its human, run trust $from"
+    pin_v=$(cat -- "$pins/$from" 2>/dev/null) || die "can't read $from's key pin ($pins/$from): restore read access to it, so its key can be compared again; if you can't, confirm $from's key with its human, ask $from to re-send every hold it still means, and only then run trust $from"
     [ "$pin_v" = "$fp" ] || { echo changed; return; }
   else keep_pin "$pins/$from" "$fp" "$from's key"; fi
   sig_check "$f" "$from" "$pub"
