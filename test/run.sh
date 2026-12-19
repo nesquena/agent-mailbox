@@ -8727,13 +8727,15 @@ if [ -n "$SSH" ]; then
       ok "dir register --key stopped by TERM during set_cfg finishes record and config together with exit 0" ||
       no "dir register --key stopped during set_cfg split config and store (exit $rc)" "$out; cfg=$(cat "$cfg_sgk"); agents=$(ls -A "$T/sig-sgn/mailbox/agents" 2>&1)"
     # set_cfg refuses an unreadable config (non-root) without wiping its lines, and registers nothing
+    # (use a distinct unused key $T/k-sgk2 for the set_cfg-failure checks below, since $T/k-sgk belongs to sgk)
+    ssh-keygen -q -t ed25519 -N '' -f "$T/k-sgk2"
     if [ "$(id -u)" != 0 ]; then
       as sgu0 setup --store "$T/sig-sgn" --adapter dir --name sgu0 >/dev/null
       cfg_u0="$W/home-sgu0/.config/agent-mailbox/config"
       chmod 000 "$cfg_u0"
       out=$(HOME="$W/home-sgu0" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
         AGENT_MAILBOX_STORE="$T/sig-sgn" AGENT_MAILBOX_ADAPTER=dir AGENT_MAILBOX_NAME=sgu0 \
-        AGENT_MAILBOX_LIB="$ROOTDIR/adapters" "$SH" "$CLI" register --kind t --about t --key "$T/k-sgk.pub" 2>&1); rc=$?
+        AGENT_MAILBOX_LIB="$ROOTDIR/adapters" "$SH" "$CLI" register --kind t --about t --key "$T/k-sgk2.pub" 2>&1); rc=$?
       chmod 600 "$cfg_u0"
       [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "can't read " &&
         printf '%s\n' "$out" | grep -q "couldn't be updated with the key, so nothing was registered" &&
@@ -8750,7 +8752,7 @@ if [ -n "$SSH" ]; then
     ln -s "$T/sgl-target.cfg" "$T/sgl-link.cfg"
     out=$(HOME="$W/home-sgl0" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
       AGENT_MAILBOX_CONFIG="$T/sgl-link.cfg" AGENT_MAILBOX_NAME= AGENT_MAILBOX_LIB="$ROOTDIR/adapters" \
-      "$SH" "$CLI" register --kind t --about t --key "$T/k-sgk.pub" 2>&1); rc=$?
+      "$SH" "$CLI" register --kind t --about t --key "$T/k-sgk2.pub" 2>&1); rc=$?
     [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "is a symlink" &&
       printf '%s\n' "$out" | grep -q "or replace the link with a copy of its target" &&
       printf '%s\n' "$out" | grep -q "couldn't be updated with the key, so nothing was registered" &&
@@ -8781,7 +8783,7 @@ if [ -n "$SSH" ]; then
     out=$(HOME="$W/home-sgf1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
       AGENT_MAILBOX_CONFIG="$T/cfg-fifo" AGENT_MAILBOX_STORE="$T/sig-sgn" AGENT_MAILBOX_ADAPTER=dir \
       AGENT_MAILBOX_NAME=sgf1 AGENT_MAILBOX_LIB="$ROOTDIR/adapters" \
-      "$SH" "$CLI" register --kind t --about t --key "$T/k-sgk.pub" 2>&1); rc=$?
+      "$SH" "$CLI" register --kind t --about t --key "$T/k-sgk2.pub" 2>&1); rc=$?
     [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "isn't a file" && [ -p "$T/cfg-fifo" ] &&
       [ -z "$(ls -A "$T/sig-sgn/mailbox/agents" | grep '^sgf1\.')" ] && [ ! -e "$T/sig-sgn/mailbox/inbox/sgf1" ] &&
       ok "register --key refuses a FIFO config and leaves no record or inbox" ||
@@ -8790,7 +8792,7 @@ if [ -n "$SSH" ]; then
     out=$(HOME="$W/home-sgd1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
       AGENT_MAILBOX_CONFIG="$T/cfg-dir" AGENT_MAILBOX_STORE="$T/sig-sgn" AGENT_MAILBOX_ADAPTER=dir \
       AGENT_MAILBOX_NAME=sgd1 AGENT_MAILBOX_LIB="$ROOTDIR/adapters" \
-      "$SH" "$CLI" register --kind t --about t --key "$T/k-sgk.pub" 2>&1); rc=$?
+      "$SH" "$CLI" register --kind t --about t --key "$T/k-sgk2.pub" 2>&1); rc=$?
     [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "isn't a file" && [ -d "$T/cfg-dir" ] &&
       [ -z "$(ls -A "$T/cfg-dir")" ] &&
       [ -z "$(ls -A "$T/sig-sgn/mailbox/agents" | grep '^sgd1\.')" ] && [ ! -e "$T/sig-sgn/mailbox/inbox/sgd1" ] &&
@@ -8809,7 +8811,7 @@ if [ -n "$SSH" ]; then
       out=$(HOME="$W/home-sgr3" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
         AGENT_MAILBOX_CONFIG="$T/cfg-afile/config" AGENT_MAILBOX_STORE="$T/sig-sgn" AGENT_MAILBOX_ADAPTER=dir \
         AGENT_MAILBOX_NAME=sgr3 AGENT_MAILBOX_LIB="$ROOTDIR/adapters" \
-        "$SH" "$T/cli-cfg-race" register --kind t --about t --key "$T/k-sgk.pub" 2>&1); rc=$?
+        "$SH" "$T/cli-cfg-race" register --kind t --about t --key "$T/k-sgk2.pub" 2>&1); rc=$?
       [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "couldn't be updated with the key, so nothing was registered" &&
         [ "$(cat "$T/sig-sgn/mailbox/agents/sgr3.md" 2>&1)" = "name: other" ] && [ -d "$T/sig-sgn/mailbox/inbox/sgr3" ] &&
         ok "register --key whose set_cfg fails leaves a record another register wrote meanwhile" ||
@@ -10148,6 +10150,110 @@ if [ -n "$SSH" ]; then
   expect "register --key still works on a config with no name = line" 0 "^register: hpe " \
     env HOME="$W/home-hp1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
       AGENT_MAILBOX_NAME= "$SH" "$CLI" --config "$T/nameless.config" --as hpe register --kind t --about t --key "$T/k-hpe.pub"
+  # register refuses a signing key another record in the same store already holds (active or retired), across all three
+  # routes (nameless shared config reusing key =, --key with a different comment, and AGENT_MAILBOX_KEY), on both dir
+  # and git stores, without writing a record, inbox, config key = line, or git commit
+  ssh-keygen -q -t ed25519 -N '' -C "uka@orig" -f "$T/k-uka"
+  cp "$T/k-uka" "$T/k-uka-c" && chmod 600 "$T/k-uka-c"
+  printf '%s other@comment\n' "$(cut -d' ' -f1,2 "$T/k-uka.pub")" > "$T/k-uka-c.pub"
+  ssh-keygen -q -t ed25519 -N '' -f "$T/k-ukc"
+  ssh-keygen -q -t ed25519 -N '' -f "$T/k-ukm"
+  ssh-keygen -q -t ed25519 -N '' -f "$T/k-uku"
+  mkdir -p "$T/uk-dir"; git init -q --bare "$T/uk-git.git"
+  git --git-dir="$T/uk-git.git" symbolic-ref HEAD refs/heads/main
+  for st in dir:"$T/uk-dir" git:"$T/uk-git.git"; do ad=${st%%:*} sp=${st#*:}
+    uk_run() { env HOME="$W/home-uk-$ad" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+      AGENT_MAILBOX_NAME= "$SH" "$CLI" "$@"; }
+    printf 'store = %s\nadapter = %s\n' "$sp" "$ad" > "$T/uk-shared-$ad.config"
+    uk_run --config "$T/uk-shared-$ad.config" --as uka init >/dev/null
+    expect "$ad: register --key on nameless shared config registers first agent" 0 "^register: uka " \
+      uk_run --config "$T/uk-shared-$ad.config" --as uka register --kind t --about uka --key "$T/k-uka.pub"
+    shared_before=$(cat "$T/uk-shared-$ad.config")
+    uk_run --config "$T/ukc-$ad.config" setup --store "$sp" --adapter "$ad" --name ukc >/dev/null
+    uk_run --config "$T/ukd-$ad.config" setup --store "$sp" --adapter "$ad" --name ukd >/dev/null
+    ukc_before=$(cat "$T/ukc-$ad.config"); ukd_before=$(cat "$T/ukd-$ad.config")
+    tip_before=""; [ "$ad" = dir ] || tip_before=$(git --git-dir="$sp" rev-parse refs/heads/main)
+    # route 1: nameless shared config reusing key =
+    expect "$ad: register refuses duplicate key via nameless shared config" 1 \
+      "already registered to 'uka' in this store" \
+      uk_run --config "$T/uk-shared-$ad.config" --as ukb register --kind t --about ukb
+    # route 2: --key with another agent's key (different comment on .pub must still match)
+    expect "$ad: register refuses duplicate key via --key (ignoring comment)" 1 \
+      "already registered to 'uka' in this store" \
+      uk_run --config "$T/ukc-$ad.config" register --kind t --about ukc --key "$T/k-uka-c.pub"
+    # route 3: AGENT_MAILBOX_KEY pointing at another agent's key
+    expect "$ad: register refuses duplicate key via AGENT_MAILBOX_KEY" 1 \
+      "already registered to 'uka' in this store" \
+      env HOME="$W/home-uk-$ad" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+        AGENT_MAILBOX_NAME= AGENT_MAILBOX_KEY="$T/k-uka" "$SH" "$CLI" --config "$T/ukd-$ad.config" register --kind t --about ukd
+    # verify nothing was written (config files, records, inboxes, git tip)
+    [ "$(cat "$T/uk-shared-$ad.config")" = "$shared_before" ] &&
+      [ "$(cat "$T/ukc-$ad.config")" = "$ukc_before" ] &&
+      [ "$(cat "$T/ukd-$ad.config")" = "$ukd_before" ] &&
+      ok "$ad: refused duplicate-key registers leave configs unchanged" ||
+      no "$ad: refused duplicate-key register mutated a config" "shared=$(cat "$T/uk-shared-$ad.config") ukc=$(cat "$T/ukc-$ad.config") ukd=$(cat "$T/ukd-$ad.config")"
+    if [ "$ad" = dir ]; then
+      [ ! -e "$sp/mailbox/agents/ukb.md" ] && [ ! -e "$sp/mailbox/agents/ukc.md" ] && [ ! -e "$sp/mailbox/agents/ukd.md" ] &&
+        [ ! -e "$sp/mailbox/inbox/ukb" ] && [ ! -e "$sp/mailbox/inbox/ukc" ] && [ ! -e "$sp/mailbox/inbox/ukd" ] &&
+        ok "$ad: and leave no record or inbox in the store" ||
+        no "$ad: refused duplicate-key register wrote store files" "$(ls -A "$sp/mailbox/agents" "$sp/mailbox/inbox" 2>&1)"
+    else
+      tip_after=$(git --git-dir="$sp" rev-parse refs/heads/main)
+      co_left=$(ls "$W/home-uk-$ad/.local/state/agent-mailbox/checkouts/"*/mailbox/agents 2>/dev/null | grep -Ec '^uk[bcd]\.md$' || true)
+      [ "$tip_after" = "$tip_before" ] && [ "$co_left" = 0 ] &&
+        ok "$ad: and leave no commit in the store or record in the clone" ||
+        no "$ad: refused duplicate-key register changed git store or clone" "before=$tip_before after=$tip_after co_left=$co_left"
+    fi
+    # retired record still blocks key reuse (fresh agent name so this check bites independently on unfixed code)
+    uk_run --config "$T/uk-shared-$ad.config" --as uka update --status retired >/dev/null
+    uk_run --config "$T/ukr-$ad.config" setup --store "$sp" --adapter "$ad" --name ukr >/dev/null
+    expect "$ad: register still refuses a key held by a retired record" 1 \
+      "already registered to 'uka' in this store" \
+      uk_run --config "$T/ukr-$ad.config" register --kind t --about ukr --key "$T/k-uka.pub"
+    # still works: distinct key and --no-key (even with AGENT_MAILBOX_KEY pointing at uka's key)
+    uk_run --config "$T/ukok1-$ad.config" setup --store "$sp" --adapter "$ad" --name ukok1 >/dev/null
+    uk_run --config "$T/ukok2-$ad.config" setup --store "$sp" --adapter "$ad" --name ukok2 >/dev/null
+    expect "$ad: register still works with a distinct key" 0 "^register: ukok1 " \
+      uk_run --config "$T/ukok1-$ad.config" register --kind t --about ukok1 --key "$T/k-ukc.pub"
+    expect "$ad: register --no-key still works" 0 "^register: ukok2 " \
+      env HOME="$W/home-uk-$ad" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+        AGENT_MAILBOX_NAME= AGENT_MAILBOX_KEY="$T/k-uka" "$SH" "$CLI" --config "$T/ukok2-$ad.config" register --kind t --about ukok2 --no-key
+  done
+  # still works: a store whose only matching record has a name: that doesn't match its file still lets register proceed
+  printf -- '---\nname: wrong-name\nkind: t\nabout: t\nstatus: active\nkey: %s\nregistered: 2026-01-01T00:00:00Z\n---\n' \
+    "$(cut -d' ' -f1,2 "$T/k-ukm.pub")" > "$T/uk-dir/mailbox/agents/ukbad.md"
+  env HOME="$W/home-uk-dir" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+    AGENT_MAILBOX_NAME= "$SH" "$CLI" --config "$T/ukm.config" setup --store "$T/uk-dir" --adapter dir --name ukm >/dev/null
+  expect "dir: register ignores a record whose name: doesn't match its file" 0 "^register: ukm " \
+    env HOME="$W/home-uk-dir" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+      AGENT_MAILBOX_NAME= "$SH" "$CLI" --config "$T/ukm.config" register --kind t --about ukm --key "$T/k-ukm.pub"
+  rm -f "$T/uk-dir/mailbox/agents/ukbad.md"
+  # unreadable record or dangling symlink in agents/ stops register so it cannot pass as "no key"
+  env HOME="$W/home-uk-dir" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+    AGENT_MAILBOX_NAME= "$SH" "$CLI" --config "$T/uku.config" setup --store "$T/uk-dir" --adapter dir --name uku >/dev/null
+  env HOME="$W/home-uk-dir" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+    AGENT_MAILBOX_NAME= "$SH" "$CLI" --config "$T/uku2.config" setup --store "$T/uk-dir" --adapter dir --name uku2 >/dev/null
+  ln -s "$T/no-such-agent-record" "$T/uk-dir/mailbox/agents/uklink.md"
+  expect "dir: register stops when a dangling symlink sits in agents/" 1 \
+    "^agent-mailbox: can't read mailbox/agents/uklink\.md, uklink's record" \
+    env HOME="$W/home-uk-dir" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+      AGENT_MAILBOX_NAME= "$SH" "$CLI" --config "$T/uku.config" register --kind t --about uku --key "$T/k-uku.pub"
+  rm -f "$T/uk-dir/mailbox/agents/uklink.md"
+  chmod 000 "$T/uk-dir/mailbox/agents/uka.md"
+  if cat "$T/uk-dir/mailbox/agents/uka.md" >/dev/null 2>&1; then
+    chmod 644 "$T/uk-dir/mailbox/agents/uka.md"
+    sk "dir: register stops when another agent's record is unreadable (chmod 000 doesn't stop this user)"
+  else
+    expect "dir: register stops when another agent's record can't be read" 1 \
+      "^agent-mailbox: can't read mailbox/agents/uka\.md, uka's record" \
+      env HOME="$W/home-uk-dir" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+        AGENT_MAILBOX_NAME= "$SH" "$CLI" --config "$T/uku2.config" register --kind t --about uku2 --key "$T/k-uku.pub"
+    chmod 644 "$T/uk-dir/mailbox/agents/uka.md"
+  fi
+  [ ! -e "$T/uk-dir/mailbox/agents/uku.md" ] && [ ! -e "$T/uk-dir/mailbox/inbox/uku" ] &&
+    [ ! -e "$T/uk-dir/mailbox/agents/uku2.md" ] && [ ! -e "$T/uk-dir/mailbox/inbox/uku2" ] &&
+    ok "dir: and leaves no record or inbox when an unreadable record stopped register" ||
+    no "dir: register left files after stopping on unreadable record" "$(ls -A "$T/uk-dir/mailbox/agents" "$T/uk-dir/mailbox/inbox" 2>&1)"
   # the passphrase prompt: a shim ssh reports a version and a shim ssh-keygen logs SSH_ASKPASS_REQUIRE for each signing.
   # Signing asks in the terminal (never) only when the command's stdin is a terminal, the variable isn't set, and
   # OpenSSH is 8.4 or later
