@@ -17,9 +17,9 @@ export BATS_TEST_TIMEOUT="${BATS_TEST_TIMEOUT:-120}"
 
 # bats-core 1.14 declares BATS_killer_pid local to bats_perform_test, which bash 5.2 and later drop before the EXIT
 # trap on errexit, so the trap can't stop the timeout watchdog and the run's end waits until BATS_TEST_TIMEOUT s after
-# the last such failure. Copying the pid to a global keeps it visible to that trap; the watchdog still runs until bats
-# stops it. Bash before 5.2 is unaffected (the hook's no-op without declare -g is harmless, since those keep the local).
-# Remove once bats declares it global.
+# the last such failing test started. Copying the pid to a global keeps it visible to that trap; the watchdog still runs
+# until bats stops it. Bash before 5.2 is unaffected (the hook's no-op without declare -g is harmless, since those keep
+# the local). Remove once bats declares it global.
 bats::on_failure() {
   [ -n "${BATS_killer_pid:-}" ] || return 0
   declare -g BATS_killer_pid="$BATS_killer_pid" 2>/dev/null || true
