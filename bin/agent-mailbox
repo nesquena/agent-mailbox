@@ -252,12 +252,12 @@ session_name() { [ -n "$SESSION" ] && tr -d ' \n' 2>/dev/null < "$STATE/sessions
 # changes what the latest one for the store and name says; readers take the latest for each
 session_store() { t="$STATE/session-stores/$SESSION"; mkdir -p "$STATE/session-stores"
   if [ "$1" != - ] && [ -z "${2:-}" ]; then
-    o=$(SS_K="$STORE_ID $ME" awk '{ k = $1 " " $2; c = $0; sub(/^[^ ]+ [^ ]+ /, "", c); if (!(k in cf)) l[++n] = k; cf[k] = c }
-      END { for (i = 1; i <= n; i++) if (cf[l[i]] != "-" && l[i] != ENVIRON["SS_K"]) print l[i] " -" }' "$t" 2>/dev/null)
+    o=$({ SS_K="$STORE_ID $ME" awk '{ k = $1 " " $2; c = $0; sub(/^[^ ]+ [^ ]+ /, "", c); if (!(k in cf)) l[++n] = k; cf[k] = c }
+      END { for (i = 1; i <= n; i++) if (cf[l[i]] != "-" && l[i] != ENVIRON["SS_K"]) print l[i] " -" }' < "$t"; } 2>/dev/null)
     [ -z "$o" ] || printf '%s\n' "$o" >> "$t"
   fi
-  c=$(SS_K="$STORE_ID $ME" awk 'index($0, ENVIRON["SS_K"] " ") == 1 { c = substr($0, length(ENVIRON["SS_K"]) + 2) }
-    END { print c }' "$t" 2>/dev/null)
+  c=$({ SS_K="$STORE_ID $ME" awk 'index($0, ENVIRON["SS_K"] " ") == 1 { c = substr($0, length(ENVIRON["SS_K"]) + 2) }
+    END { print c }' < "$t"; } 2>/dev/null)
   [ "$c" = "$1" ] || { [ "$1" = - ] && [ -z "$c" ]; } || printf '%s %s %s\n' "$STORE_ID" "$ME" "$1" >> "$t"; }
 # word <text>: <text> as one shell word, quoted unless it's only characters the shell reads literally (as the plugin's
 # Stop guard quotes the commands it prints)
@@ -266,8 +266,8 @@ word() { case "$1" in (*[!A-Za-z0-9_./@%+:,-]*|'') printf "'%s'" "$(printf '%s' 
 # the store and name in session-stores/<session id> isn't -, or (a record from before store lines) the session's name
 # is this one
 session_watches() { [ -n "$SESSION" ] || return 1; t="$STATE/session-stores/$SESSION"
-  c=$(SS_K="$STORE_ID $ME" awk 'index($0, ENVIRON["SS_K"] " ") == 1 { c = substr($0, length(ENVIRON["SS_K"]) + 2) }
-    END { print c }' "$t" 2>/dev/null)
+  c=$({ SS_K="$STORE_ID $ME" awk 'index($0, ENVIRON["SS_K"] " ") == 1 { c = substr($0, length(ENVIRON["SS_K"]) + 2) }
+    END { print c }' < "$t"; } 2>/dev/null)
   if [ -s "$t" ]; then [ -n "$c" ] && [ "$c" != - ]; else [ "$(session_name)" = "$ME" ]; fi; }
 ME="${AS:-${AGENT_MAILBOX_NAME:-$(session_name || true)}}"; ME="${ME:-$(cfg name)}"
 KEY="${AGENT_MAILBOX_KEY:-$(cfg key)}"; [ -n "$KEY" ] || [ -z "$ME" ] || [ -z "$CONFIG_HOME" ] || KEY="$CONFIG_HOME/keys/$ME"
@@ -401,7 +401,7 @@ have_ssh() { command -v ssh-keygen >/dev/null 2>&1 && ssh-keygen -Y 2>&1 | grep 
 # a header that never closes isn't a header (PROTOCOL.md section 5): every field reads empty
 field() { awk -v k="$1" 'NR == 1 && $0 != "---" { exit } NR > 1 && $0 == "---" { closed = 1; exit }
   NR > 1 && !done { i = index($0, ":"); if (i && substr($0, 1, i - 1) == k) { v = substr($0, i + 1); sub(/^ /, "", v); done = 1 } }
-  END { if (closed && done) print v }' "$2"; }
+  END { if (closed && done) print v }' < "$2"; }
 # claim <human|env|groups> <record>: that field of an agent's record when it's well formed (a name, or for groups up
 # to 16 names), else nothing: a value that isn't counts as absent (PROTOCOL.md section 4)
 claim() { cv=$(field "$1" "$2" 2>/dev/null); case "$1" in (groups) matches "$GROUPS_RE" "$cv" ;; (*) matches "$NAME_RE" "$cv" ;; esac &&
@@ -804,14 +804,14 @@ EOF_LINKS
 # (no CR in the header). Unlike hdr_ok (for messages), it allows unmanaged or duplicate header lines, which update
 # keeps or drops itself
 hdr_closed() { awk -v cr="$CR" 'NR == 1 { if ($0 != "---") exit 1; next } $0 == "---" { c = 1; exit }
-  index($0, cr) { exit 1 } END { exit c ? 0 : 1 }' "$1"; }
+  index($0, cr) { exit 1 } END { exit c ? 0 : 1 }' < "$1"; }
 # hdr_ok <file>: its header closes, has no carriage return, and every line in it is a plain `key: value` (a key of
 # lowercase letters, digits, _ and -, then a colon), with no key twice: one reading, the one `field` gives
 hdr_ok() { awk -v cr="$CR" 'NR == 1 { if ($0 != "---") exit 1; next } $0 == "---" { c = 1; exit }
   index($0, cr) { exit 1 }
   { i = index($0, ":"); k = substr($0, 1, i - 1)
     if (k !~ /^[a-z0-9_-]+$/ || (k in seen)) exit 1; seen[k] = 1 }
-  END { exit c ? 0 : 1 }' "$1"; }
+  END { exit c ? 0 : 1 }' < "$1"; }
 # keep_pin <file> <fingerprint> <whose key> [<what then>]: record a key pin, or stop, saying so (without it a later key
 # swap would be pinned in turn, unseen). It's written beside the pin and moved over it, so a write that fails (a full
 # disk) leaves the pin as it was, or none, never an empty one; the temp name starts with '.', which no name can. As for
@@ -861,7 +861,8 @@ verify_sig() {
   pins="$STATE/pins/$STORE_ID"
   fp=$(printf '%s\n' "$pub" | sha); [ -n "$fp" ] || die "can't work out the fingerprint of $from's key (is sha256sum or shasum installed?)"
   if there "$pins/$from"; then plain "$pins/$from" || die "can't check $from's key: its pin $pins/$from isn't a plain file (move it aside)"
-    [ "$(cat "$pins/$from")" = "$fp" ] || { echo changed; return; }
+    pin_v=$(cat -- "$pins/$from" 2>/dev/null) || die "can't read $from's key pin ($pins/$from)"
+    [ "$pin_v" = "$fp" ] || { echo changed; return; }
   else keep_pin "$pins/$from" "$fp" "$from's key"; fi
   sig_check "$f" "$from" "$pub"
 }
@@ -1247,7 +1248,7 @@ register|update)
       !closed { f = $0; sub(/:.*/, "", f)
                 if ((f in known) && index($0, ":")) { if (!(f in done)) out(f); done[f] = 1; next } }
       { print }
-      END { if (!closed) exit 2 }' "$rec"); then record_text=$kept; fi
+      END { if (!closed) exit 2 }' < "$rec"); then record_text=$kept; fi
   paths="$ROOT/agents/$ME.md"
   [ -z "$newkey" ] || one_line key "$newkey"
   had_inb="" had_keep=""
@@ -1961,10 +1962,10 @@ watch)
   # it would be recorded nowhere, and with one naming another store (an env override that disagrees with the config)
   # the line would lead the hook to that other store. Say so before anything is recorded. (Without such lines, --also
   # records as a plain watch does: the hook's own re-arm of a session recorded before store lines is one)
-  if [ -n "$SESSION" ] && [ -n "$also" ] && SS_K="$STORE_ID $ME" awk 'NF >= 3 && $1 ~ /^[A-Za-z0-9]+$/ &&
+  if [ -n "$SESSION" ] && [ -n "$also" ] && { SS_K="$STORE_ID $ME" awk 'NF >= 3 && $1 ~ /^[A-Za-z0-9]+$/ &&
       length($1) <= 64 && $2 ~ /^[a-z0-9][a-z0-9.-]*$/ && length($2) <= 63 { k = $1 " " $2; c = $0
       sub(/^[^ ]+ [^ ]+ /, "", c); cf[k] = c } END { for (k in cf) if (cf[k] != "-" && k != ENVIRON["SS_K"]) exit 0; exit 1 }' \
-      "$STATE/session-stores/$SESSION" 2>/dev/null; then
+      < "$STATE/session-stores/$SESSION"; } 2>/dev/null; then
     [ -n "$CONFIG" ] || die "watch --also in a session needs this store's config path, so the wake hook can watch it too: pass --config <this store's config> (or set AGENT_MAILBOX_CONFIG)"
     cfg_matches_store ||
       die "watch --also in a session would record $CONFIG, which doesn't name this store (its store, root, branch or adapter differ), so the wake hook would watch another store: pass --config with a config file that names this store (for example, one written by 'setup --store <this store>' under another config path)"
@@ -2178,7 +2179,7 @@ doctor)
       # for a record from before store lines, which names one store, and its watch --also then adds that store's line;
       # so doctor reads it only while this store is the session's only one (another store's note isn't this one's)
       ss="$STATE/session-stores/$SESSION"; rw="$STATE/rewake/$ME/$SESSION@$STORE_ID"
-      [ -d "$rw" ] || [ -n "$(awk -v s="$STORE_ID" 'NF >= 3 && $1 != s' "$ss" 2>/dev/null)" ] || rw="$STATE/rewake/$ME/$SESSION"
+      [ -d "$rw" ] || [ -n "$({ awk -v s="$STORE_ID" 'NF >= 3 && $1 != s' < "$ss"; } 2>/dev/null)" ] || rw="$STATE/rewake/$ME/$SESSION"
       if [ -d "$rw" ] && [ ! -f "$rw/declined" ]; then
         echo "info no watcher for $ME is running right now; the Claude Code plugin's hook starts one at this turn's end"
       else
@@ -2191,8 +2192,8 @@ doctor)
         command -v agent-mailbox >/dev/null 2>&1 || { cli=$(CDPATH= cd -P -- "$(dirname -- "$0")" && pwd -P) &&
           cli="${cli%/}/$(basename -- "$0")" || cli=$0; [ -x "$cli" ] || cli_sh="sh "; }
         if [ -s "$ss" ]; then sc=$c; else sc=$(cat "$STATE/session-configs/$SESSION" 2>/dev/null); fi
-        ns=$(awk 'NF >= 3 && $1 ~ /^[A-Za-z0-9]+$/ && length($1) <= 64 && $2 ~ /^[a-z0-9][a-z0-9.-]*$/ && length($2) <= 63 { k = $1 " " $2; c = $0; sub(/^[^ ]+ [^ ]+ /, "", c); cf[k] = c }
-          END { for (k in cf) if (cf[k] != "-") n++; print n + 0 }' "$ss" 2>/dev/null)
+        ns=$({ awk 'NF >= 3 && $1 ~ /^[A-Za-z0-9]+$/ && length($1) <= 64 && $2 ~ /^[a-z0-9][a-z0-9.-]*$/ && length($2) <= 63 { k = $1 " " $2; c = $0; sub(/^[^ ]+ [^ ]+ /, "", c); cf[k] = c }
+          END { for (k in cf) if (cf[k] != "-") n++; print n + 0 }' < "$ss"; } 2>/dev/null)
         also=""; [ "${ns:-0}" -lt 2 ] || also=" --also"
         printf "warn no watcher for %s is running on this store, though this session ran watch for it: new mail won't wake the session; run watch again, as a background command: %s%s --as %s watch 120 0%s\n" \
           "$ME" "$cli_sh$(word "$cli")" "${sc:+ --config $(word "$sc")}" "$ME" "$also"

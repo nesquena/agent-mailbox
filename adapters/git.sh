@@ -87,7 +87,7 @@ ad_ref_state() {
     (*) rs_err="git symbolic-ref exited $rs_src"; return 2 ;;
   esac
   if [ -f "$AD_DIR/.git/packed-refs" ] &&
-    awk -v r="$rs_ref" '$2 == r { found = 1; exit } END { exit !found }' "$AD_DIR/.git/packed-refs" 2>/dev/null; then
+    { awk -v r="$rs_ref" '$2 == r { found = 1; exit } END { exit !found }' < "$AD_DIR/.git/packed-refs"; } 2>/dev/null; then
     rs_err="$rs_ref is listed in packed-refs but cannot be resolved"
     return 2
   fi
@@ -135,7 +135,7 @@ ad_head_oid() {
 # sync with nothing unpublished; the printed recovery then publishes nothing new
 ad_lost_head_oid() {
   [ -n "$1" ] && [ -f "$AD_DIR/.git/logs/HEAD" ] && [ ! -L "$AD_DIR/.git/logs/HEAD" ] || return 1
-  lh_oid=$(LC_ALL=C awk '
+  lh_oid=$({ LC_ALL=C awk '
     {
       n = $2
       if ((length(n) != 40 && length(n) != 64) || n ~ /[^0-9a-f]/ || n ~ /^0+$/) next
@@ -146,7 +146,7 @@ ad_lost_head_oid() {
       oid = n
     }
     END { if (oid != "") print oid }
-  ' "$AD_DIR/.git/logs/HEAD" 2>/dev/null)
+  ' < "$AD_DIR/.git/logs/HEAD"; } 2>/dev/null)
   ad_is_oid "$lh_oid" || return 1
   lh_oid=$(ad_git rev-parse -q --verify "${lh_oid}^{commit}" 2>/dev/null) || return 1
   lh_new=$(ad_git rev-list -n 1 "$lh_oid" --not "$1" -- 2>/dev/null) && [ -z "$lh_new" ] && return 1
