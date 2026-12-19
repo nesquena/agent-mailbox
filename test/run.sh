@@ -5965,6 +5965,14 @@ if PATH=$NOPATH command -v jq >/dev/null 2>&1; then
   mkdir -p "$W/home-hk/.local/state/agent-mailbox/sessions/sub"; echo hk > "$W/home-hk/.local/state/agent-mailbox/sessions/sub/h6"
   r=$(hook hk sub/h6)
   [ -z "$r" ] && ok "a session id holding a / is refused, and the stop allowed" || no "a session id holding a / is refused, and the stop allowed" "$r"
+  # relative AGENT_MAILBOX_STATE containing '=': watch-guard reads session-stores via stdin redirection, not awk operand
+  mkdir -p "$T/run/state=1/session-stores"
+  printf '1111111111111111 hk %s\n' "$C" > "$T/run/state=1/session-stores/h-eq"
+  r=$(in_dir "$T/run" sh -c 'printf "{\"session_id\":\"h-eq\"}" | PATH="$1" HOME="$2" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_CONFIG= AGENT_MAILBOX_STATE="state=1" AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$3" "$4" | jq -r .reason' \
+    sh "$NOPATH" "$W/home-hk" "$SH" "$P/hooks/claude-watch-guard.sh")
+  case "$r" in (*"The agent-mailbox watcher for hk is not running"*)
+    ok "watch-guard reads session-stores under relative AGENT_MAILBOX_STATE=state=1" ;;
+    (*) no "watch-guard missed session-stores under relative AGENT_MAILBOX_STATE=state=1" "$r" ;; esac
 else
   sk "the Claude Code Stop hook (no jq)"
 fi
@@ -8072,6 +8080,14 @@ else
   kill -TERM "$bg_a" 2>/dev/null; wait "$bg_a" 2>/dev/null
   no "hook never started for the declined hand-off check"
 fi
+# (11) relative AGENT_MAILBOX_STATE containing '=': rewake hook reads session-stores via stdin redirection, not awk operand
+mkdir -p "$T/eqrw/state=1/session-stores"
+printf '1111111111111111 rw %s\n' "$W/home-rw/.config/agent-mailbox/config" > "$T/eqrw/state=1/session-stores/r-eq"
+in_dir "$T/eqrw" sh -c 'printf "{\"session_id\":\"r-eq\",\"prompt_id\":\"peq\"}" | HOME="$1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_CONFIG= AGENT_MAILBOX_STATE="state=1" AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= AI_AGENT=claude-code_2-1-68_harness "$2" "$3"' \
+  sh "$W/home-rw" "$SH" "$P/hooks/claude-rewake.sh" >/dev/null 2>&1
+[ "$(cat "$T/eqrw/state=1/rewake/rw/r-eq@1111111111111111/declined" 2>/dev/null)" = peq ] &&
+  ok "rewake hook reads session-stores under relative AGENT_MAILBOX_STATE=state=1" ||
+  no "rewake hook missed session-stores under relative AGENT_MAILBOX_STATE=state=1" "$(ls -la "$T/eqrw/state=1/rewake/rw" 2>&1)"
 # (at the end, every hook and watcher the section left running is stopped, with what it started, by the pid its pid file
 # holds: their command lines name the plugin, not this run's folder, so the exit cleanup wouldn't find them, and one
 # still running holds the run's output open until its 60 s limit)
@@ -9500,6 +9516,49 @@ as eq4 consume "$(basename "$eqn")" >/dev/null 2>&1
 in_dir "$T/eqwork" sh -c 'HOME="$1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_STATE="state=1" AGENT_MAILBOX_SESSION=eqs "$2" "$3" watch 1 1 </dev/null >/dev/null 2>&1' sh "$W/home-eq4" "$SH" "$CLI"
 expect "watch and doctor work with relative AGENT_MAILBOX_STATE=state=1" 0 "warn no watcher for eq4 is running on this store, though this session ran watch for it" \
   in_dir "$T/eqwork" sh -c 'HOME="$1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_STATE="state=1" AGENT_MAILBOX_SESSION=eqs "$2" "$3" doctor </dev/null' sh "$W/home-eq4" "$SH" "$CLI"
+# session_store first awk: plain watch retires another store's line under relative AGENT_MAILBOX_STATE=state=1
+mkdir -p "$T/eqwork/state=1/session-stores"
+printf '1111111111111111 eq4 /tmp/other.cfg\n' > "$T/eqwork/state=1/session-stores/eqs-retire"
+in_dir "$T/eqwork" sh -c 'HOME="$1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_STATE="state=1" AGENT_MAILBOX_SESSION=eqs-retire "$2" "$3" watch 1 1 </dev/null >/dev/null 2>&1' sh "$W/home-eq4" "$SH" "$CLI"
+grep -qx "1111111111111111 eq4 -" "$T/eqwork/state=1/session-stores/eqs-retire" &&
+  ok "plain watch retires another store line under relative AGENT_MAILBOX_STATE=state=1" ||
+  no "plain watch did not retire another store line under state=1" "$(cat "$T/eqwork/state=1/session-stores/eqs-retire" 2>&1)"
+# watch --also awk: detects another store's line under state=1 and refuses a mismatched --config
+printf '1111111111111111 eq4 /tmp/other.cfg\n' > "$T/eqwork/state=1/session-stores/eqs-also"
+expect "watch --also sees another store line under state=1 and refuses mismatched --config" 1 "which doesn't name this store" \
+  in_dir "$T/eqwork" sh -c 'HOME="$1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_STATE="state=1" AGENT_MAILBOX_SESSION=eqs-also AGENT_MAILBOX_STORE="$4" AGENT_MAILBOX_ADAPTER=dir AGENT_MAILBOX_NAME=eq4 "$2" "$3" --config "$5" watch 1 1 --also </dev/null' \
+  sh "$W/home-eq4" "$SH" "$CLI" "$T/eqnorm" "$W/home-eq1/.config/agent-mailbox/config"
+# doctor's two awks under state=1: with two store lines and a legacy rewake folder, doctor ignores the legacy
+# folder (first awk) and appends --also to its re-arm command (second awk)
+cp "$T/eqwork/state=1/session-stores/eqs" "$T/eqwork/state=1/session-stores/eqs-doc"
+printf '1111111111111111 eq4 /tmp/other.cfg\n' >> "$T/eqwork/state=1/session-stores/eqs-doc"
+mkdir -p "$T/eqwork/state=1/rewake/eq4/eqs-doc"
+expect "doctor with two store lines under state=1 ignores legacy rewake folder and prints --also" 0 \
+  "warn no watcher for eq4 is running on this store.*watch 120 0 --also" \
+  in_dir "$T/eqwork" sh -c 'HOME="$1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_STATE="state=1" AGENT_MAILBOX_SESSION=eqs-doc "$2" "$3" doctor </dev/null' sh "$W/home-eq4" "$SH" "$CLI"
+# git adapter packed-refs and lost-HEAD reflog awks under relative AGENT_MAILBOX_STATE=state=1
+git init -q --bare "$T/eqwork/eqgit.git"; git --git-dir="$T/eqwork/eqgit.git" symbolic-ref HEAD refs/heads/main
+eq_git() { _h=$1; shift; in_dir "$T/eqwork" sh -c 'h=$1; shift; HOME="$h" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_STATE="state=1" AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$@" </dev/null' sh "$_h" "$SH" "$CLI" "$@"; }
+eq_git "$W/home-eqg" setup --store "$T/eqwork/eqgit.git" --adapter git --name eqg >/dev/null
+eq_git "$W/home-eqg" init >/dev/null
+eq_git "$W/home-eqg" register --kind t --about t --no-key >/dev/null 2>&1
+eqcl=$(find "$T/eqwork/state=1/checkouts" -maxdepth 1 -mindepth 1 -type d -name '*-eqg' | head -n 1)
+eq_orig=$(git -C "$eqcl" rev-parse HEAD)
+rm -f "$eqcl/.git/refs/heads/main"
+printf '# pack-refs with: peeled fully-peeled sorted \n%s refs/heads/z1\n%s refs/heads/z2\n%s refs/heads/z3\n%s refs/heads/z4\n%s refs/heads/main\n' \
+  "$eq_orig" "$eq_orig" "$eq_orig" "$eq_orig" "$eq_orig" > "$eqcl/.git/packed-refs"
+expect "git packed-refs check refuses an unresolvable packed entry under AGENT_MAILBOX_STATE=state=1" 1 \
+  "refs/heads/main is listed in packed-refs but cannot be resolved" eq_git "$W/home-eqg" list
+rm -f "$eqcl/.git/packed-refs"
+git -C "$eqcl" update-ref refs/heads/main "$eq_orig"
+printf '#!/bin/sh\necho rejected >&2\nexit 1\n' > "$T/eqwork/eqgit.git/hooks/pre-receive"
+chmod +x "$T/eqwork/eqgit.git/hooks/pre-receive"
+printf 'unpub\n' | in_dir "$T/eqwork" sh -c 'HOME="$1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_STATE="state=1" AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$2" "$3" send eqg eq-lost -' sh "$W/home-eqg" "$SH" "$CLI" >/dev/null 2>&1 || true
+rm -f "$T/eqwork/eqgit.git/hooks/pre-receive"
+eq_unpub=$(git -C "$eqcl" rev-parse HEAD)
+git -C "$eqcl" update-ref -d refs/heads/main
+expect "git lost-HEAD reflog check finds unpublished commit under AGENT_MAILBOX_STATE=state=1" 1 \
+  "update-ref refs/heads/main $eq_unpub" eq_git "$W/home-eqg" agents
 }
 section doctor-odd-values sec_doctor_odd_values
 
@@ -12460,7 +12519,7 @@ else
   pin_ua=$(ls "$W/home-ub/.local/state/agent-mailbox/pins/"*/ua 2>/dev/null | head -n 1)
   chmod 000 "$pin_ua"
   out=$(as ub verify "$f" 2>&1); rc=$?
-  [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "^agent-mailbox: can't read ua's key pin (" &&
+  [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "^agent-mailbox: can't read ua's key pin (.*): check its permissions, or move it aside to pin the key again\$" &&
     ! printf '%s\n' "$out" | grep -Eq "changed|Permission denied" &&
     ok "verify with an unreadable key pin stops with exit 1 instead of reading changed" ||
     no "verify with an unreadable key pin didn't fail closed (exit $rc)" "$out"
