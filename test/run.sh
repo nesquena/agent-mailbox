@@ -10769,7 +10769,8 @@ section dir-name-race sec_dir_name_race dir
 
 sec_dir_interrupted_write() {
 echo "== dir: a stop signal mid-write leaves no debris and doesn't silently split reply or send --consume"
-T="$W/dirsig"; mkdir -p "$T/store" "$T/lnbin" "$T/lnubin" "$T/lnpostm" "$T/lnposts" "$T/mvpostm" "$T/mvposts" "$T/rmbin" "$T/rmpg" "$T/rmok" "$T/rmsig" "$T/rmtmp" "$T/rmuwrite" "$T/skbin"
+T="$W/dirsig"; mkdir -p "$T/store" "$T/lnbin" "$T/lnubin" "$T/lnpostm" "$T/lnposts" "$T/mvpostm" "$T/mvposts" "$T/rmbin" "$T/rmbin-con" "$T/rmpg" "$T/rmpg-con" "$T/rmok" "$T/rmsig" "$T/rmtmp" "$T/rmuwrite" "$T/skbin"
+ST_DW2="$W/home-dw2/.local/state/agent-mailbox"
 for a in dw1 dw2; do as $a setup --store "$T/store" --adapter dir --name $a >/dev/null; done
 as dw1 init >/dev/null
 if [ -n "$SSH" ]; then
@@ -11132,6 +11133,39 @@ EOF
     ok "dir: unsigned send --consume under group TERM before consume finishes consuming and reports sent" ||
     no "dir: unsigned send --consume under group TERM before consume failed (exit $rc)" "$out"
   expect "and dw2's unsigned-consumed message is gone under group TERM" 3 "no mail for dw2" as dw2 list
+  # 4k. consume under group TERM at three mid- and post-loop points: .sig rm (after 1st .md is unlinked), 2nd message's
+  # .md rm (after 1st message is gone), and later_drop's rm (after the removal loop, guarding against restoring traps early)
+  cat > "$T/rmpg-con/rm" <<EOF
+#!/bin/sh
+for a in "\$@"; do
+  hit=""
+  case "\$KILL_KIND:\$a" in
+    (sig:*/inbox/dw2/*-1.md.sig|second:*/inbox/dw2/*-2.md|later:*/later/*/dw2) hit=1 ;;
+  esac
+  if [ -n "\$hit" ] && [ -f "\$KILL_PID_FILE" ]; then
+    pg=\$(cat "\$KILL_PID_FILE"); '$REAL_RM' -f "\$KILL_PID_FILE"
+    kill -TERM -"\$pg" 2>/dev/null || :
+  fi
+done
+exec '$REAL_RM' "\$@"
+EOF
+  chmod +x "$T/rmpg-con/rm"
+  for _kk in sig second later; do
+    clean_inboxes
+    as dw1 send dw2 "pgcon-${_kk}-1" "$T/m" >/dev/null 2>&1
+    as dw1 send dw2 "pgcon-${_kk}-2" "$T/m" >/dev/null 2>&1
+    pc1=$(basename "$(as dw2 list | grep -- "-dw1-pgcon-${_kk}-1\\.md\$" | head -n 1)")
+    pc2=$(basename "$(as dw2 list | grep -- "-dw1-pgcon-${_kk}-2\\.md\$" | head -n 1)")
+    as dw2 later "$pc1" >/dev/null 2>&1
+    lf_dw2=$(ls "$ST_DW2"/later/*/dw2 2>/dev/null | head -n 1)
+    out=$(KILL_KIND="$_kk" run_dpg dw2 "$T/rmpg-con" "$T/pg6-$_kk" consume "$pc1" "$pc2" 2>&1); rc=$?
+    left=$(ls -A "$T/store/mailbox/inbox/dw2" | grep -v '^\.keep$' | tr '\n' ' ')
+    lf_gone=""; [ -n "$lf_dw2" ] && [ ! -e "$lf_dw2" ] && lf_gone=1
+    as dw2 later >/dev/null 2>&1; lrc=$?
+    [ "$rc" = 0 ] && printf '%s\n' "$out" | grep -qx "consumed" && [ -z "$left" ] && [ -n "$lf_gone" ] && [ "$lrc" = 3 ] &&
+      ok "dir: consume under group TERM at $_kk rm finishes removing .md, .sig, remaining messages and later mark" ||
+      no "dir: consume under group TERM at $_kk rm split or left debris (exit $rc, lf_gone=$lf_gone, later $lrc)" "left=[$left] out=[$out]"
+  done
 else
   sk "dir: process-group signal checks (no perl)"
 fi
@@ -11171,13 +11205,47 @@ out=$(run_dpid dw2 "$T/rmbin" "$T/p4" send dw1 sc-ans "$T/m" --consume "$m2" 2>&
   no "dir: send --consume TERMed before consume split or failed silently (exit $rc)" "$out"
 expect "and dw2's consumed message is gone" 3 "no mail for dw2" as dw2 list
 expect "and dw1 received sc-ans" 0 "-dw2-sc-ans\.md$" as dw1 list
+# 7. PID-only TERM on consume at three mid- and post-loop points: .sig rm, 2nd message's .md rm, and later_drop's rm
+cat > "$T/rmbin-con/rm" <<EOF
+#!/bin/sh
+for a in "\$@"; do
+  hit=""
+  case "\$KILL_KIND:\$a" in
+    (sig:*/inbox/dw2/*-1.md.sig|second:*/inbox/dw2/*-2.md|later:*/later/*/dw2) hit=1 ;;
+  esac
+  if [ -n "\$hit" ] && [ -f "\$KILL_PID_FILE" ]; then
+    pid=\$(cat "\$KILL_PID_FILE")
+    '$REAL_RM' -f "\$KILL_PID_FILE"
+    kill -TERM "\$pid" 2>/dev/null || :
+    sleep 0.3
+    kill -0 "\$pid" 2>/dev/null || exit 143
+  fi
+done
+exec '$REAL_RM' "\$@"
+EOF
+chmod +x "$T/rmbin-con/rm"
+for _kk in sig second later; do
+  clean_inboxes
+  as dw1 send dw2 "con-${_kk}-1" "$T/m" >/dev/null 2>&1
+  as dw1 send dw2 "con-${_kk}-2" "$T/m" >/dev/null 2>&1
+  cc1=$(basename "$(as dw2 list | grep -- "-dw1-con-${_kk}-1\\.md\$" | head -n 1)")
+  cc2=$(basename "$(as dw2 list | grep -- "-dw1-con-${_kk}-2\\.md\$" | head -n 1)")
+  as dw2 later "$cc1" >/dev/null 2>&1
+  lf_dw2=$(ls "$ST_DW2"/later/*/dw2 2>/dev/null | head -n 1)
+  out=$(KILL_KIND="$_kk" run_dpid dw2 "$T/rmbin-con" "$T/p5-$_kk" consume "$cc1" "$cc2" 2>&1); rc=$?
+  left=$(ls -A "$T/store/mailbox/inbox/dw2" | grep -v '^\.keep$' | tr '\n' ' ')
+  lf_gone=""; [ -n "$lf_dw2" ] && [ ! -e "$lf_dw2" ] && lf_gone=1
+  as dw2 later >/dev/null 2>&1; lrc=$?
+  [ "$rc" = 0 ] && printf '%s\n' "$out" | grep -qx "consumed" && [ -z "$left" ] && [ -n "$lf_gone" ] && [ "$lrc" = 3 ] &&
+    ok "dir: consume TERMed at $_kk rm finishes removing .md, .sig, remaining messages and later mark" ||
+    no "dir: consume TERMed at $_kk rm split or left debris (exit $rc, lf_gone=$lf_gone, later $lrc)" "left=[$left] out=[$out]"
+done
 # stale temp sweep (tmp_sweep): read, list, sent, holds, verify and reply remove stale $STATE/tmp.{read,list,sent,holds,allowed}.<deadpid>
 # older than an hour, while keeping recent dead-pid entries, live-pid entries (including EPERM), non-numeric suffixes,
 # and symlink targets (unlinking only the symlink itself)
 clean_inboxes
 as dw1 send dw2 sw-msg "$T/m" >/dev/null 2>&1
 sw_m=$(as dw2 list | grep -- '-dw1-sw-msg\.md$' | head -n 1)
-ST_DW2="$W/home-dw2/.local/state/agent-mailbox"
 mkdir -p "$ST_DW2"
 sh -c ':' & deadp=$!; wait "$deadp"
 sh -c ':' & deadp2=$!; wait "$deadp2"
@@ -12386,13 +12454,30 @@ else
   expect "an agent with no inbox folder, the mailbox's inbox searchable but not listable, has no mail" 3 "^no mail for uc" as uc list
   chmod 300 "$I"; expect "and the same at 300" 3 "^no mail for uc" as uc list
   chmod 755 "$I"
-  # a message or signature that can't be read: verify, reply and sent stop, saying so (verify said "bad", exit 6; sent
-  # left the message out)
+  # a message or signature that can't be read: verify, reply, send (--in-reply-to / --consume) and sent stop, saying so
   chmod 000 "$I/ub/$f"
   expect "verify of a message that can't be read stops, saying so (exit 1, not 6)" 1 "^agent-mailbox: can't read mailbox/inbox/ub/$f\$" as ub verify "$f"
   echo x > "$T/rb"; expect "and so does reply" 1 "^agent-mailbox: can't read mailbox/inbox/ub/$f\$" as ub reply "$f" "$T/rb"
   expect "and sent, by its sender" 1 "^agent-mailbox: can't read mailbox/inbox/ub/$f\$" as ua sent
-  chmod 644 "$I/ub/$f"; chmod 000 "$I/ub/$f.sig"
+  chmod 644 "$I/ub/$f"
+  # send --in-reply-to / --consume on a dedicated unreadable inbox message (isolated so a failure can't remove $f)
+  echo hiunr | as ua send ub munr - --context myproj >/dev/null
+  f_unr=$(ls "$I/ub" | grep -- '-ua-munr\.md$')
+  chmod 000 "$I/ub/$f_unr"
+  out=$(as ub send ua unr-irt "$T/rb" --in-reply-to "$f_unr" 2>&1); rc=$?
+  [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "^agent-mailbox: can't read mailbox/inbox/ub/$f_unr\$" &&
+    ! printf '%s\n' "$out" | grep -qi "awk:" && [ -z "$(ls "$I/ua" | grep -- '-ub-unr-irt\.md$')" ] &&
+    ok "send --in-reply-to on an unreadable inbox message stops cleanly and sends nothing" ||
+    no "send --in-reply-to on an unreadable inbox message didn't stop cleanly (exit $rc)" "$out"
+  out=$(as ub send ua unr-con "$T/rb" --consume "$f_unr" 2>&1); rc=$?
+  [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "^agent-mailbox: can't read mailbox/inbox/ub/$f_unr\$" &&
+    ! printf '%s\n' "$out" | grep -qi "awk:" && [ -z "$(ls "$I/ua" | grep -- '-ub-unr-con\.md$')" ] && [ -e "$I/ub/$f_unr" ] &&
+    ok "send --consume on an unreadable inbox message stops cleanly, sends nothing and keeps the message" ||
+    no "send --consume on an unreadable inbox message didn't stop cleanly (exit $rc)" "$out"
+  expect "send --in-reply-to with explicit --context still sends without reading the message" 0 "^sent " \
+    as ub send ua unr-ctx "$T/rb" --in-reply-to "$f_unr" --context explicit
+  [ ! -e "$I/ub/$f_unr" ] || { chmod 644 "$I/ub/$f_unr"; as ub consume "$f_unr" >/dev/null 2>&1; }
+  chmod 000 "$I/ub/$f.sig"
   expect "verify of a message whose signature can't be read stops, saying so" 1 "^agent-mailbox: can't read mailbox/inbox/ub/$f\.sig" as ub verify "$f"
   chmod 644 "$I/ub/$f.sig"
   expect "with both readable, verify says verified" 0 "^verified$" as ub verify "$f"
@@ -12712,6 +12797,99 @@ printf '%s\n' '#!/bin/sh' "'$(command -v find)' \"\$@\"; rc=\$?" 'case "$1" in (
 out=$(PATH="$T/shim-holds:$PATH" RACE_RM="$I/ub/$m2"; export PATH RACE_RM; as ub holds "u#1" --version v1 2>&1); rc=$?
 [ "$rc" = 5 ] && printf '%s\n' "$out" | grep -q "u#1 is held by ua" && [ ! -e "$I/ub/$m2" ] &&
   ok "holds passes over a message consumed after its peek, and decides on the rest" || no "holds stopped on a message consumed after its peek (exit $rc)" "$out"
+# exact-name inbox membership (checked via inbox_files rather than [ -f ]): a PATH find shim returning an upper-case
+# entry name while the lower-case file sits on disk exercises exact matching on both case-sensitive and case-insensitive disks
+echo hiex | as ua send ub exact1 - --context proj-ex >/dev/null
+em=$(ls "$I/ub" | grep -- '-ua-exact1\.md$')
+em_up=$(printf '%s\n' "$em" | sed 's/-ua-exact1\.md$/-UA-EXACT1.md/')
+mkdir -p "$T/shim-case"
+printf '%s\n' '#!/bin/sh' \
+  "'$(command -v find)' \"\$@\" | sed \"s|$em\$|$em_up|\"" > "$T/shim-case/find"
+chmod +x "$T/shim-case/find"
+# keep a backup so each mutating subtest runs against a present file even when failing on an unfixed CLI
+cp "$I/ub/$em" "$T/em.bak"; cp "$I/ub/$em.sig" "$T/em.sig.bak"
+restore_em() { [ -f "$I/ub/$em" ] || { cp "$T/em.bak" "$I/ub/$em"; cp "$T/em.sig.bak" "$I/ub/$em.sig"; }; }
+out=$(PATH="$T/shim-case:$PATH"; export PATH; as ub send ua ex-irt "$T/rb" --in-reply-to "$em" 2>&1); rc=$?
+ex_sent=$(printf '%s\n' "$out" | sed -n 's|^sent ||p')
+[ "$rc" = 0 ] && [ -n "$ex_sent" ] && grep -qx "context: general" "$T/store/$ex_sent" &&
+  ok "send --in-reply-to does not inherit context from a case-mismatched file" ||
+  no "send --in-reply-to inherited context across case mismatch (exit $rc)" "$out"
+# concurrent consume race: if the answered message disappears between inbox_files and send's context read,
+# send --in-reply-to falls back to context: general instead of dying with can't read
+echo hirace | as ua send ub race-irt - --context proj-race >/dev/null
+rm_irt=$(ls "$I/ub" | grep -- '-ua-race-irt\.md$')
+mkdir -p "$T/shim-race-irt"
+printf '%s\n' '#!/bin/sh' "'$(command -v find)' \"\$@\"; rc=\$?" \
+  'case "$1" in (*/inbox/ub) [ -n "${RACE_MV:-}" ] && [ -e "$RACE_MV" ] && mv "$RACE_MV" "$RACE_MV.gone" ;; esac' \
+  'exit $rc' > "$T/shim-race-irt/find"; chmod +x "$T/shim-race-irt/find"
+out=$(PATH="$T/shim-race-irt:$PATH" RACE_MV="$I/ub/$rm_irt"; export PATH RACE_MV; as ub send ua race-ans "$T/rb" --in-reply-to "$rm_irt" 2>&1); rc=$?
+rm_sent=$(printf '%s\n' "$out" | sed -n 's|^sent ||p')
+[ "$rc" = 0 ] && [ -n "$rm_sent" ] && grep -qx "context: general" "$T/store/$rm_sent" && [ -e "$I/ub/$rm_irt.gone" ] &&
+  ok "send --in-reply-to falls back to context: general if the answered message disappears after listing" ||
+  no "send --in-reply-to failed when answered message disappeared after listing (exit $rc)" "$out"
+rm -f "$I/ub/$rm_irt.gone" "$I/ub/$rm_irt.sig"
+# reply checks the message is in your inbox, then send checks again when it consumes it: one consumed in between
+# (another session under the same name) stops the reply, sending nothing
+echo hirace2 | as ua send ub race-rep - --context proj-race >/dev/null
+rr=$(ls "$I/ub" | grep -- '-ua-race-rep\.md$')
+mkdir -p "$T/shim-race-rep"; rm -f "$T/race-rep.n"
+printf '%s\n' '#!/bin/sh' \
+  'case "$1" in (*/inbox/ub) echo x >> "$RACE_N"; [ "$(wc -l < "$RACE_N")" -eq 2 ] && mv "$RACE_MV" "$RACE_MV.gone" ;; esac' \
+  "exec '$(command -v find)' \"\$@\"" > "$T/shim-race-rep/find"; chmod +x "$T/shim-race-rep/find"
+ua_before=$(ls "$I/ua" | grep -c -- '-ub-race-rep\.md$')
+out=$(PATH="$T/shim-race-rep:$PATH" RACE_MV="$I/ub/$rr" RACE_N="$T/race-rep.n"; export PATH RACE_MV RACE_N
+  as ub reply "$rr" "$T/rb" 2>&1); rc=$?
+ua_after=$(ls "$I/ua" | grep -c -- '-ub-race-rep\.md$')
+[ "$rc" = 1 ] && printf '%s\n' "$out" | grep -qx "agent-mailbox: not in your inbox: $rr" && [ "$ua_after" = "$ua_before" ] &&
+  [ -e "$I/ub/$rr.gone" ] &&
+  ok "reply stops, sending nothing, when its message is consumed after reply's own check" ||
+  no "reply sent, or didn't say why, when its message was consumed after reply's own check (exit $rc)" "$out"
+rm -f "$I/ub/$rr.gone" "$I/ub/$rr.sig" "$T/race-rep.n"
+out=$(PATH="$T/shim-case:$PATH"; export PATH; as ub verify "$em" 2>&1); rc=$?
+[ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "no such message $em" &&
+  ok "verify by bare name checks exact name from inbox_files, refusing a case mismatch" ||
+  no "verify by bare name accepted a case-mismatched name (exit $rc)" "$out"
+out=$(PATH="$T/shim-case:$PATH"; export PATH; as ub later "$em" 2>&1); rc=$?
+[ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "not in your inbox: $em" &&
+  ok "later checks exact name from inbox_files, refusing a case mismatch" ||
+  no "later accepted a case-mismatched name (exit $rc)" "$out"
+out=$(PATH="$T/shim-case:$PATH"; export PATH; as ub reply "$em" "$T/rb" 2>&1); rc=$?
+[ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "not in your inbox: $em" && [ -f "$I/ub/$em" ] &&
+  ok "reply checks exact name from inbox_files, refusing a case mismatch" ||
+  no "reply accepted a case-mismatched name (exit $rc)" "$out"
+restore_em
+out=$(PATH="$T/shim-case:$PATH"; export PATH; as ub send ua ex-sc "$T/rb" --consume "$em" 2>&1); rc=$?
+[ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "not in your inbox: $em" && [ -f "$I/ub/$em" ] &&
+  [ -z "$(ls "$I/ua" | grep -- '-ub-ex-sc\.md$')" ] &&
+  ok "send --consume checks exact name from inbox_files, refusing a case mismatch" ||
+  no "send --consume accepted a case-mismatched name (exit $rc)" "$out"
+restore_em
+out=$(PATH="$T/shim-case:$PATH"; export PATH; as ub consume "$em" 2>&1); rc=$?
+[ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "not in your inbox: $em" && [ -f "$I/ub/$em" ] &&
+  ok "consume checks exact name from inbox_files, refusing a case mismatch" ||
+  no "consume accepted a case-mismatched name (exit $rc)" "$out"
+restore_em
+# native case-insensitive filesystem check (git and dir): skipped on case-sensitive disks
+: > "$T/caseprobe"
+if [ -f "$T/CASEPROBE" ]; then
+  echo hici | as ga send gb ci-msg - >/dev/null 2>&1
+  mg=$(basename "$(as gb list | grep -- '-ga-ci-msg\.md$')")
+  mg_up=$(printf '%s\n' "$mg" | sed 's/-ga-ci-msg\.md$/-GA-CI-MSG.md/')
+  expect "git consume refuses a wrong-case name on a case-insensitive disk" 1 "not in your inbox: $mg_up" as gb consume "$mg_up"
+  expect "and the original git message stays in the inbox" 0 "$mg" as gb list
+  expect "git send --consume refuses a wrong-case name on a case-insensitive disk" 1 "not in your inbox: $mg_up" \
+    as gb send ga ci-sc "$T/rb" --consume "$mg_up"
+  [ -z "$(as ga list 2>/dev/null | grep -- '-gb-ci-sc\.md$')" ] &&
+    ok "and git send --consume sends nothing on wrong-case refusal" || no "git send --consume sent on wrong-case refusal"
+  as ub later "$em" >/dev/null 2>&1
+  expect "dir consume refuses a wrong-case name on a case-insensitive disk" 1 "not in your inbox: $em_up" as ub consume "$em_up"
+  expect "and keeps both the dir message and its later mark" 0 "$em" as ub later
+  restore_em
+  expect "dir later refuses a wrong-case name on a case-insensitive disk" 1 "not in your inbox: $em_up" as ub later "$em_up"
+  expect "dir verify by bare name refuses a wrong-case name on a case-insensitive disk" 1 "no such message $em_up" as ub verify "$em_up"
+else
+  sk "native case-insensitive disk checks for consume, send --consume, later, and verify (case-sensitive filesystem)"
+fi
 else sk "dir-unreadable (no ssh-keygen -Y)"; fi
 }
 section dir-unreadable sec_dir_unreadable dir
