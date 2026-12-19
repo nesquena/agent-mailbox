@@ -3326,7 +3326,7 @@ EOF
     i=0; while [ ! -f "$T/in-lock-wait" ] && kill -0 "$wp" 2>/dev/null && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done
   else
     i=0; while [ ! -s "$T/p6" ] && kill -0 "$wp" 2>/dev/null && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done
-    sleep 1
+    sleep 3
   fi
   lpid=$(cat "$T/p6" 2>/dev/null)
   kill -TERM "$lpid" 2>/dev/null; wait "$wp"; rc=$?
