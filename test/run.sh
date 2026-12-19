@@ -12828,6 +12828,23 @@ rm_sent=$(printf '%s\n' "$out" | sed -n 's|^sent ||p')
   ok "send --in-reply-to falls back to context: general if the answered message disappears after listing" ||
   no "send --in-reply-to failed when answered message disappeared after listing (exit $rc)" "$out"
 rm -f "$I/ub/$rm_irt.gone" "$I/ub/$rm_irt.sig"
+# reply checks the message is in your inbox, then send checks again when it consumes it: one consumed in between
+# (another session under the same name) stops the reply, sending nothing
+echo hirace2 | as ua send ub race-rep - --context proj-race >/dev/null
+rr=$(ls "$I/ub" | grep -- '-ua-race-rep\.md$')
+mkdir -p "$T/shim-race-rep"; rm -f "$T/race-rep.n"
+printf '%s\n' '#!/bin/sh' \
+  'case "$1" in (*/inbox/ub) echo x >> "$RACE_N"; [ "$(wc -l < "$RACE_N")" -eq 2 ] && mv "$RACE_MV" "$RACE_MV.gone" ;; esac' \
+  "exec '$(command -v find)' \"\$@\"" > "$T/shim-race-rep/find"; chmod +x "$T/shim-race-rep/find"
+ua_before=$(ls "$I/ua" | grep -c -- '-ub-race-rep\.md$')
+out=$(PATH="$T/shim-race-rep:$PATH" RACE_MV="$I/ub/$rr" RACE_N="$T/race-rep.n"; export PATH RACE_MV RACE_N
+  as ub reply "$rr" "$T/rb" 2>&1); rc=$?
+ua_after=$(ls "$I/ua" | grep -c -- '-ub-race-rep\.md$')
+[ "$rc" = 1 ] && printf '%s\n' "$out" | grep -qx "agent-mailbox: not in your inbox: $rr" && [ "$ua_after" = "$ua_before" ] &&
+  [ -e "$I/ub/$rr.gone" ] &&
+  ok "reply stops, sending nothing, when its message is consumed after reply's own check" ||
+  no "reply sent, or didn't say why, when its message was consumed after reply's own check (exit $rc)" "$out"
+rm -f "$I/ub/$rr.gone" "$I/ub/$rr.sig" "$T/race-rep.n"
 out=$(PATH="$T/shim-case:$PATH"; export PATH; as ub verify "$em" 2>&1); rc=$?
 [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "no such message $em" &&
   ok "verify by bare name checks exact name from inbox_files, refusing a case mismatch" ||

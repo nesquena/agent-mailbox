@@ -985,7 +985,7 @@ cmd="${1:-help}"; [ $# -gt 0 ] && shift
 # reply answers a message in your inbox: it reads the addressee (the message's sender) and topic from the message, then
 # runs as send with --in-reply-to and --consume naming it, so the answer and the receipt are one change (PROTOCOL.md
 # section 5). The store is opened here, once, and send goes on from it (LOADED)
-LOADED="" REPLY_IB=""
+LOADED=""
 if [ "$cmd" = reply ]; then
   ru='usage: reply <file> <body.md|-> [--needs text] [--context c] [--hold|--release "<item> <version>"] [--keep]'
   [ $# -ge 1 ] || die "$ru"
@@ -1008,7 +1008,6 @@ if [ "$cmd" = reply ]; then
   # (match the exact name in your inbox, never a link or another case on a case-insensitive disk, as read checks)
   ib=$(inbox_files "$ME") || exit 1
   in_inbox "$ib" "$rf" || die "not in your inbox: $rf"
-  REPLY_IB=$ib
   cat -- "$rp" >/dev/null 2>&1 || die "can't read $(rel "$rp")"
   hdr_ok "$rp" || die "$rf has a header that isn't plain (verify reads it bad), so reply can't tell who sent it; answer with send if you mean to"
   rfrom=$(field from "$rp") rtopic=$(field topic "$rp")
@@ -1472,16 +1471,16 @@ send)
   # removals go through your own inbox folder, never a link to elsewhere (a .sig link inside it is removed as a link)
   # (an inbox that can't be read or written stops it before anything is sent, as for consume: one it could search or
   # list but not write would send and then fail to consume; membership matches exact names from inbox_files, as read does)
-  ib=$REPLY_IB; REPLY_IB=""
+  ib=""
   if [ -n "$consume" ]; then
-    no_link "$M/inbox/$ME"; [ -n "$ib" ] || ib=$(inbox_files "$ME") || exit 1
+    no_link "$M/inbox/$ME"; ib=$(inbox_files "$ME") || exit 1
     [ ! -d "$M/inbox/$ME" ] || [ -w "$M/inbox/$ME" ] || die "can't write $(rel "$M/inbox/$ME")"
     for c in $consume; do in_inbox "$ib" "$c" || die "not in your inbox: $c"; done
   fi
   # a reply keeps the thread's context (PROTOCOL.md section 5), read from the message it answers while that's still
   # in your inbox; otherwise, and for a value that isn't a valid context, it's "general"
   if [ -z "$ctx_set" ] && matches "$MSG_RE" "$reply"; then
-    [ -n "$ib" ] || [ -n "$consume" ] || ib=$(inbox_files "$ME") || exit 1
+    [ -n "$consume" ] || ib=$(inbox_files "$ME") || exit 1
     if in_inbox "$ib" "$reply"; then
       if cat -- "$M/inbox/$ME/$reply" >/dev/null 2>&1; then
         context=$(field context "$M/inbox/$ME/$reply" 2>/dev/null); matches "$NAME_RE" "$context" || context=""
