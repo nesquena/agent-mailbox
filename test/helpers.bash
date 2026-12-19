@@ -15,6 +15,15 @@ unset XDG_CONFIG_HOME XDG_STATE_HOME AGENT_MAILBOX_CONFIG AGENT_MAILBOX_STATE AG
 # every test is bounded: one that runs past BATS_TEST_TIMEOUT seconds (120 unless set) fails, rather than hanging the run
 export BATS_TEST_TIMEOUT="${BATS_TEST_TIMEOUT:-120}"
 
+# bats-core 1.14 declares BATS_killer_pid local to bats_perform_test, which bash 5.x drops before the EXIT trap on
+# errexit, so the trap can't stop the timeout watchdog and every failing test waits BATS_TEST_TIMEOUT s. Copying the
+# pid to a global keeps it visible to that trap; the watchdog still runs until bats stops it. Bash before 4.2 has no
+# declare -g and is unaffected. Remove once bats declares it global.
+bats::on_failure() {
+  [ -n "${BATS_killer_pid:-}" ] || return 0
+  declare -g BATS_killer_pid="$BATS_killer_pid" 2>/dev/null || true
+}
+
 # workdir: make and print a folder for this file's fixtures, with a space in its path, as in a macOS home folder like
 # "/Users/Jo Smith". bats removes it after the file's last test.
 workdir() { : "${BATS_FILE_TMPDIR:?test/*.bats needs bats-core 1.4 or later}"; mkdir -p "$BATS_FILE_TMPDIR/agent mailbox test" && printf '%s\n' "$BATS_FILE_TMPDIR/agent mailbox test"; }
