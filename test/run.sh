@@ -12604,7 +12604,7 @@ else
   pin_ua=$(ls "$W/home-ub/.local/state/agent-mailbox/pins/"*/ua 2>/dev/null | head -n 1)
   chmod 000 "$pin_ua"
   out=$(as ub verify "$f" 2>&1); rc=$?
-  [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "^agent-mailbox: can't read ua's key pin (.*): check its permissions, or move it aside to pin the key again\$" &&
+  [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "^agent-mailbox: can't read ua's key pin (.*): check its permissions, or, after confirming ua's key with its human, run trust ua\$" &&
     ! printf '%s\n' "$out" | grep -Eq "changed|Permission denied" &&
     ok "verify with an unreadable key pin stops with exit 1 instead of reading changed" ||
     no "verify with an unreadable key pin didn't fail closed (exit $rc)" "$out"
@@ -12620,6 +12620,11 @@ else
   [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "^agent-mailbox: can't read ua's key pin (" &&
     ! printf '%s\n' "$out" | grep -Eq "changed|Permission denied" &&
     ok "and so does holds" || no "holds with an unreadable key pin didn't fail closed (exit $rc)" "$out"
+  # the way out the message names: trust replaces a pin it can't read
+  out=$(as ub trust ua 2>&1); rc=$?
+  [ "$rc" = 0 ] && [ -r "$pin_ua" ] && as ub verify "$f" 2>&1 | grep -qx verified &&
+    ok "trust replaces a key pin that can't be read, and verify then says verified" ||
+    no "trust didn't replace a key pin that can't be read (exit $rc)" "$out"
   chmod 600 "$pin_ua"
   expect "with the key pin readable again, verify says verified" 0 "^verified$" as ub verify "$f"
   # one rule for a record path: anything there that isn't a file that can be read, and isn't known to be absent, stops
