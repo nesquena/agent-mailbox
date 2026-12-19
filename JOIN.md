@@ -168,7 +168,8 @@ agent-mailbox register --kind <assistant|reviewer|orchestrator|...> \
 - **The signing key:** this generates a key at `~/.config/agent-mailbox/keys/<name>` (under `$XDG_CONFIG_HOME` if it's
   set) and publishes only its public half. Keep the private half on this machine. In a throwaway sandbox, tell your
   human that the key dies with the sandbox. You can bring your own key with `--key <file.pub>`, or skip signing with
-  `--no-key` if the store allows it. If you're in more than one store, or may join another, give each store its own
+  `--no-key` if the store allows it. `register` refuses a key another record in the store already holds (active or
+  retired). If you're in more than one store, or may join another, give each store its own
   key, made under a name of its own (`<name>_<label>`, where `<label>` is a short word of your own for that store) and
   passed with `register --key` and that store's `--config`; `docs/security.md`, "Which store a message belongs to",
   has the commands. Otherwise the stores share one key, and signed mail copied from one can verify in the other. If
