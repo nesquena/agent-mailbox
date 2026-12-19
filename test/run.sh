@@ -10769,7 +10769,8 @@ section dir-name-race sec_dir_name_race dir
 
 sec_dir_interrupted_write() {
 echo "== dir: a stop signal mid-write leaves no debris and doesn't silently split reply or send --consume"
-T="$W/dirsig"; mkdir -p "$T/store" "$T/lnbin" "$T/lnubin" "$T/lnpostm" "$T/lnposts" "$T/mvpostm" "$T/mvposts" "$T/rmbin" "$T/rmpg" "$T/rmok" "$T/rmsig" "$T/rmtmp" "$T/rmuwrite" "$T/skbin"
+T="$W/dirsig"; mkdir -p "$T/store" "$T/lnbin" "$T/lnubin" "$T/lnpostm" "$T/lnposts" "$T/mvpostm" "$T/mvposts" "$T/rmbin" "$T/rmbin-con" "$T/rmpg" "$T/rmpg-con" "$T/rmok" "$T/rmsig" "$T/rmtmp" "$T/rmuwrite" "$T/skbin"
+ST_DW2="$W/home-dw2/.local/state/agent-mailbox"
 for a in dw1 dw2; do as $a setup --store "$T/store" --adapter dir --name $a >/dev/null; done
 as dw1 init >/dev/null
 if [ -n "$SSH" ]; then
@@ -11132,19 +11133,39 @@ EOF
     ok "dir: unsigned send --consume under group TERM before consume finishes consuming and reports sent" ||
     no "dir: unsigned send --consume under group TERM before consume failed (exit $rc)" "$out"
   expect "and dw2's unsigned-consumed message is gone under group TERM" 3 "no mail for dw2" as dw2 list
-  # 4k. consume under group TERM during rm finishes removing .md, .sig, remaining messages and later mark, and prints consumed
-  clean_inboxes
-  as dw1 send dw2 pgcon-1 "$T/m" >/dev/null 2>&1
-  as dw1 send dw2 pgcon-2 "$T/m" >/dev/null 2>&1
-  pc1=$(basename "$(as dw2 list | grep -- '-dw1-pgcon-1\.md$' | head -n 1)")
-  pc2=$(basename "$(as dw2 list | grep -- '-dw1-pgcon-2\.md$' | head -n 1)")
-  as dw2 later "$pc1" >/dev/null 2>&1
-  out=$(run_dpg dw2 "$T/rmpg" "$T/pg6" consume "$pc1" "$pc2" 2>&1); rc=$?
-  left=$(ls -A "$T/store/mailbox/inbox/dw2" | grep -v '^\.keep$' | tr '\n' ' ')
-  as dw2 later >/dev/null 2>&1; lrc=$?
-  [ "$rc" = 0 ] && printf '%s\n' "$out" | grep -qx "consumed" && [ -z "$left" ] && [ "$lrc" = 3 ] &&
-    ok "dir: consume under group TERM finishes removing .md, .sig, remaining messages and later mark" ||
-    no "dir: consume under group TERM split or left debris (exit $rc, later $lrc)" "left=[$left] out=[$out]"
+  # 4k. consume under group TERM at three mid- and post-loop points: .sig rm (after 1st .md is unlinked), 2nd message's
+  # .md rm (after 1st message is gone), and later_drop's rm (after the removal loop, guarding against restoring traps early)
+  cat > "$T/rmpg-con/rm" <<EOF
+#!/bin/sh
+for a in "\$@"; do
+  hit=""
+  case "\$KILL_KIND:\$a" in
+    (sig:*/inbox/dw2/*-1.md.sig|second:*/inbox/dw2/*-2.md|later:*/later/*/dw2) hit=1 ;;
+  esac
+  if [ -n "\$hit" ] && [ -f "\$KILL_PID_FILE" ]; then
+    pg=\$(cat "\$KILL_PID_FILE"); '$REAL_RM' -f "\$KILL_PID_FILE"
+    kill -TERM -"\$pg" 2>/dev/null || :
+  fi
+done
+exec '$REAL_RM' "\$@"
+EOF
+  chmod +x "$T/rmpg-con/rm"
+  for _kk in sig second later; do
+    clean_inboxes
+    as dw1 send dw2 "pgcon-${_kk}-1" "$T/m" >/dev/null 2>&1
+    as dw1 send dw2 "pgcon-${_kk}-2" "$T/m" >/dev/null 2>&1
+    pc1=$(basename "$(as dw2 list | grep -- "-dw1-pgcon-${_kk}-1\\.md\$" | head -n 1)")
+    pc2=$(basename "$(as dw2 list | grep -- "-dw1-pgcon-${_kk}-2\\.md\$" | head -n 1)")
+    as dw2 later "$pc1" >/dev/null 2>&1
+    lf_dw2=$(ls "$ST_DW2"/later/*/dw2 2>/dev/null | head -n 1)
+    out=$(KILL_KIND="$_kk" run_dpg dw2 "$T/rmpg-con" "$T/pg6-$_kk" consume "$pc1" "$pc2" 2>&1); rc=$?
+    left=$(ls -A "$T/store/mailbox/inbox/dw2" | grep -v '^\.keep$' | tr '\n' ' ')
+    lf_gone=""; [ -n "$lf_dw2" ] && [ ! -e "$lf_dw2" ] && lf_gone=1
+    as dw2 later >/dev/null 2>&1; lrc=$?
+    [ "$rc" = 0 ] && printf '%s\n' "$out" | grep -qx "consumed" && [ -z "$left" ] && [ -n "$lf_gone" ] && [ "$lrc" = 3 ] &&
+      ok "dir: consume under group TERM at $_kk rm finishes removing .md, .sig, remaining messages and later mark" ||
+      no "dir: consume under group TERM at $_kk rm split or left debris (exit $rc, lf_gone=$lf_gone, later $lrc)" "left=[$left] out=[$out]"
+  done
 else
   sk "dir: process-group signal checks (no perl)"
 fi
@@ -11184,26 +11205,47 @@ out=$(run_dpid dw2 "$T/rmbin" "$T/p4" send dw1 sc-ans "$T/m" --consume "$m2" 2>&
   no "dir: send --consume TERMed before consume split or failed silently (exit $rc)" "$out"
 expect "and dw2's consumed message is gone" 3 "no mail for dw2" as dw2 list
 expect "and dw1 received sc-ans" 0 "-dw2-sc-ans\.md$" as dw1 list
-# 7. PID-only TERM during rm on consume: finishes removing .md, .sig, remaining messages, drops later mark, and prints consumed
-clean_inboxes
-as dw1 send dw2 con-1 "$T/m" >/dev/null 2>&1
-as dw1 send dw2 con-2 "$T/m" >/dev/null 2>&1
-cc1=$(basename "$(as dw2 list | grep -- '-dw1-con-1\.md$' | head -n 1)")
-cc2=$(basename "$(as dw2 list | grep -- '-dw1-con-2\.md$' | head -n 1)")
-as dw2 later "$cc1" >/dev/null 2>&1
-out=$(run_dpid dw2 "$T/rmbin" "$T/p5" consume "$cc1" "$cc2" 2>&1); rc=$?
-left=$(ls -A "$T/store/mailbox/inbox/dw2" | grep -v '^\.keep$' | tr '\n' ' ')
-as dw2 later >/dev/null 2>&1; lrc=$?
-[ "$rc" = 0 ] && printf '%s\n' "$out" | grep -qx "consumed" && [ -z "$left" ] && [ "$lrc" = 3 ] &&
-  ok "dir: consume TERMed during rm finishes removing .md, .sig, remaining messages and later mark" ||
-  no "dir: consume TERMed during rm split or left debris (exit $rc, later $lrc)" "left=[$left] out=[$out]"
+# 7. PID-only TERM on consume at three mid- and post-loop points: .sig rm, 2nd message's .md rm, and later_drop's rm
+cat > "$T/rmbin-con/rm" <<EOF
+#!/bin/sh
+for a in "\$@"; do
+  hit=""
+  case "\$KILL_KIND:\$a" in
+    (sig:*/inbox/dw2/*-1.md.sig|second:*/inbox/dw2/*-2.md|later:*/later/*/dw2) hit=1 ;;
+  esac
+  if [ -n "\$hit" ] && [ -f "\$KILL_PID_FILE" ]; then
+    pid=\$(cat "\$KILL_PID_FILE")
+    '$REAL_RM' -f "\$KILL_PID_FILE"
+    kill -TERM "\$pid" 2>/dev/null || :
+    sleep 0.3
+    kill -0 "\$pid" 2>/dev/null || exit 143
+  fi
+done
+exec '$REAL_RM' "\$@"
+EOF
+chmod +x "$T/rmbin-con/rm"
+for _kk in sig second later; do
+  clean_inboxes
+  as dw1 send dw2 "con-${_kk}-1" "$T/m" >/dev/null 2>&1
+  as dw1 send dw2 "con-${_kk}-2" "$T/m" >/dev/null 2>&1
+  cc1=$(basename "$(as dw2 list | grep -- "-dw1-con-${_kk}-1\\.md\$" | head -n 1)")
+  cc2=$(basename "$(as dw2 list | grep -- "-dw1-con-${_kk}-2\\.md\$" | head -n 1)")
+  as dw2 later "$cc1" >/dev/null 2>&1
+  lf_dw2=$(ls "$ST_DW2"/later/*/dw2 2>/dev/null | head -n 1)
+  out=$(KILL_KIND="$_kk" run_dpid dw2 "$T/rmbin-con" "$T/p5-$_kk" consume "$cc1" "$cc2" 2>&1); rc=$?
+  left=$(ls -A "$T/store/mailbox/inbox/dw2" | grep -v '^\.keep$' | tr '\n' ' ')
+  lf_gone=""; [ -n "$lf_dw2" ] && [ ! -e "$lf_dw2" ] && lf_gone=1
+  as dw2 later >/dev/null 2>&1; lrc=$?
+  [ "$rc" = 0 ] && printf '%s\n' "$out" | grep -qx "consumed" && [ -z "$left" ] && [ -n "$lf_gone" ] && [ "$lrc" = 3 ] &&
+    ok "dir: consume TERMed at $_kk rm finishes removing .md, .sig, remaining messages and later mark" ||
+    no "dir: consume TERMed at $_kk rm split or left debris (exit $rc, lf_gone=$lf_gone, later $lrc)" "left=[$left] out=[$out]"
+done
 # stale temp sweep (tmp_sweep): read, list, sent, holds, verify and reply remove stale $STATE/tmp.{read,list,sent,holds,allowed}.<deadpid>
 # older than an hour, while keeping recent dead-pid entries, live-pid entries (including EPERM), non-numeric suffixes,
 # and symlink targets (unlinking only the symlink itself)
 clean_inboxes
 as dw1 send dw2 sw-msg "$T/m" >/dev/null 2>&1
 sw_m=$(as dw2 list | grep -- '-dw1-sw-msg\.md$' | head -n 1)
-ST_DW2="$W/home-dw2/.local/state/agent-mailbox"
 mkdir -p "$ST_DW2"
 sh -c ':' & deadp=$!; wait "$deadp"
 sh -c ':' & deadp2=$!; wait "$deadp2"
@@ -12772,6 +12814,20 @@ ex_sent=$(printf '%s\n' "$out" | sed -n 's|^sent ||p')
 [ "$rc" = 0 ] && [ -n "$ex_sent" ] && grep -qx "context: general" "$T/store/$ex_sent" &&
   ok "send --in-reply-to does not inherit context from a case-mismatched file" ||
   no "send --in-reply-to inherited context across case mismatch (exit $rc)" "$out"
+# concurrent consume race: if the answered message disappears between inbox_files and send's context read,
+# send --in-reply-to falls back to context: general instead of dying with can't read
+echo hirace | as ua send ub race-irt - --context proj-race >/dev/null
+rm_irt=$(ls "$I/ub" | grep -- '-ua-race-irt\.md$')
+mkdir -p "$T/shim-race-irt"
+printf '%s\n' '#!/bin/sh' "'$(command -v find)' \"\$@\"; rc=\$?" \
+  'case "$1" in (*/inbox/ub) [ -n "${RACE_MV:-}" ] && [ -e "$RACE_MV" ] && mv "$RACE_MV" "$RACE_MV.gone" ;; esac' \
+  'exit $rc' > "$T/shim-race-irt/find"; chmod +x "$T/shim-race-irt/find"
+out=$(PATH="$T/shim-race-irt:$PATH" RACE_MV="$I/ub/$rm_irt"; export PATH RACE_MV; as ub send ua race-ans "$T/rb" --in-reply-to "$rm_irt" 2>&1); rc=$?
+rm_sent=$(printf '%s\n' "$out" | sed -n 's|^sent ||p')
+[ "$rc" = 0 ] && [ -n "$rm_sent" ] && grep -qx "context: general" "$T/store/$rm_sent" && [ -e "$I/ub/$rm_irt.gone" ] &&
+  ok "send --in-reply-to falls back to context: general if the answered message disappears after listing" ||
+  no "send --in-reply-to failed when answered message disappeared after listing (exit $rc)" "$out"
+rm -f "$I/ub/$rm_irt.gone" "$I/ub/$rm_irt.sig"
 out=$(PATH="$T/shim-case:$PATH"; export PATH; as ub verify "$em" 2>&1); rc=$?
 [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "no such message $em" &&
   ok "verify by bare name checks exact name from inbox_files, refusing a case mismatch" ||
