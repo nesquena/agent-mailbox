@@ -115,7 +115,7 @@ once() { case " $seen " in (*" $1 "*) die "$1 was given twice: ${2:-it takes one
 # matches <ERE> <value>: the whole value, on one line, matches. printf, not echo: dash's echo reads backslash escapes
 # (a `\c` would cut the value short), and a line break or carriage return never passes
 NL='
-' CR=$(printf '\r') TAB=$(printf '\t')
+' CR=$(printf '\r') TAB=$(printf '\t') SOH=$(printf '\001')
 matches() { case "$2" in (*"$NL"*|*"$CR"*) return 1 ;; esac; printf '%s\n' "$2" | grep -Eq -- "$1"; }
 # phys <folder>: its physical path. hops <file>: the physical path of the file as named, then of each link it leads to
 # (at most 40), one per line (plain readlink is on Linux, macOS, BSD); each hop's folders that are links are followed
@@ -398,10 +398,13 @@ stamp_iso() { echo "$1" | sed -E 's/^(....)(..)(..)T(..)(..)(..)Z$/\1-\2-\3T\4:\
 # OpenSSH 8.1+ lists `ssh-keygen -Y sign` in its usage; older versions don't (ERE, so BSD grep reads it the same)
 have_ssh() { command -v ssh-keygen >/dev/null 2>&1 && ssh-keygen -Y 2>&1 | grep -Eq 'ssh-keygen -Y (sign|verify)'; }
 # header value of a field from a front-matter file (first occurrence, inside the --- block only)
-# a header that never closes isn't a header (PROTOCOL.md section 5): every field reads empty
-field() { awk -v k="$1" 'NR == 1 && $0 != "---" { exit } NR > 1 && $0 == "---" { closed = 1; exit }
+# a header that never closes or contains a NUL byte isn't a header (PROTOCOL.md section 5): every field reads empty
+# (NUL is mapped to \001 before awk so every awk implementation reads header lines the same)
+field() { [ ! -d "$2" ] && { LC_ALL=C tr '\000' '\001' | awk -v k="$1" -v soh="$SOH" 'NR == 1 && $0 != "---" { exit }
+  NR > 1 && $0 == "---" { closed = 1; exit }
+  NR > 1 && index($0, soh) { bad = 1; exit }
   NR > 1 && !done { i = index($0, ":"); if (i && substr($0, 1, i - 1) == k) { v = substr($0, i + 1); sub(/^ /, "", v); done = 1 } }
-  END { if (closed && done) print v }' < "$2"; }
+  END { if (closed && done && !bad) print v }'; } < "$2"; }
 # claim <human|env|groups> <record>: that field of an agent's record when it's well formed (a name, or for groups up
 # to 16 names), else nothing: a value that isn't counts as absent (PROTOCOL.md section 4)
 claim() { cv=$(field "$1" "$2" 2>/dev/null); case "$1" in (groups) matches "$GROUPS_RE" "$cv" ;; (*) matches "$NAME_RE" "$cv" ;; esac &&
@@ -800,18 +803,21 @@ EOF_LINKS
 
 # --- signatures ----------------------------------------------------------------------------------------------------
 # verify_file and verify_sig print one word: verified | unsigned | bad | nokey | changed | misrouted
-# hdr_closed <file>: its front-matter opens on line 1 with `---` and closes with `---`, with LF line endings
-# (no CR in the header). Unlike hdr_ok (for messages), it allows unmanaged or duplicate header lines, which update
-# keeps or drops itself
-hdr_closed() { awk -v cr="$CR" 'NR == 1 { if ($0 != "---") exit 1; next } $0 == "---" { c = 1; exit }
-  index($0, cr) { exit 1 } END { exit c ? 0 : 1 }' < "$1"; }
-# hdr_ok <file>: its header closes, has no carriage return, and every line in it is a plain `key: value` (a key of
-# lowercase letters, digits, _ and -, then a colon), with no key twice: one reading, the one `field` gives
-hdr_ok() { awk -v cr="$CR" 'NR == 1 { if ($0 != "---") exit 1; next } $0 == "---" { c = 1; exit }
-  index($0, cr) { exit 1 }
+# hdr_closed <file>: its front-matter opens on line 1 with `---` and closes with `---`, with LF line endings and no NUL
+# byte in the header (NUL is mapped to \001 before awk so every awk reads header lines the same). Unlike hdr_ok (for
+# messages), it allows unmanaged or duplicate header lines, which update keeps or drops itself
+hdr_closed() { [ ! -d "$1" ] && { LC_ALL=C tr '\000' '\001' | awk -v cr="$CR" -v soh="$SOH" 'NR == 1 { if ($0 != "---") exit 1; next }
+  $0 == "---" { c = 1; exit }
+  index($0, cr) || index($0, soh) { exit 1 } END { exit c ? 0 : 1 }'; } < "$1"; }
+# hdr_ok <file>: its header closes, has no carriage return or NUL byte (mapped to \001 before awk so every awk reads
+# header lines the same), and every line in it is a plain `key: value` (a key of lowercase letters, digits, _ and -,
+# then a colon), with no key twice: one reading, the one `field` gives
+hdr_ok() { [ ! -d "$1" ] && { LC_ALL=C tr '\000' '\001' | awk -v cr="$CR" -v soh="$SOH" 'NR == 1 { if ($0 != "---") exit 1; next }
+  $0 == "---" { c = 1; exit }
+  index($0, cr) || index($0, soh) { exit 1 }
   { i = index($0, ":"); k = substr($0, 1, i - 1)
     if (k !~ /^[a-z0-9_-]+$/ || (k in seen)) exit 1; seen[k] = 1 }
-  END { exit c ? 0 : 1 }' < "$1"; }
+  END { exit c ? 0 : 1 }'; } < "$1"; }
 # keep_pin <file> <fingerprint> <whose key> [<what then>]: record a key pin, or stop, saying so (without it a later key
 # swap would be pinned in turn, unseen). It's written beside the pin and moved over it, so a write that fails (a full
 # disk) leaves the pin as it was, or none, never an empty one; the temp name starts with '.', which no name can. As for

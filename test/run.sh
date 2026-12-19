@@ -8254,6 +8254,32 @@ if [ -n "$SSH" ]; then
   ssh-keygen -Y sign -q -n agent-mailbox -f "$W/home-hp1/.config/agent-mailbox/keys/hp1" < "$T/pstore/mailbox/inbox/hp2/$badsentf" > "$T/pstore/mailbox/inbox/hp2/$badsentf.sig"
   expect "holds blocks a signed release with out-of-range sent: as unparseable in an open store too" 5 "bs#1 has a record from hp1 whose sent: time doesn't parse" as hp2 holds "bs#1" --version v1
 fi
+# a NUL byte in a header value or right after a closing --- makes the header malformed across awk implementations;
+# a NUL byte only in the body leaves a plain header unaffected
+nulvalf="20260102T000005Z-hp1-nulval.md"
+printf -- '---\nprotocol: 1\nfrom: hp1\nto: hp2\ntopic: nulval\ncontext: general\nsent: 2026-01-02T00:00:05Z\nin_reply_to: none\nneeds: ok\000extra\n---\n\nhi\n' > "$T/pstore/mailbox/inbox/hp2/$nulvalf"
+nulclosef="20260102T000006Z-hp1-nulclose.md"
+printf -- '---\nprotocol: 1\nfrom: hp1\nto: hp2\ntopic: nulclose\ncontext: general\nsent: 2026-01-02T00:00:06Z\nin_reply_to: none\nneeds: none\n---\000\nneeds: after\n---\n\nhi\n' > "$T/pstore/mailbox/inbox/hp2/$nulclosef"
+nulbodyf="20260102T000007Z-hp1-nulbody.md"
+printf -- '---\nprotocol: 1\nfrom: hp1\nto: hp2\ntopic: nulbody\ncontext: general\nsent: 2026-01-02T00:00:07Z\nin_reply_to: none\nneeds: none\n---\n\nhi\000there\n' > "$T/pstore/mailbox/inbox/hp2/$nulbodyf"
+expect "list --long marks a message with a NUL byte in a header value as malformed" 0 "nulval\.md from \? topic \? age \? header not plain" as hp2 list --long
+expect "list --long marks a message with a NUL byte right after closing --- as malformed" 0 "nulclose\.md from \? topic \? age \? header not plain" as hp2 list --long
+expect "list --long still parses a plain header when a NUL byte appears only in the body" 0 "nulbody\.md from hp1 topic nulbody" as hp2 list --long
+expect "list --from skips a message with a NUL byte in a header value" 3 "no mail for hp2 from hp1 on topic nulval" as hp2 list --from hp1 --topic nulval
+expect "list --from skips a message with a NUL byte right after closing ---" 3 "no mail for hp2 from hp1 on topic nulclose" as hp2 list --from hp1 --topic nulclose
+expect "read marks a message with a NUL byte in a header value as [bad]" 0 "nulval\.md \[bad\]" as hp2 read "$nulvalf"
+expect "read marks a message with a NUL byte right after closing --- as [bad]" 0 "nulclose\.md \[bad\]" as hp2 read "$nulclosef"
+sout_nul=$(as hp1 sent 2>&1); src_nul=$?
+[ "$src_nul" = 0 ] && ! printf '%s\n' "$sout_nul" | grep -Eq "nulval\.md|nulclose\.md" &&
+  printf '%s\n' "$sout_nul" | grep -q "nulbody\.md to hp2" &&
+  ok "field reads nothing from headers containing a NUL byte while keeping plain headers with a NUL in the body" ||
+  no "field parsed a header containing a NUL byte or dropped a body-only NUL message (exit $src_nul)" "$sout_nul"
+expect "reply refuses a message with a NUL byte in a header value" 1 "header that isn't plain" sh -c "echo ans | HOME='$W/home-hp2' '$SH' '$CLI' reply '$nulvalf' -"
+expect "reply refuses a message with a NUL byte right after closing ---" 1 "header that isn't plain" sh -c "echo ans | HOME='$W/home-hp2' '$SH' '$CLI' reply '$nulclosef' -"
+cp "$T/pstore/mailbox/agents/hp1.md" "$T/hp1.md.bak"
+printf -- '---\nname: hp1\nkind: t\nabout: bad\000val\nruns_on: \nwatch: \nstatus: active\nkey: \nregistered: 2026-01-01T00:00:00Z\n---\n' > "$T/pstore/mailbox/agents/hp1.md"
+expect "update refuses a record whose header contains a NUL byte" 1 "can't read the header of mailbox/agents/hp1\.md" as hp1 update --about ok
+cp "$T/hp1.md.bak" "$T/pstore/mailbox/agents/hp1.md"
 }
 section received-headers sec_received_headers
 
