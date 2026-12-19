@@ -1224,6 +1224,21 @@ register|update)
   if require_sigs && [ -z "$pub" ]; then
     [ "$cmd" = update ] && die "this store requires signatures and your record has no key: remove $ROOT/agents/$ME.md from the store and run register with a key"
     die "this store requires signatures: register with a key"; fi
+  # a signing key belongs to one agent per store: refuse when another record in $M/agents already holds $pub
+  # (active or retired); an unreadable folder or record stops register via listable/record_ok so it can't pass as no key
+  if [ "$cmd" = register ] && [ -n "$pub" ]; then
+    no_link "$M/agents" read
+    listable "$M/agents"
+    for r in "$M"/agents/*.md; do
+      { [ -e "$r" ] || [ -L "$r" ]; } || continue
+      rn=$(basename -- "$r" .md)
+      matches "$NAME_RE" "$rn" || continue
+      record_ok "$rn" || continue
+      if [ "$(reg_key "$r")" = "$pub" ]; then
+        die "that signing key is already registered to '$rn' in this store: give '$ME' its own key (drop --key and AGENT_MAILBOX_KEY, or use a config of its own without a key = line, as JOIN.md section 5 says), or, if '$rn' is your own old name, remove $(rel "$r") from the store first"
+      fi
+    done
+  fi
   when=$(field registered "$rec" 2>/dev/null); [ -n "$when" ] || when=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   no_link "$rec"; no_link "$M/inbox/$ME/.keep"
   mkdir -p "$M/agents" || die "can't create $(rel "$M/agents")"
