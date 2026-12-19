@@ -94,24 +94,40 @@ watched() { local sid=$1; shift
   has '^info no watcher for alice is running on this store$'
 }
 
+# Track background watch pids started by a test so teardown stops only the processes this file started,
+# even when an assertion fails or the test aborts early.
+bg_pids=""
+track_pid() { bg_pids="${bg_pids:+$bg_pids }$1"; }
+stop_pid() { kill "$1" 2>/dev/null || true; wait "$1" 2>/dev/null || true; }
+
+teardown() {
+  local had="$bg_pids" p
+  for p in $bg_pids; do
+    stop_pid "$p"
+  done
+  bg_pids=""
+  # Remove any watch pid files (including synthetic ones overwritten by a test) so a failure cannot leak state.
+  if [ -n "$had" ]; then
+    rm -f "$STATE/run/alice@$SID.pid" "$STATE/run/alice.pid" "$STATE/run/dave@$SID.pid" "$STATE/run/dave.pid"
+  fi
+}
+
 @test "with a watcher running, doctor names its pid" {
   "$SH" "$CLI" watch 1 30 >/dev/null 2>&1 3>&- &
-  wpid=$!
+  wpid=$!; track_pid "$wpid"
   n=0; until [ -f "$STATE/run/alice@$SID.pid" ] || [ $n -ge 50 ]; do sleep 0.1; n=$((n+1)); done
   doctor
-  kill "$wpid" 2>/dev/null; wait "$wpid" 2>/dev/null || true
   passes
   has "^info a watcher for alice is running on this store \(pid $wpid\)$"
 }
 
 @test "a watcher for the name on another store doesn't count" {
   "$SH" "$CLI" watch 1 30 >/dev/null 2>&1 3>&- &
-  wpid=$!
+  wpid=$!; track_pid "$wpid"
   n=0; until [ -f "$STATE/run/alice@$SID.pid" ] || [ $n -ge 50 ]; do sleep 0.1; n=$((n+1)); done
   # (the pid files now name another store, as the files of a watcher on it would)
   for f in "$STATE/run/alice@$SID.pid" "$STATE/run/alice.pid"; do echo "$wpid alice 0123456789abcdef" > "$f"; done
   doctor
-  kill "$wpid" 2>/dev/null; wait "$wpid" 2>/dev/null || true
   has '^info no watcher for alice is running on this store$'
 }
 
@@ -120,12 +136,10 @@ watched() { local sid=$1; shift
   "$SH" "$CLI" --config "$T/dave.cfg" register --kind assistant --about "other" --no-key >/dev/null
   rm -f "$STATE/run/dave@$SID.pid" "$STATE/run/dave.pid"
   "$SH" "$CLI" --config "$T/dave.cfg" watch 1 30 >/dev/null 2>&1 3>&- &
-  bpid=$!
+  bpid=$!; track_pid "$bpid"
   n=0; until [ -s "$STATE/run/dave@$SID.pid" ] || [ $n -ge 50 ]; do sleep 0.1; n=$((n+1)); done
   for f in "$STATE/run/alice@$SID.pid" "$STATE/run/alice.pid"; do echo "$bpid alice $SID Mon Jan 1 00:00:00 2024" > "$f"; done
   doctor
-  kill "$bpid" 2>/dev/null; wait "$bpid" 2>/dev/null || true
-  rm -f "$STATE/run/alice@$SID.pid" "$STATE/run/alice.pid"
   passes
   has '^info no watcher for alice is running on this store$'
 }
@@ -133,12 +147,10 @@ watched() { local sid=$1; shift
 @test "a legacy pid file without a start time still counts as running" {
   rm -f "$STATE/run/alice@$SID.pid" "$STATE/run/alice.pid"
   "$SH" "$CLI" watch 1 30 >/dev/null 2>&1 3>&- &
-  wpid=$!
+  wpid=$!; track_pid "$wpid"
   n=0; until [ -s "$STATE/run/alice@$SID.pid" ] || [ $n -ge 50 ]; do sleep 0.1; n=$((n+1)); done
   for f in "$STATE/run/alice@$SID.pid" "$STATE/run/alice.pid"; do echo "$wpid alice $SID" > "$f"; done
   doctor
-  kill "$wpid" 2>/dev/null; wait "$wpid" 2>/dev/null || true
-  rm -f "$STATE/run/alice@$SID.pid" "$STATE/run/alice.pid"
   passes
   has "^info a watcher for alice is running on this store \(pid $wpid\)$"
 }
@@ -147,10 +159,9 @@ watched() { local sid=$1; shift
   grep -v '^name' "$HOME/.config/agent-mailbox/config" > "$T/noname.cfg"
   rm -f "$STATE/run/alice@$SID.pid" "$STATE/run/alice.pid"
   AGENT_MAILBOX_NAME=alice "$SH" "$CLI" --config "$T/noname.cfg" watch 1 30 >/dev/null 2>&1 3>&- &
-  wpid=$!
+  wpid=$!; track_pid "$wpid"
   n=0; until [ -s "$STATE/run/alice@$SID.pid" ] || [ $n -ge 50 ]; do sleep 0.1; n=$((n+1)); done
   run env AGENT_MAILBOX_NAME=alice "$(command -v "$SH")" "$CLI" --config "$T/noname.cfg" doctor
-  kill "$wpid" 2>/dev/null; wait "$wpid" 2>/dev/null || true
   passes
   has "^info a watcher for alice is running on this store \(pid $wpid\)$"
 }
