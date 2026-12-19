@@ -3320,13 +3320,13 @@ EOF
     _c5_path="$T/slpbin:$PATH"; _c5_shim=1
   fi
   HOME="$W/home-sp1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
-    AGENT_MAILBOX_NAME= KILL_PID_FILE="$T/p6" PATH="$_c5_path" \
+    AGENT_MAILBOX_NAME= AGENT_MAILBOX_LOCK_WAIT= KILL_PID_FILE="$T/p6" PATH="$_c5_path" \
     "$SH" -c 'echo $$ > "$KILL_PID_FILE"; exec "$@"' sh "$SH" "$CLI" list > "$T/lout" 2>&1 & wp=$!
   if [ -n "$_c5_shim" ]; then
     i=0; while [ ! -f "$T/in-lock-wait" ] && kill -0 "$wp" 2>/dev/null && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done
   else
     i=0; while [ ! -s "$T/p6" ] && kill -0 "$wp" 2>/dev/null && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done
-    sleep 1
+    sleep 3
   fi
   lpid=$(cat "$T/p6" 2>/dev/null)
   kill -TERM "$lpid" 2>/dev/null; wait "$wp"; rc=$?
