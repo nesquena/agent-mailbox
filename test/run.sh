@@ -212,6 +212,9 @@ SSH=""; command -v ssh-keygen >/dev/null 2>&1 && ssh-keygen -Y 2>&1 | grep -Eq '
 # and REQUIRE_BATS=1 (CI sets it) turns a missing bats into a failure
 BATS=""; command -v bats >/dev/null 2>&1 && BATS=1
 [ -n "$BATS" ] || [ -z "${REQUIRE_BATS:-}" ] || { echo "FAIL bats isn't available, and REQUIRE_BATS is set"; exit 1; }
+# On CI (dash, bash, macOS sh), behavioral sleep-shim checks must run, never turn into skips
+# (REQUIRE_SHIM_SLEEP=1 turns a "no" from can_shim_sleep into a failure)
+[ -z "${REQUIRE_SHIM_SLEEP:-}" ] || can_shim_sleep || { echo "FAIL can_shim_sleep failed ($SHIM_SLEEP_WHY), and REQUIRE_SHIM_SLEEP is set"; exit 1; }
 
 # as <agent> <args...>: run the CLI as that agent, in its own home
 as() { a=$1; shift; HOME="$W/home-$a" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
@@ -3303,28 +3306,34 @@ EOF
   [ "$rc" = 0 ] && printf '%s\n' "$out" | grep -qx "consumed" &&
     ok "consume TERMed in post-receive exits 0 and prints consumed" ||
     no "consume TERMed in post-receive did not exit 0 (exit $rc)" "$out"
-  # 5. waiting on ad_lock and TERMed still exits 130 silently (wait on a deterministic sleep-wrapper marker, not pgrep,
-  #    so CPU load can't make TERM land on a startup subshell before ad_lock sets its trap)
+  # 5. waiting on ad_lock and TERMed still exits 130 silently (when $SH runs sleep from PATH, wait on a deterministic
+  #    sleep-wrapper marker so CPU load can't make TERM land on a startup subshell before ad_lock sets its trap; under a
+  #    builtin sleep, fall back to waiting for the pid file plus a short settle sleep so the check still runs)
+  ld=$(find "$W/home-sp1/.local/state/agent-mailbox/locks" -maxdepth 1 -mindepth 1 -type d | head -n 1)
+  printf '999999 %s other-host-sigtest\n' "$(date +%s)" > "$ld/lock"
+  rm -f "$T/p6" "$T/in-lock-wait"
+  _c5_path=$PATH _c5_shim=""
   if can_shim_sleep; then
-    ld=$(find "$W/home-sp1/.local/state/agent-mailbox/locks" -maxdepth 1 -mindepth 1 -type d | head -n 1)
-    printf '999999 %s other-host-sigtest\n' "$(date +%s)" > "$ld/lock"
     mkdir -p "$T/slpbin"; REAL_SLEEP=$(path_sleep)
     printf '#!/bin/sh\n: > "%s"\nexec "%s" "$@"\n' "$T/in-lock-wait" "$REAL_SLEEP" > "$T/slpbin/sleep"
     chmod +x "$T/slpbin/sleep"
-    rm -f "$T/p6" "$T/in-lock-wait"
-    HOME="$W/home-sp1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
-      AGENT_MAILBOX_NAME= KILL_PID_FILE="$T/p6" PATH="$T/slpbin:$PATH" \
-      "$SH" -c 'echo $$ > "$KILL_PID_FILE"; exec "$@"' sh "$SH" "$CLI" list > "$T/lout" 2>&1 & wp=$!
-    i=0; while [ ! -f "$T/in-lock-wait" ] && kill -0 "$wp" 2>/dev/null && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done
-    lpid=$(cat "$T/p6" 2>/dev/null)
-    kill -TERM "$lpid" 2>/dev/null; wait "$wp"; rc=$?
-    rm -f "$ld/lock"
-    [ "$rc" = 130 ] && [ ! -s "$T/lout" ] &&
-      ok "a command TERMed while waiting on ad_lock still exits 130 silently" ||
-      no "lock-wait TERM contract changed (exit $rc)" "$(cat "$T/lout")"
-  else
-    sk "a command TERMed while waiting on ad_lock still exits 130 silently ($SHIM_SLEEP_WHY)"
+    _c5_path="$T/slpbin:$PATH"; _c5_shim=1
   fi
+  HOME="$W/home-sp1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+    AGENT_MAILBOX_NAME= KILL_PID_FILE="$T/p6" PATH="$_c5_path" \
+    "$SH" -c 'echo $$ > "$KILL_PID_FILE"; exec "$@"' sh "$SH" "$CLI" list > "$T/lout" 2>&1 & wp=$!
+  if [ -n "$_c5_shim" ]; then
+    i=0; while [ ! -f "$T/in-lock-wait" ] && kill -0 "$wp" 2>/dev/null && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done
+  else
+    i=0; while [ ! -s "$T/p6" ] && kill -0 "$wp" 2>/dev/null && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done
+    sleep 1
+  fi
+  lpid=$(cat "$T/p6" 2>/dev/null)
+  kill -TERM "$lpid" 2>/dev/null; wait "$wp"; rc=$?
+  rm -f "$ld/lock"
+  [ "$rc" = 130 ] && [ ! -s "$T/lout" ] &&
+    ok "a command TERMed while waiting on ad_lock still exits 130 silently" ||
+    no "lock-wait TERM contract changed (exit $rc)" "$(cat "$T/lout")"
   # 6. pid-only signal right as git commit finishes (guards ad_commit signal trap / M1) -> exits 4, never silent 130
   REAL_GIT=$(command -v git)
   mkdir -p "$T/gcommit"
