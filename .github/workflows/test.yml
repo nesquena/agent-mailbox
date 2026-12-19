@@ -144,7 +144,7 @@ jobs:
         run: TEST_SHELL=${{ matrix.shell }} ${{ matrix.shell }} test/shards-cover.sh 2 3 4 5
       - name: Test suite (${{ matrix.shell }}, shard ${{ matrix.shard }})
         run: >-
-          REQUIRE_SSH=1 REQUIRE_BATS=1
+          REQUIRE_SSH=1 REQUIRE_BATS=1 REQUIRE_SHIM_SLEEP=1
           AGENT_MAILBOX_TEST_LIMIT=${{ matrix.shard == '1/1' && '4200' || '2400' }}
           TEST_SHELL=${{ matrix.shell }} ${{ matrix.shell }} test/run.sh --shard ${{ matrix.shard }}
           ${{ github.event_name == 'push' && format('--order {0}', github.run_number) || '' }}
