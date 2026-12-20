@@ -157,6 +157,17 @@ setup_file() {
   printf '%s\n' "$output" | grep -Eq '^(info|warn) no watcher for alice'
 }
 
+@test "doctor ignores a link at the session's store list and suggests the session's last config" {
+  printf 'alice\n' > "$STATE/sessions/s-d3"
+  printf '/my/config\n' > "$STATE/session-configs/s-d3"
+  printf 'x alice /linked/config\n' > "$T/linked-stores"
+  ln -s "$T/linked-stores" "$STATE/session-stores/s-d3"
+  run bounded 8 env AGENT_MAILBOX_SESSION=s-d3 "$SH" "$CLI" doctor
+  rm -f "$STATE/session-stores/s-d3" "$STATE/session-configs/s-d3" "$STATE/sessions/s-d3" "$T/linked-stores"
+  [ "$status" -ne 124 ]
+  printf '%s\n' "$output" | grep -Fq -- '--config /my/config --as alice watch 120 0'
+}
+
 @test "watch --also returns when the session's store list is a FIFO" {
   mkfifo "$STATE/session-stores/s-w3"
   run bounded 8 env AGENT_MAILBOX_SESSION=s-w3 "$SH" "$CLI" watch 1 1 --also

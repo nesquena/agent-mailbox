@@ -285,7 +285,7 @@ word() { case "$1" in (*[!A-Za-z0-9_./@%+:,-]*|'') printf "'%s'" "$(printf '%s' 
 # the store and name in session-stores/<session id> isn't -, or (a record from before store lines) the session's name
 # is this one
 session_watches() { [ -n "$SESSION" ] || return 1; t="$STATE/session-stores/$SESSION"
-  plain "$t" || { [ "$(session_name)" = "$ME" ]; return; }
+  plain "$t" || { c=""; [ "$(session_name)" = "$ME" ]; return; }
   c=$({ SS_K="$STORE_ID $ME" awk 'index($0, ENVIRON["SS_K"] " ") == 1 { c = substr($0, length(ENVIRON["SS_K"]) + 2) }
     END { print c }' < "$t"; } 2>/dev/null)
   if [ -s "$t" ]; then [ -n "$c" ] && [ "$c" != - ]; else [ "$(session_name)" = "$ME" ]; fi; }
