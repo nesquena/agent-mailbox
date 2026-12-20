@@ -248,14 +248,16 @@ case "$SESSION" in (.|..|*/*) SESSION= ;; esac
 # or device can block the reader, so state files are read or written only through this check
 plain() { for pf; do [ -f "$pf" ] && [ ! -L "$pf" ] || return 1; done; }
 # state_replace <path>: replace <path> with stdin. A link is removed first, so the write cannot land on its target;
-# any other non-file already there is left alone and the write fails
-state_replace() { sr_f=$1; sr_d=${sr_f%/*}; sr_t="$sr_d/.${sr_f##*/}.tmp.$$"
-  [ ! -L "$sr_f" ] || rm -f -- "$sr_f" || return 1
-  [ ! -e "$sr_f" ] || [ -f "$sr_f" ] || return 1
-  rm -f -- "$sr_t" || return 1
-  [ ! -e "$sr_t" ] && [ ! -L "$sr_t" ] || return 1
-  ( trap '' XFSZ; set -C; cat > "$sr_t" ) && [ -f "$sr_t" ] && [ ! -L "$sr_t" ] && mv -f -- "$sr_t" "$sr_f" ||
-    { rm -f -- "$sr_t"; return 1; }; }
+# any other non-file already there is left alone and the write fails. It runs in its own subshell, whose trap removes
+# its temp when a stop cuts the write short (watch writes its session records before it sets its own traps)
+state_replace() ( sr_f=$1; sr_d=${sr_f%/*}; sr_t="$sr_d/.${sr_f##*/}.tmp.$$"
+  trap 'rm -f -- "$sr_t"; exit 130' INT TERM HUP
+  [ ! -L "$sr_f" ] || rm -f -- "$sr_f" || exit 1
+  [ ! -e "$sr_f" ] || [ -f "$sr_f" ] || exit 1
+  rm -f -- "$sr_t" || exit 1
+  [ ! -e "$sr_t" ] && [ ! -L "$sr_t" ] || exit 1
+  ( trap '' XFSZ; set -C; cat > "$sr_t" ) 2>/dev/null && [ -f "$sr_t" ] && [ ! -L "$sr_t" ] && mv -f -- "$sr_t" "$sr_f" ||
+    { rm -f -- "$sr_t"; exit 1; } )
 session_name() { [ -n "$SESSION" ] && plain "$STATE/sessions/$SESSION" && tr -d ' \n' 2>/dev/null < "$STATE/sessions/$SESSION"; }
 # session_store <config>|- [also]: record this store and name for this session, so the Claude Code hook watches it;
 # with -, that it's retired. Without also, it's the only one the session watches (any other store or name it watched
@@ -2079,8 +2081,8 @@ watch)
   # (other_watcher), so a stale file, a dead pid or one reused by another process doesn't count
   prev_w=""
   for pf in "$STATE/run/$ME@$STORE_ID.pid" "$STATE/run/$ME.pid"; do
-    wp=$(other_watcher "$pf") || continue
-    prev_w=$(cat -- "$pf")
+    wl=$(plain "$pf" && cat -- "$pf" 2>/dev/null) && wp=$(other_watcher_line "$wl") || continue
+    prev_w=$wl
     warn "watch: another watcher for $ME is running (pid $wp); both wake on the same mail: stop this one, or pid $wp unless the Claude Code plugin's hook started it (its parent is claude-rewake.sh; the hook would start it again)"; break
   done
   # (touched only while it still names this watcher: another watcher for the name may have started since. If an earlier
@@ -2099,9 +2101,8 @@ watch)
       fi
       rm -f "$pf"
     done
-    # (and the temps of the health record and of the state files watch wrote, should a stop have cut a write short)
-    rm -f "$STATE/run/.$ME@$STORE_ID.health.tmp.$$" "$STATE/run/.$ME.pid.tmp.$$" "$STATE/run/.$ME@$STORE_ID.pid.tmp.$$" \
-      ${SESSION:+"$STATE/sessions/.$SESSION.tmp.$$" "$STATE/session-configs/.$SESSION.tmp.$$"} 2>/dev/null; }
+    # (and the health record's temp, should a stop have cut its write short)
+    rm -f "$STATE/run/.$ME@$STORE_ID.health.tmp.$$" 2>/dev/null; }
   # (the health record's start and this process's start are taken before the traps: bash 5.2 parses a $(...) as it expands
   # it, and a TERM that arrives during that parse runs no trap, so none is taken between the pid files and the first poll)
   hs=$(date +%s) ws=$(proc_started $$)
