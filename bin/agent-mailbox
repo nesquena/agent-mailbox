@@ -265,7 +265,9 @@ session_name() { [ -n "$SESSION" ] && plain "$STATE/sessions/$SESSION" && tr -d 
 session_store() { t="$STATE/session-stores/$SESSION"; mkdir -p "$STATE/session-stores"
   # a missing log is fine. A link is removed so the append cannot land on its target; any other non-file is left alone
   if [ -L "$t" ]; then rm -f -- "$t" || return 0
-  elif [ -e "$t" ] && ! plain "$t"; then return 0; fi
+  elif [ -e "$t" ] && ! plain "$t"; then
+    warn "watch: can't record this session's stores in $t, which isn't a file (move it aside); the Claude Code hook won't re-arm this watch from it"
+    return 0; fi
   if [ "$1" != - ] && [ -z "${2:-}" ]; then
     o=$({ SS_K="$STORE_ID $ME" awk '{ k = $1 " " $2; c = $0; sub(/^[^ ]+ [^ ]+ /, "", c); if (!(k in cf)) l[++n] = k; cf[k] = c }
       END { for (i = 1; i <= n; i++) if (cf[l[i]] != "-" && l[i] != ENVIRON["SS_K"]) print l[i] " -" }' < "$t"; } 2>/dev/null)
@@ -2065,8 +2067,10 @@ watch)
     if [ -z "$CONFIG" ]; then c=""
     elif d=$(phys "$(dirname -- "$CONFIG")"); then c="${d%/}/$(basename -- "$CONFIG")"
     else case "$CONFIG" in (/*) c=$CONFIG ;; (*) c="$(pwd)/$CONFIG" ;; esac; fi
-    printf '%s\n' "$c" | state_replace "$STATE/session-configs/$SESSION" || die "can't record this session's config"
-    printf '%s\n' "$ME" | state_replace "$STATE/sessions/$SESSION" || die "can't record this session's name"
+    printf '%s\n' "$c" | state_replace "$STATE/session-configs/$SESSION" ||
+      warn "watch: can't record this session's config at $STATE/session-configs/$SESSION (if something there isn't a file, move it aside)"
+    printf '%s\n' "$ME" | state_replace "$STATE/sessions/$SESSION" ||
+      warn "watch: can't record this session's name at $STATE/sessions/$SESSION (if something there isn't a file, move it aside)"
     session_store "$c" "$also"
   fi
   # a second watcher for the name on this store, from this state folder, wakes on the same mail as the first: say so,
@@ -2095,8 +2099,9 @@ watch)
       fi
       rm -f "$pf"
     done
-    # (and the health record's temp, should a stop have cut its write short)
-    rm -f "$STATE/run/.$ME@$STORE_ID.health.tmp.$$" 2>/dev/null; }
+    # (and the temps of the health record and of the state files watch wrote, should a stop have cut a write short)
+    rm -f "$STATE/run/.$ME@$STORE_ID.health.tmp.$$" "$STATE/run/.$ME.pid.tmp.$$" "$STATE/run/.$ME@$STORE_ID.pid.tmp.$$" \
+      ${SESSION:+"$STATE/sessions/.$SESSION.tmp.$$" "$STATE/session-configs/.$SESSION.tmp.$$"} 2>/dev/null; }
   # (the health record's start and this process's start are taken before the traps: bash 5.2 parses a $(...) as it expands
   # it, and a TERM that arrives during that parse runs no trap, so none is taken between the pid files and the first poll)
   hs=$(date +%s) ws=$(proc_started $$)
@@ -2104,7 +2109,8 @@ watch)
   trap 'exit 130' INT TERM HUP
   # (one for the name, and one for the name on this store, since one name can be in use on several stores; the process
   # start time lets readers reject the pid once another process reuses it)
-  for pf in "$STATE/run/$ME.pid" "$STATE/run/$ME@$STORE_ID.pid"; do printf '%s\n' "$$ $ME $STORE_ID${ws:+ $ws}" | state_replace "$pf" || die "can't record this watcher's pid"; done
+  for pf in "$STATE/run/$ME.pid" "$STATE/run/$ME@$STORE_ID.pid"; do printf '%s\n' "$$ $ME $STORE_ID${ws:+ $ws}" | state_replace "$pf" ||
+    warn "watch: can't record this watcher's pid at $pf (if something there isn't a file, move it aside); doctor and the Claude Code hook won't see this watcher"; done
   # the health record beside them says how the polls go, for doctor: when the store was last reached, the failures
   # since and why, and when mail was last reported and which (kept across watchers for the name on this store: a
   # watcher exits once it reports mail, and doctor checks whether that mail still waits, unread). Each write is this

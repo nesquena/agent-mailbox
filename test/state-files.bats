@@ -93,3 +93,47 @@ setup_file() {
   rm -f "$STATE/sessions/s-guard"
   [ "$status" -eq 0 ]
 }
+
+@test "the Stop guard returns when the session-stores log is a FIFO" {
+  command -v jq >/dev/null || skip "jq is required"
+  mkdir -p "$STATE/session-stores"
+  mkfifo "$STATE/session-stores/s-gstores"
+  printf '%s\n' '{"session_id":"s-gstores","stop_hook_active":false}' |
+    bounded 5 env CLAUDE_CODE_SESSION_ID=s-gstores "$SH" "$ROOTDIR/hooks/claude-watch-guard.sh"
+  status=$?
+  rm -f "$STATE/session-stores/s-gstores"
+  [ "$status" -eq 0 ]
+}
+
+@test "the Stop guard returns when a store's watcher pid file is a FIFO" {
+  command -v jq >/dev/null || skip "jq is required"
+  mkdir -p "$STATE/session-stores"
+  printf 'abc alice /nowhere/config\n' > "$STATE/session-stores/s-gpid"
+  mkfifo "$STATE/run/alice@abc.pid"
+  printf '%s\n' '{"session_id":"s-gpid","stop_hook_active":false}' |
+    bounded 5 env CLAUDE_CODE_SESSION_ID=s-gpid "$SH" "$ROOTDIR/hooks/claude-watch-guard.sh"
+  status=$?
+  rm -f "$STATE/run/alice@abc.pid" "$STATE/session-stores/s-gpid"
+  [ "$status" -eq 0 ]
+}
+
+@test "the rewake hook returns when the session-stores log or the session name is a FIFO" {
+  mkdir -p "$STATE/session-stores"
+  mkfifo "$STATE/session-stores/s-rw1" "$STATE/sessions/s-rw2"
+  printf '%s\n' '{"session_id":"s-rw1"}' | bounded 5 env CLAUDE_PID=$$ "$SH" "$ROOTDIR/hooks/claude-rewake.sh"
+  s1=$?
+  printf '%s\n' '{"session_id":"s-rw2"}' | bounded 5 env CLAUDE_PID=$$ "$SH" "$ROOTDIR/hooks/claude-rewake.sh"
+  s2=$?
+  rm -f "$STATE/session-stores/s-rw1" "$STATE/sessions/s-rw2"
+  [ "$s1" -eq 0 ]
+  [ "$s2" -eq 0 ]
+}
+
+@test "watch warns and keeps watching when it can't record the session's name or stores" {
+  mkdir -p "$STATE/session-stores" "$STATE/sessions/s-dir" "$STATE/session-stores/s-dir"
+  run bounded 8 env AGENT_MAILBOX_SESSION=s-dir "$SH" "$CLI" watch 1 1
+  rmdir "$STATE/sessions/s-dir" "$STATE/session-stores/s-dir"
+  [ "$status" -eq 2 ]
+  printf '%s\n' "$output" | grep -q "can't record this session's name at .*/sessions/s-dir"
+  printf '%s\n' "$output" | grep -q "can't record this session's stores in .*/session-stores/s-dir, which isn't a file"
+}
