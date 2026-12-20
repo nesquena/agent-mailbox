@@ -252,7 +252,10 @@ state_plain() { [ -f "$1" ] && [ ! -L "$1" ]; }
 state_replace() { sr_f=$1; sr_d=${sr_f%/*}; sr_t="$sr_d/.${sr_f##*/}.tmp.$$"
   [ ! -L "$sr_f" ] || rm -f -- "$sr_f" || return 1
   [ ! -e "$sr_f" ] || [ -f "$sr_f" ] || return 1
-  cat > "$sr_t" && mv -f -- "$sr_t" "$sr_f" || { rm -f -- "$sr_t"; return 1; }; }
+  rm -f -- "$sr_t" || return 1
+  [ ! -e "$sr_t" ] && [ ! -L "$sr_t" ] || return 1
+  ( trap '' XFSZ; set -C; cat > "$sr_t" ) && [ -f "$sr_t" ] && [ ! -L "$sr_t" ] && mv -f -- "$sr_t" "$sr_f" ||
+    { rm -f -- "$sr_t"; return 1; }; }
 session_name() { [ -n "$SESSION" ] && state_plain "$STATE/sessions/$SESSION" && tr -d ' \n' 2>/dev/null < "$STATE/sessions/$SESSION"; }
 # session_store <config>|- [also]: record this store and name for this session, so the Claude Code hook watches it;
 # with -, that it's retired. Without also, it's the only one the session watches (any other store or name it watched

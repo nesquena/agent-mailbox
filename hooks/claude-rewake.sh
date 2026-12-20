@@ -347,7 +347,7 @@ rm -f "$run/declined"
 # for a run that watches one of several stores, only a watcher on that store counts (its own pid file)
 # (or the name's own pid file when it names this store, as an older CLI's watcher writes only that). The recorded start
 # time (when present) keeps a pid reused by another agent's watcher from counting as this one's
-set -f; set -- $(plain "$state/run/$name@$store.pid" && cat -- "$state/run/$name@$store.pid" 2>/dev/null || plain "$state/run/$name.pid" && cat -- "$state/run/$name.pid" 2>/dev/null); set +f
+set -f; set -- $({ plain "$state/run/$name@$store.pid" && cat -- "$state/run/$name@$store.pid"; } 2>/dev/null || { plain "$state/run/$name.pid" && cat -- "$state/run/$name.pid"; } 2>/dev/null); set +f
 wp=${1:-}; [ -z "$store" ] || [ "${3:-}" = "$store" ] || wp=""
 [ $# -lt 4 ] && wt="" || { shift 3; wt="$*"; }
 case "$wp" in (''|*[!0-9]*) ;; ("$(cat "$run/child" 2>/dev/null)") ;; (*)

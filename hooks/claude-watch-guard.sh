@@ -85,7 +85,7 @@ live() {
 # (for a store, only a watcher on that store counts: its own pid file, or the name's when it names the store, as an
 # older CLI's watcher writes only that; the recorded start time, when present, rejects a reused pid)
 alive() {
-  set -f; set -- $(plain "$state/run/$name@$store.pid" && cat -- "$state/run/$name@$store.pid" 2>/dev/null || plain "$state/run/$name.pid" && cat -- "$state/run/$name.pid" 2>/dev/null); set +f
+  set -f; set -- $({ plain "$state/run/$name@$store.pid" && cat -- "$state/run/$name@$store.pid"; } 2>/dev/null || { plain "$state/run/$name.pid" && cat -- "$state/run/$name.pid"; } 2>/dev/null); set +f
   pid=${1:-}
   [ -z "$store" ] || [ "${3:-}" = "$store" ] || return 1
   [ $# -lt 4 ] && pst="" || { shift 3; pst="$*"; }

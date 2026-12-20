@@ -74,6 +74,16 @@ setup_file() {
   [ "$(cat "$STATE/sessions/s-write")" = alice ]
 }
 
+@test "watch does not write a session name through a symlink at its temporary path" {
+  printf 'keep-tmp\n' > "$T/victim-tmp"
+  # the temporary name includes the watcher's pid, so the watcher is started with exec
+  run bounded 8 "$SH" -c 'ln -s "$1" "$2/sessions/.s-tmp.tmp.$$" && AGENT_MAILBOX_SESSION=s-tmp exec "$3" "$4" watch 1 1' \
+    x "$T/victim-tmp" "$STATE" "$SH" "$CLI"
+  [ "$(cat "$T/victim-tmp")" = keep-tmp ]
+  [ "$status" -eq 2 ]
+  [ "$(cat "$STATE/sessions/s-tmp")" = alice ]
+}
+
 @test "the Stop guard returns when the session name file is a FIFO" {
   command -v jq >/dev/null || skip "jq is required"
   mkfifo "$STATE/sessions/s-guard"
