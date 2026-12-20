@@ -132,6 +132,18 @@ setup_file() {
   [ -z "$(find "$p/bin" -name '.agent-mailbox.tmp.*')" ]
 }
 
+@test "an existing link stays in place, pointing where it did, when the replacement can't be moved in" {
+  local p="$T/keep-link-prefix" shims="$T/mv-fail"
+  mkdir -p "$p/bin" "$shims"
+  ln -s "$T/earlier-target" "$p/bin/agent-mailbox"
+  printf '#!/bin/sh\nexit 1\n' > "$shims/mv"
+  chmod +x "$shims/mv"
+  run env PATH="$shims:$PATH" "$SH" "$INST" --prefix "$p"
+  [ "$status" -ne 0 ]
+  [ "$(readlink "$p/bin/agent-mailbox")" = "$T/earlier-target" ]
+  [ -z "$(find "$p/bin" -name '.agent-mailbox.tmp.*')" ]
+}
+
 @test "missing bin/agent-mailbox fails without creating a broken link" {
   local copy="$T/lonely" p="$T/lonely-prefix"
   mkdir -p "$copy"
@@ -173,5 +185,6 @@ setup_file() {
   # (POSIXLY_CORRECT makes GNU and busybox chmod parse arguments as a POSIX getopt does, as macOS's always does)
   expect 0 "^linked " env POSIXLY_CORRECT=1 "$SH" "$copy/install.sh" --prefix "$p"
   [ -x "$copy/bin/agent-mailbox" ]
-  [ "$(readlink "$p/bin/agent-mailbox")" = "$copy/bin/agent-mailbox" ]
+  # (install.sh links the physical path, so compare against it: macOS's temporary folder is reached through a link)
+  [ "$(readlink "$p/bin/agent-mailbox")" = "$(cd -P "$copy/bin" && pwd -P)/agent-mailbox" ]
 }
