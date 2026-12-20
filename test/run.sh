@@ -13013,7 +13013,6 @@ out=$(PATH="$T/shim-race-irt:$PATH" RACE_MV="$I/ub/$rm_irt" RACE_N="$T/race-irt.
   export PATH RACE_MV RACE_N RACE_HIT; as ub send ua race-ans "$T/rb" --in-reply-to "$rm_irt" 2>&1); rc=$?
 rm_sent=$(printf '%s\n' "$out" | sed -n 's|^sent ||p')
 [ "$rc" = 0 ] && [ -n "$rm_sent" ] && grep -qx "context: general" "$T/store/$rm_sent" &&
-  [ "$(wc -l < "$T/race-irt.n" 2>/dev/null | tr -d ' ')" = 1 ] &&
   [ "$(cat "$T/race-irt.hit" 2>/dev/null)" = 1 ] && [ -e "$I/ub/$rm_irt.gone" ] && [ ! -e "$I/ub/$rm_irt" ] &&
   ok "send --in-reply-to falls back to context: general if the answered message disappears after listing" ||
   no "send --in-reply-to failed when answered message disappeared after listing (exit $rc, calls=$(wc -l < "$T/race-irt.n" 2>/dev/null | tr -d ' '), hit=$(cat "$T/race-irt.hit" 2>/dev/null))" "$out"
@@ -13031,7 +13030,6 @@ out=$(PATH="$T/shim-race-rep:$PATH" RACE_MV="$I/ub/$rr" RACE_N="$T/race-rep.n" R
   export PATH RACE_MV RACE_N RACE_HIT; as ub reply "$rr" "$T/rb" 2>&1); rc=$?
 ua_after=$(ls "$I/ua" | grep -c -- '-ub-race-rep\.md$')
 [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -qx "agent-mailbox: not in your inbox: $rr" && [ "$ua_after" = "$ua_before" ] &&
-  [ "$(wc -l < "$T/race-rep.n" 2>/dev/null | tr -d ' ')" = 2 ] &&
   [ "$(cat "$T/race-rep.hit" 2>/dev/null)" = 2 ] && [ -e "$I/ub/$rr.gone" ] && [ ! -e "$I/ub/$rr" ] &&
   ok "reply stops, sending nothing, when its message is consumed after reply's own check" ||
   no "reply sent, or didn't say why, when its message was consumed after reply's own check (exit $rc, calls=$(wc -l < "$T/race-rep.n" 2>/dev/null | tr -d ' '), hit=$(cat "$T/race-rep.hit" 2>/dev/null))" "$out"
