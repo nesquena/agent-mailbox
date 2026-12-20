@@ -3,9 +3,9 @@
 # Run with bats-core: `bats test/zombie-lock.bats` (also picked up by `test/run.sh`'s bats section).
 
 load helpers
-BATS_NO_PARALLELIZE_WITHIN_FILE=true
 
 setup_file() {
+  export BATS_NO_PARALLELIZE_WITHIN_FILE=true
   T=$(workdir)
   STORE="$T/store.git"
   HOME_A="$T/home-a"
@@ -65,10 +65,13 @@ spawn_zombie() {
 
 @test "ad_lock breaks a lock held by an unreaped zombie at once" {
   spawn_zombie
-  local zs
+  local zs t0 elapsed
   zs=$(ad_started_of "$ZP")
   printf '%s %s %s %s\n' "$ZP" "$(date +%s)" "$HOST" "$zs" > "$LOCK_FILE"
+  t0=$(date +%s)
   expect 3 'no mail for alice' env HOME="$HOME_A" AGENT_MAILBOX_LOCK_WAIT=8 "$SH" "$CLI" list
+  elapsed=$(( $(date +%s) - t0 ))
+  [ "$elapsed" -lt 6 ]
   [ ! -e "$LOCK_FILE" ]
 }
 
@@ -93,6 +96,11 @@ spawn_zombie() {
   printf '%s %s %s %s\n' "$ZP" alice "$store_id" "$zs" > "$st_dir/run/alice@$store_id.pid"
   printf '%s %s %s %s\n' "$ZP" alice "$store_id" "$zs" > "$st_dir/run/alice.pid"
   expect 0 'info no watcher for alice is running on this store' env HOME="$HOME_A" "$SH" "$CLI" doctor
+  expect 2 'no mail for alice' env HOME="$HOME_A" "$SH" "$CLI" watch 1 1
+  if printf '%s\n' "$output" | grep -q 'another watcher for alice is running'; then
+    printf 'watch unexpectedly warned about zombie pid:\n%s\n' "$output" >&2
+    return 1
+  fi
   rm -f "$st_dir/run/alice@$store_id.pid" "$st_dir/run/alice.pid"
 }
 
@@ -105,9 +113,7 @@ printf '%s\n' "${FAKE_PS_STAT:-}"
 exit "${FAKE_PS_RC:-0}"
 EOF
   chmod +x "$shims/ps"
-  # Use a non-existent /proc path check by passing a pid we simulate via a wrapper replacing `[ -r /proc/... ]`?
-  # Easier: extract each function and rewrite /proc/$1/stat to /nonexistent/proc/$1/stat so the ps fallback runs deterministically.
-  local h
+  # Rewrite /proc/$1/stat in each extracted function so the ps fallback runs deterministically on Linux too.
   for spec in \
     "adapters/git.sh:ad_live" \
     "bin/agent-mailbox:proc_live" \
