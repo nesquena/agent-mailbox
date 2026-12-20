@@ -76,6 +76,17 @@ setup_file() {
   [ "$(readlink "$p/bin/agent-mailbox")" = "$ROOTDIR/bin/agent-mailbox" ]
 }
 
+@test "trailing slashes on HOME normalize bindir for PATH matching" {
+  local h="$T/slash-home"
+  mkdir -p "$h"
+  expect 0 "^linked " env HOME="$h//" PATH="$h/.local/bin:$PATH" "$SH" "$INST"
+  if printf '%s\n' "$output" | grep -q "isn't on your PATH"; then
+    printf 'unexpected PATH warning:\n%s\n' "$output" >&2
+    return 1
+  fi
+  [ "$(readlink "$h/.local/bin/agent-mailbox")" = "$ROOTDIR/bin/agent-mailbox" ]
+}
+
 @test "existing regular file or directory at dest is refused and untouched" {
   local p="$T/reg-prefix" pd="$T/dir-prefix"
   mkdir -p "$p/bin" "$pd/bin/agent-mailbox"
@@ -104,6 +115,16 @@ setup_file() {
   [ "$(readlink "$p/bin/agent-mailbox")" = "$ROOTDIR/bin/agent-mailbox" ]
 }
 
+@test "a leftover link at the temporary name is cleared and the install completes" {
+  local p="$T/stale-tmp-prefix"
+  mkdir -p "$p/bin"
+  # (exec keeps the pid, so install.sh's temporary name is the one planted here)
+  run "$SH" -c 'ln -s "$1/elsewhere" "$1/bin/.agent-mailbox.tmp.$$" && exec "$2" "$3" --prefix "$1"' x "$p" "$SH" "$INST"
+  [ "$status" -eq 0 ]
+  [ "$(readlink "$p/bin/agent-mailbox")" = "$ROOTDIR/bin/agent-mailbox" ]
+  [ -z "$(find "$p/bin" -name '.agent-mailbox.tmp.*')" ]
+}
+
 @test "missing bin/agent-mailbox fails without creating a broken link" {
   local copy="$T/lonely" p="$T/lonely-prefix"
   mkdir -p "$copy"
@@ -116,11 +137,14 @@ setup_file() {
 @test "executable src in read-only copy succeeds; failing chmod on non-executable src aborts before linking" {
   local ro_ok="$T/ro-ok" ro_fail="$T/ro-fail" p_ok="$T/p-ok" p_fail="$T/p-fail" shims="$T/chmod-fail"
   mkdir -p "$ro_ok/bin" "$ro_fail/bin" "$shims"
+  # (a chmod that always fails: the first half passes only if install.sh leaves an executable source alone)
+  printf '#!/bin/sh\nexit 1\n' > "$shims/chmod"
+  chmod +x "$shims/chmod"
   cp "$INST" "$ro_ok/install.sh"
   cp "$ROOTDIR/bin/agent-mailbox" "$ro_ok/bin/agent-mailbox"
   chmod 555 "$ro_ok/bin/agent-mailbox"
   chmod 555 "$ro_ok/bin"
-  run env "$SH" "$ro_ok/install.sh" --prefix "$p_ok"
+  run env PATH="$shims:$PATH" "$SH" "$ro_ok/install.sh" --prefix "$p_ok"
   chmod 755 "$ro_ok/bin" "$ro_ok/bin/agent-mailbox"
   [ "$status" -eq 0 ]
   printf '%s\n' "$output" | grep -Eq '^linked '
@@ -128,8 +152,6 @@ setup_file() {
   cp "$INST" "$ro_fail/install.sh"
   cp "$ROOTDIR/bin/agent-mailbox" "$ro_fail/bin/agent-mailbox"
   chmod 644 "$ro_fail/bin/agent-mailbox"
-  printf '#!/bin/sh\nexit 1\n' > "$shims/chmod"
-  chmod +x "$shims/chmod"
   expect 1 "can't make .* executable" env PATH="$shims:$PATH" "$SH" "$ro_fail/install.sh" --prefix "$p_fail"
   [ ! -e "$p_fail/bin/agent-mailbox" ]
   [ ! -L "$p_fail/bin/agent-mailbox" ]
