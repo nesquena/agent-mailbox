@@ -39,10 +39,14 @@ state="${AGENT_MAILBOX_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/agent-mailbo
 # what to check, as claude-rewake.sh reads it: each of the session's stores (session-stores/<id>, a log `watch`
 # appends to: a line per store and name, its latest config or -, retired, counting) or, before store lines, the name
 # and config `watch` recorded; as "<store id or -> <name> <config>"
-list=$({ awk 'NF >= 3 && $1 ~ /^[A-Za-z0-9]+$/ && length($1) <= 64 && $2 ~ /^[a-z0-9][a-z0-9.-]*$/ && length($2) <= 63 {
+# a state file is read only when it is a regular file and not a link: a link can name a file outside the state
+# folder, and a FIFO can block the hook
+plain() { [ -f "$1" ] && [ ! -L "$1" ]; }
+list=""
+plain "$state/session-stores/$sid" && list=$({ awk 'NF >= 3 && $1 ~ /^[A-Za-z0-9]+$/ && length($1) <= 64 && $2 ~ /^[a-z0-9][a-z0-9.-]*$/ && length($2) <= 63 {
     k = $1 " " $2; c = $0; sub(/^[^ ]+ [^ ]+ /, "", c); if (!(k in cf)) o[++n] = k; cf[k] = c }
   END { for (i = 1; i <= n; i++) if (cf[o[i]] != "-") print o[i] " " cf[o[i]] }' < "$state/session-stores/$sid"; } 2>/dev/null)
-[ -n "$list" ] || list="- $(tr -d ' \n' 2>/dev/null < "$state/sessions/$sid") $(cat "$state/session-configs/$sid" 2>/dev/null)"
+[ -n "$list" ] || list="- $(plain "$state/sessions/$sid" && tr -d ' \n' 2>/dev/null < "$state/sessions/$sid") $(plain "$state/session-configs/$sid" && cat -- "$state/session-configs/$sid" 2>/dev/null)"
 # pick <line>: set store, name, conf and the folder claude-rewake.sh keeps for it
 pick() { store=${1%% *}; r=${1#* }; name=${r%% *}; conf=${r#"$name" }
   [ "$store" != - ] || store=""; dir="$state/rewake/$name/$sid${store:+@$store}"; }
@@ -81,7 +85,7 @@ live() {
 # (for a store, only a watcher on that store counts: its own pid file, or the name's when it names the store, as an
 # older CLI's watcher writes only that; the recorded start time, when present, rejects a reused pid)
 alive() {
-  set -f; set -- $(cat "$state/run/$name@$store.pid" 2>/dev/null || cat "$state/run/$name.pid" 2>/dev/null); set +f
+  set -f; set -- $({ plain "$state/run/$name@$store.pid" && cat -- "$state/run/$name@$store.pid"; } 2>/dev/null || { plain "$state/run/$name.pid" && cat -- "$state/run/$name.pid"; } 2>/dev/null); set +f
   pid=${1:-}
   [ -z "$store" ] || [ "${3:-}" = "$store" ] || return 1
   [ $# -lt 4 ] && pst="" || { shift 3; pst="$*"; }

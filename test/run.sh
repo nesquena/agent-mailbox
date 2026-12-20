@@ -6295,6 +6295,22 @@ if command -v jq >/dev/null 2>&1; then rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid
   [ -z "$g" ] && ok "and a 3-field lock satisfies the Stop guard" || no "and a 3-field lock satisfies the Stop guard" "$g"
 else sk "and a 3-field lock satisfies the Stop guard (no jq)"; fi
 kill "$sp" 2>/dev/null; rm -f "$R1/pid"
+# a FIFO at a watcher pid file isn't read: the hook goes on rather than block, at the store's pid file and at the name's
+# own. rwfifo <path>: rewake r1 with a FIFO there; 0 when it returns within 15 s on its own, 1 when it had to be released
+# by opening the FIFO for writing, 2 without mkfifo
+rwfifo() { mkfifo "$1" 2>/dev/null || return 2
+  rewake r1 AGENT_MAILBOX_REWAKE_MAX=2 >/dev/null 2>&1 & fp=$!; i=0
+  while kill -0 "$fp" 2>/dev/null && [ $i -lt 150 ]; do sleep 0.1; i=$((i+1)); done
+  if kill -0 "$fp" 2>/dev/null; then ( : > "$1" ) & op=$!; wait "$fp"; kill "$op" 2>/dev/null; rm -f "$1"; return 1; fi
+  wait "$fp"; rm -f "$1"; return 0; }
+rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid "$R1/declined" "$R1/last" "$R1/start"
+for f in "$RS/run/rw@$(cut -d' ' -f1 "$RS/session-stores/r1").pid" "$RS/run/rw.pid"; do
+  rwfifo "$f"; rc=$?
+  if [ "$rc" = 0 ]; then ok "the rewake hook goes on past a FIFO at run/${f##*/}"
+  elif [ "$rc" = 2 ]; then sk "the rewake hook goes on past a FIFO at run/${f##*/} (no mkfifo here)"
+  else no "the rewake hook blocked on a FIFO at run/${f##*/}" ""; fi
+done
+rm -f "$R1/declined" "$R1/last" "$R1/start"
 # a real rewake hook writes its own start time (field 4+) into run/pid
 rewake r1 AGENT_MAILBOX_REWAKE_MAX=60 >/dev/null 2>&1 & rwl=$!
 if up "$R1/pid"; then
