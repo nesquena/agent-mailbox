@@ -8295,7 +8295,7 @@ expect "reply refuses a message with a NUL byte in a header value" 1 "header tha
 expect "reply refuses a message with a NUL byte right after closing ---" 1 "header that isn't plain" sh -c "echo ans | HOME='$W/home-hp2' '$SH' '$CLI' reply '$nulclosef' -"
 cp "$T/pstore/mailbox/agents/hp1.md" "$T/hp1.md.bak"
 printf -- '---\nname: hp1\nkind: t\nabout: bad\000val\nruns_on: \nwatch: \nstatus: active\nkey: \nregistered: 2026-01-01T00:00:00Z\n---\n' > "$T/pstore/mailbox/agents/hp1.md"
-expect "update refuses a record whose header contains a NUL byte" 1 "can't read the header of mailbox/agents/hp1\.md" as hp1 update --about ok
+expect "update refuses a record whose header contains a NUL byte, naming it as a cause" 1 "can't read the header of mailbox/agents/hp1\.md \(CRLF line endings, a NUL byte," as hp1 update --about ok
 cp "$T/hp1.md.bak" "$T/pstore/mailbox/agents/hp1.md"
 }
 section received-headers sec_received_headers

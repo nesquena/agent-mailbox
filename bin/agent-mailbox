@@ -611,7 +611,7 @@ record_ok() { ro_r=$(record "$1")
 # doesn't match <name>. bad_record_hint <name>: safe next step for the owner of that record
 bad_record_name() { br_r=$(record "$1"); [ -f "$br_r" ] || return 1
   if ! hdr_closed "$br_r"; then
-    printf "can't read the header of %s (CRLF line endings, or missing opening/closing '---')\n" "$(rel "$br_r")"
+    printf "can't read the header of %s (CRLF line endings, a NUL byte, or a missing opening or closing '---')\n" "$(rel "$br_r")"
     return 0
   fi
   br_n=$(field name "$br_r"); [ "$br_n" != "$1" ] || return 1
@@ -624,7 +624,7 @@ bad_record_name() { br_r=$(record "$1"); [ -f "$br_r" ] || return 1
     printf "%s's name: line isn't exactly %s (extra spaces or invisible characters)\n" "$(rel "$br_r")" "$1"
   else printf '%s names %s, not %s\n' "$(rel "$br_r")" "${br_s:-<none>}" "$1"; fi; }
 bad_record_hint() { bh_r=$(record "$1")
-  hdr_closed "$bh_r" || { printf "fix it in the store (LF line endings, a header that opens and closes with '---'), or restore it from the store's history\n"; return 0; }
+  hdr_closed "$bh_r" || { printf "fix it in the store (LF line endings, no NUL byte, a header that opens and closes with '---'), or restore it from the store's history\n"; return 0; }
   bh_k=$(field key "$bh_r"); bh_m=""; [ -z "$bh_k" ] || [ ! -f "$KEY" ] || bh_m=$(own_pub)
   if [ -z "$bh_k" ]; then
     if [ "$(field require_signatures "$M/store.md" 2>/dev/null)" = true ] || [ -f "$STATE/pins/$STORE_ID/.strict" ]; then
@@ -1162,7 +1162,7 @@ register|update)
     # (one that can't be read stops it before anything is written: its fields would read blank, and the rewrite would
     # drop them, the key and the body)
     record_ok "$ME" || die "'$ME' isn't registered yet (use 'register')"
-    hdr_closed "$rec" || die "can't read the header of $(rel "$rec") (CRLF line endings, or missing opening/closing '---'): fix it in the store (LF line endings, a header that opens and closes with '---'; on a git store, commit and push the fix), or restore it from the store's history, then run update again"
+    hdr_closed "$rec" || die "can't read the header of $(rel "$rec") (CRLF line endings, a NUL byte, or a missing opening or closing '---'): fix it in the store (LF line endings, no NUL byte, a header that opens and closes with '---'; on a git store, commit and push the fix), or restore it from the store's history, then run update again"
     kind="${kind:-$(field kind "$rec")}"; about="${about:-$(field about "$rec")}"; runs="${runs:-$(field runs_on "$rec")}"
     watchv="${watchv:-$(field watch "$rec")}"; [ -n "$sset" ] || status=$(field status "$rec")
     # (one not passed keeps its value, as it is; an empty one passed clears it)
