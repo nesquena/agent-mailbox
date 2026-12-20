@@ -10446,7 +10446,7 @@ if [ -n "$SSH" ]; then
     AGENT_MAILBOX_NAME= "$SH" "$CLI" --config "$T/uku2.config" setup --store "$T/uk-dir" --adapter dir --name uku2 >/dev/null
   ln -s "$T/no-such-agent-record" "$T/uk-dir/mailbox/agents/uklink.md"
   expect "dir: register stops when a dangling symlink sits in agents/" 1 \
-    "^agent-mailbox: can't read mailbox/agents/uklink\.md, uklink's record" \
+    "^agent-mailbox: refusing to read through a symlink in the store: mailbox/agents/uklink\\.md" \
     env HOME="$W/home-uk-dir" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
       AGENT_MAILBOX_NAME= "$SH" "$CLI" --config "$T/uku.config" register --kind t --about uku --key "$T/k-uku.pub"
   rm -f "$T/uk-dir/mailbox/agents/uklink.md"
@@ -12679,7 +12679,7 @@ else
   chmod 755 "$A"
   # a record that's a link whose target can't be reached (its folder not searchable) can't be read either
   mkdir "$T/hid"; mv "$A/ua.md" "$T/hid/ua.md"; ln -s "$T/hid/ua.md" "$A/ua.md"; chmod 000 "$T/hid"
-  expect "and so does holds with a sender's record a link it can't follow" 1 "^agent-mailbox: can't read mailbox/agents/ua\.md, ua's record" \
+  expect "and so does holds with a sender's record a link it can't follow" 1 "^agent-mailbox: refusing to read through a symlink in the store: mailbox/agents/ua\\.md" \
     as ub holds "u#1" --version v1
   chmod 755 "$T/hid"; rm -f "$A/ua.md"; mv "$T/hid/ua.md" "$A/ua.md"
   expect "with both readable, ua's hold holds" 5 "u#1 is held by ua" as ub holds "u#1" --version v1
@@ -12911,7 +12911,7 @@ if mkfifo "$A/zz.md" 2>/dev/null; then
 else sk "agents --names skips a FIFO at agents/zz.md (no mkfifo here)"; fi
 ln -s "$T/nowhere" "$A/zz.md"
 out=$(as uc agents --names 2>&1); rc=$?
-[ "$rc" = 1 ] && [ "$out" = "agent-mailbox: can't read mailbox/agents/zz.md, zz's record" ] &&
+[ "$rc" = 1 ] && [ "$out" = "agent-mailbox: refusing to read through a symlink in the store: mailbox/agents/zz.md" ] &&
   ok "agents --names still stops on a dangling link at agents/zz.md" ||
   no "agents --names didn't stop on a dangling link (exit $rc)" "$out"
 rm -f "$A/zz.md"
