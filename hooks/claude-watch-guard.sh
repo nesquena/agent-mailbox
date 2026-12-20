@@ -64,6 +64,20 @@ same_start() {
   case "${1%% *}" in (''|*[!0-9]*) return 1 ;; esac; case "${2%% *}" in (''|*[!0-9]*) return 1 ;; esac
   { [ "${1#* }" = "$1" ] || [ "${2#* }" = "$2" ]; } && [ "${1%% *}" = "${2%% *}" ]
 }
+# live <pid>: that process exists and isn't a zombie (an unreaped zombie still answers kill -0)
+live() {
+  kill -0 "$1" 2>/dev/null || return 1
+  if [ -r "/proc/$1/stat" ]; then
+    lv_s=$(cat "/proc/$1/stat" 2>/dev/null) || { kill -0 "$1" 2>/dev/null; return; }
+    lv_s=${lv_s##*')'}
+    set -f; set -- $lv_s; set +f
+    [ "${1:-}" != Z ] || return 1
+    return 0
+  fi
+  lv_s=$(ps -o stat= -p "$1" 2>/dev/null)
+  set -f; set -- $lv_s; set +f
+  case "${1:-}" in (Z*) return 1 ;; esac
+}
 # (for a store, only a watcher on that store counts: its own pid file, or the name's when it names the store, as an
 # older CLI's watcher writes only that; the recorded start time, when present, rejects a reused pid)
 alive() {
@@ -72,7 +86,7 @@ alive() {
   [ -z "$store" ] || [ "${3:-}" = "$store" ] || return 1
   [ $# -lt 4 ] && pst="" || { shift 3; pst="$*"; }
   case "$pid" in ''|*[!0-9]*) return 1 ;; esac
-  kill -0 "$pid" 2>/dev/null || return 1
+  live "$pid" || return 1
   [ -z "$pst" ] || same_start "$(proc_started "$pid")" "$pst" || return 1
   if [ -r "/proc/$pid/cmdline" ]; then args=$(tr '\0' ' ' < "/proc/$pid/cmdline"); else args=$(ps -p "$pid" -o args= 2>/dev/null); fi
   case "$args" in *agent-mailbox*watch*) return 0 ;; *) return 1 ;; esac
@@ -80,10 +94,6 @@ alive() {
 # claude-rewake.sh, the watcher as an asyncRewake hook, starts at this same turn end: give it a moment (it, for this
 # session, or the watcher it starts, counts) before asking for a re-arm. Where it has declined (a Claude Code too old
 # for it or headless, or one whose version it can't find) it leaves a `declined` note, and this blocks at once
-# live <pid>: that process exists and isn't a zombie (as claude-rewake.sh reads its lock)
-live() { kill -0 "$1" 2>/dev/null || return 1
-  st=$(sed -n 's/.*) \([A-Za-z]\) .*/\1/p' "/proc/$1/stat" 2>/dev/null); [ -n "$st" ] || st=$(ps -o stat= -p "$1" 2>/dev/null)
-  case "$st" in (Z*|' Z'*) return 1 ;; esac; }
 rewaking() {
   set -f; set -- $(cat "$dir/pid" 2>/dev/null); set +f
   rp=${1:-} rs=${2:-} rc=${3:-}; [ $# -lt 4 ] && rt="" || { shift 3; rt="$*"; }
