@@ -9,7 +9,8 @@ load helpers
 stop_tree() {
   local c
   for c in $(ps -eo pid=,ppid= | awk -v p="$1" '$2 == p { print $1 }'); do stop_tree "$c"; done
-  kill "$1" 2>/dev/null || true
+  # (KILL: a reader stuck on a FIFO inside an exit trap can be ignoring TERM)
+  kill -KILL "$1" 2>/dev/null || true
 }
 
 # bounded <seconds> <command...>: run the command and fail if it is still running after the bound
@@ -220,4 +221,14 @@ setup_file() {
   n=0; while kill -0 "$sp" 2>/dev/null && [ "$n" -lt 50 ]; do sleep 0.1; n=$((n + 1)); done
   rm -r "$T/stub-mv"
   [ -z "$(find "$STATE/session-configs" -name '.s-stop.tmp.*')" ]
+}
+
+@test "watch replaces a session-name link to a folder with its own file" {
+  mkdir "$T/a-folder"
+  ln -s "$T/a-folder" "$STATE/sessions/s-lf"
+  run bounded 8 env AGENT_MAILBOX_SESSION=s-lf "$SH" "$CLI" watch 1 1
+  [ "$status" -eq 2 ]
+  [ ! -L "$STATE/sessions/s-lf" ]
+  [ "$(cat "$STATE/sessions/s-lf")" = alice ]
+  [ -z "$(ls -A "$T/a-folder")" ]
 }
