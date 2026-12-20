@@ -1,0 +1,126 @@
+#!/usr/bin/env bats
+# test/install.bats: argument handling, unset HOME, symlink-to-directory refusal, executable checks, and atomic link replacement in install.sh.
+# Run with bats-core: `bats test/install.bats` (also picked up by `test/run.sh`'s bats section).
+
+load helpers
+BATS_NO_PARALLELIZE_WITHIN_FILE=true
+
+setup_file() {
+  T=$(workdir)
+  INST="$ROOTDIR/install.sh"
+  export T INST
+}
+
+@test "default install links ~/.local/bin/agent-mailbox and re-running replaces it cleanly" {
+  local h="$T/default-home"
+  mkdir -p "$h"
+  expect 0 "^linked " env HOME="$h" "$SH" "$INST"
+  [ "$(readlink "$h/.local/bin/agent-mailbox")" = "$ROOTDIR/bin/agent-mailbox" ]
+  expect 0 "^linked " env HOME="$h" "$SH" "$INST"
+  [ "$(readlink "$h/.local/bin/agent-mailbox")" = "$ROOTDIR/bin/agent-mailbox" ]
+}
+
+@test "unset HOME works with --prefix and fails cleanly without --prefix" {
+  local p="$T/nohome-prefix"
+  expect 0 "^linked " env -u HOME "$SH" "$INST" --prefix "$p"
+  [ "$(readlink "$p/bin/agent-mailbox")" = "$ROOTDIR/bin/agent-mailbox" ]
+  expect 1 "HOME is not set" env -u HOME "$SH" "$INST"
+  expect 1 "HOME is not set" env HOME="" "$SH" "$INST"
+}
+
+@test "-h and --help print usage, exit 0, and write nothing" {
+  local h="$T/help-home"
+  mkdir -p "$h"
+  expect 0 "^usage: install\\.sh \\[--prefix <dir>\\]$" env HOME="$h" "$SH" "$INST" -h
+  [ ! -e "$h/.local" ]
+  expect 0 "^usage: install\\.sh \\[--prefix <dir>\\]$" env HOME="$h" "$SH" "$INST" --help
+  [ ! -e "$h/.local" ]
+}
+
+@test "unknown flags, missing or empty or multi-line --prefix, and extra args exit 2 without installing" {
+  local h="$T/bad-home"
+  mkdir -p "$h"
+  local nl='
+'
+  expect 2 "^usage:" env HOME="$h" "$SH" "$INST" --bogus
+  expect 2 "^usage:" env HOME="$h" "$SH" "$INST" --prefix=/tmp/ignored
+  expect 2 "^usage:" env HOME="$h" "$SH" "$INST" --prefix
+  expect 2 "^usage:" env HOME="$h" "$SH" "$INST" --prefix "$T/a" extra
+  expect 2 "non-empty directory" env HOME="$h" "$SH" "$INST" --prefix ""
+  expect 2 "newline" env HOME="$h" "$SH" "$INST" --prefix "bad${nl}dir"
+  [ ! -e "$h/.local" ]
+  [ ! -e "$T/a" ]
+}
+
+@test "leading-dash relative --prefix works without option parsing errors" {
+  local d="$T/dash-cwd"
+  mkdir -p "$d"
+  run "$SH" -c 'cd "$1" && "$2" "$3" --prefix -my-prefix' x "$d" "$SH" "$INST"
+  [ "$status" -eq 0 ]
+  [ "$(readlink "$d/-my-prefix/bin/agent-mailbox")" = "$ROOTDIR/bin/agent-mailbox" ]
+}
+
+@test "trailing slash on --prefix normalizes bindir for PATH matching" {
+  local p="$T/slash-prefix"
+  expect 0 "^linked " env PATH="$p/bin:$PATH" "$SH" "$INST" --prefix "$p/"
+  if printf '%s\n' "$output" | grep -q "isn't on your PATH"; then
+    printf 'unexpected PATH warning:\n%s\n' "$output" >&2
+    return 1
+  fi
+  [ "$(readlink "$p/bin/agent-mailbox")" = "$ROOTDIR/bin/agent-mailbox" ]
+}
+
+@test "existing regular file at dest is refused and untouched" {
+  local p="$T/reg-prefix"
+  mkdir -p "$p/bin"
+  printf 'KEEP-ME\n' > "$p/bin/agent-mailbox"
+  expect 1 "exists and isn't a link" env "$SH" "$INST" --prefix "$p"
+  [ ! -L "$p/bin/agent-mailbox" ]
+  [ "$(cat "$p/bin/agent-mailbox")" = "KEEP-ME" ]
+}
+
+@test "existing symlink to directory at dest is refused without creating files inside it" {
+  local p="$T/symdir-prefix" target="$T/symdir-target"
+  mkdir -p "$p/bin" "$target"
+  ln -s "$target" "$p/bin/agent-mailbox"
+  expect 1 "symlink to a directory" env "$SH" "$INST" --prefix "$p"
+  [ "$(readlink "$p/bin/agent-mailbox")" = "$target" ]
+  [ ! -e "$target/agent-mailbox" ]
+}
+
+@test "dangling symlink at dest is replaced cleanly" {
+  local p="$T/dangle-prefix"
+  mkdir -p "$p/bin"
+  ln -s "$T/does-not-exist" "$p/bin/agent-mailbox"
+  expect 0 "^linked " env "$SH" "$INST" --prefix "$p"
+  [ "$(readlink "$p/bin/agent-mailbox")" = "$ROOTDIR/bin/agent-mailbox" ]
+}
+
+@test "missing bin/agent-mailbox fails without creating a broken link" {
+  local copy="$T/lonely" p="$T/lonely-prefix"
+  mkdir -p "$copy"
+  cp "$INST" "$copy/install.sh"
+  expect 1 "not found" env "$SH" "$copy/install.sh" --prefix "$p"
+  [ ! -e "$p/bin/agent-mailbox" ]
+  [ ! -L "$p/bin/agent-mailbox" ]
+}
+
+@test "executable src in read-only copy succeeds; failing chmod on non-executable src aborts before linking" {
+  local ro_ok="$T/ro-ok" ro_fail="$T/ro-fail" p_ok="$T/p-ok" p_fail="$T/p-fail" shims="$T/chmod-fail"
+  mkdir -p "$ro_ok/bin" "$ro_fail/bin" "$shims"
+  cp "$INST" "$ro_ok/install.sh"
+  cp "$ROOTDIR/bin/agent-mailbox" "$ro_ok/bin/agent-mailbox"
+  chmod 555 "$ro_ok/bin/agent-mailbox"
+  chmod 555 "$ro_ok/bin"
+  expect 0 "^linked " env "$SH" "$ro_ok/install.sh" --prefix "$p_ok"
+  chmod 755 "$ro_ok/bin" "$ro_ok/bin/agent-mailbox"
+
+  cp "$INST" "$ro_fail/install.sh"
+  cp "$ROOTDIR/bin/agent-mailbox" "$ro_fail/bin/agent-mailbox"
+  chmod 644 "$ro_fail/bin/agent-mailbox"
+  printf '#!/bin/sh\nexit 1\n' > "$shims/chmod"
+  chmod +x "$shims/chmod"
+  expect 1 "can't make .* executable" env PATH="$shims:$PATH" "$SH" "$ro_fail/install.sh" --prefix "$p_fail"
+  [ ! -e "$p_fail/bin/agent-mailbox" ]
+  [ ! -L "$p_fail/bin/agent-mailbox" ]
+}
