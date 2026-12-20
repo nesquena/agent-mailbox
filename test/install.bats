@@ -8,7 +8,13 @@ setup_file() {
   export BATS_NO_PARALLELIZE_WITHIN_FILE=true
   T=$(workdir)
   INST="$ROOTDIR/install.sh"
-  export T INST
+  # (for checks that must refuse before writing: if install.sh ever got that far, these fail instead of writing, so a
+  # regression can't reach a path outside the test folder such as /.local/bin or /bin)
+  NOWRITE="$T/no-write-shims"
+  mkdir -p "$NOWRITE"
+  for c in mkdir ln mv chmod rm; do printf '#!/bin/sh\necho "install.sh ran %s" >&2\nexit 97\n' "$c" > "$NOWRITE/$c"; done
+  chmod +x "$NOWRITE"/*
+  export T INST NOWRITE
 }
 
 @test "default install links ~/.local/bin/agent-mailbox and re-running replaces it cleanly" {
@@ -24,11 +30,11 @@ setup_file() {
   local p="$T/nohome-prefix"
   expect 0 "^linked " env -u HOME "$SH" "$INST" --prefix "$p"
   [ "$(readlink "$p/bin/agent-mailbox")" = "$ROOTDIR/bin/agent-mailbox" ]
-  expect 1 "HOME is not set" env -u HOME "$SH" "$INST"
-  expect 1 "HOME is not set" env HOME="" "$SH" "$INST"
+  expect 1 "HOME is not set" env -u HOME PATH="$NOWRITE:$PATH" "$SH" "$INST"
+  expect 1 "HOME is not set" env HOME="" PATH="$NOWRITE:$PATH" "$SH" "$INST"
   local nl='
 '
-  expect 1 "HOME cannot contain a newline" env HOME="bad${nl}home" "$SH" "$INST"
+  expect 1 "HOME cannot contain a newline" env HOME="bad${nl}home" PATH="$NOWRITE:$PATH" "$SH" "$INST"
 }
 
 @test "-h and --help print usage, exit 0, and write nothing" {
@@ -45,14 +51,15 @@ setup_file() {
   mkdir -p "$h"
   local nl='
 '
-  expect 2 "^usage:" env HOME="$h" "$SH" "$INST" --bogus
-  expect 2 "^usage:" env HOME="$h" "$SH" "$INST" --prefix=/tmp/ignored
-  expect 2 "^usage:" env HOME="$h" "$SH" "$INST" --prefix
-  expect 2 "^usage:" env HOME="$h" "$SH" "$INST" --prefix "$T/a" extra
-  expect 2 "non-empty directory" env HOME="$h" "$SH" "$INST" --prefix ""
-  expect 2 "newline" env HOME="$h" "$SH" "$INST" --prefix "bad${nl}dir"
+  expect 2 "^usage:" env HOME="$h" PATH="$NOWRITE:$PATH" "$SH" "$INST" --bogus
+  expect 2 "^usage:" env HOME="$h" PATH="$NOWRITE:$PATH" "$SH" "$INST" --prefix="$T/ignored"
+  expect 2 "^usage:" env HOME="$h" PATH="$NOWRITE:$PATH" "$SH" "$INST" --prefix
+  expect 2 "^usage:" env HOME="$h" PATH="$NOWRITE:$PATH" "$SH" "$INST" --prefix "$T/a" extra
+  expect 2 "non-empty directory" env HOME="$h" PATH="$NOWRITE:$PATH" "$SH" "$INST" --prefix ""
+  expect 2 "newline" env HOME="$h" PATH="$NOWRITE:$PATH" "$SH" "$INST" --prefix "bad${nl}dir"
   [ ! -e "$h/.local" ]
   [ ! -e "$T/a" ]
+  [ ! -e "$T/ignored" ]
 }
 
 @test "leading-dash relative --prefix works without option parsing errors" {
@@ -155,4 +162,16 @@ setup_file() {
   expect 1 "can't make .* executable" env PATH="$shims:$PATH" "$SH" "$ro_fail/install.sh" --prefix "$p_fail"
   [ ! -e "$p_fail/bin/agent-mailbox" ]
   [ ! -L "$p_fail/bin/agent-mailbox" ]
+}
+
+@test "a non-executable bin/agent-mailbox is made executable with the real chmod, POSIX argument parsing included" {
+  local copy="$T/posix-chmod" p="$T/posix-chmod-prefix"
+  mkdir -p "$copy/bin"
+  cp "$INST" "$copy/install.sh"
+  cp "$ROOTDIR/bin/agent-mailbox" "$copy/bin/agent-mailbox"
+  chmod 644 "$copy/bin/agent-mailbox"
+  # (POSIXLY_CORRECT makes GNU and busybox chmod parse arguments as a POSIX getopt does, as macOS's always does)
+  expect 0 "^linked " env POSIXLY_CORRECT=1 "$SH" "$copy/install.sh" --prefix "$p"
+  [ -x "$copy/bin/agent-mailbox" ]
+  [ "$(readlink "$p/bin/agent-mailbox")" = "$copy/bin/agent-mailbox" ]
 }

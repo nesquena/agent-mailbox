@@ -53,7 +53,8 @@ mkdir -p -- "$bindir" || exit 1
 tmp="$bindir/.agent-mailbox.tmp.$$"
 rm -f -- "$tmp" || exit 1
 { [ ! -e "$tmp" ] && [ ! -L "$tmp" ]; } || { printf "install.sh: can't clear temporary path %s\n" "$tmp" >&2; exit 1; }
-[ -x "$src" ] || chmod +x -- "$src" || { printf "install.sh: can't make %s executable\n" "$src" >&2; exit 1; }
+# (no `--` here: a POSIX getopt, as on macOS, stops at the mode and would take `--` as a file; src is absolute)
+[ -x "$src" ] || chmod +x "$src" || { printf "install.sh: can't make %s executable\n" "$src" >&2; exit 1; }
 ln -s -- "$src" "$tmp" || { rm -f -- "$tmp"; exit 1; }
 mv -f -- "$tmp" "$dest" || { rm -f -- "$tmp"; exit 1; }
 printf 'linked %s -> %s\n' "$dest" "$src"
