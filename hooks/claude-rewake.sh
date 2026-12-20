@@ -88,9 +88,19 @@ args() { if [ -r "/proc/$1/cmdline" ]; then tr '\0' ' ' < "/proc/$1/cmdline"; el
 ppid() { q=$(ps -o ppid= -p "$1" 2>/dev/null | tr -d ' ')
   [ -n "$q" ] || q=$(sed -n 's/.*) [A-Za-z] \([0-9][0-9]*\) .*/\1/p' "/proc/$1/stat" 2>/dev/null); echo "$q"; }
 # live <pid>: that process exists and isn't a zombie (one no parent has reaped yet still answers kill -0)
-live() { kill -0 "$1" 2>/dev/null || return 1
-  st=$(sed -n 's/.*) \([A-Za-z]\) .*/\1/p' "/proc/$1/stat" 2>/dev/null); [ -n "$st" ] || st=$(ps -o stat= -p "$1" 2>/dev/null)
-  case "$st" in (Z*|' Z'*) return 1 ;; esac; }
+live() {
+  kill -0 "$1" 2>/dev/null || return 1
+  if [ -r "/proc/$1/stat" ]; then
+    lv_s=$(cat "/proc/$1/stat" 2>/dev/null) || { kill -0 "$1" 2>/dev/null; return; }
+    lv_s=${lv_s##*')'}
+    set -f; set -- $lv_s; set +f
+    [ "${1:-}" != Z ] || return 1
+    return 0
+  fi
+  lv_s=$(ps -o stat= -p "$1" 2>/dev/null)
+  set -f; set -- $lv_s; set +f
+  case "${1:-}" in (Z*) return 1 ;; esac
+}
 # proc_started / same_start: match a pid's start time against what a lock or watcher pid file recorded
 proc_started() {
   if [ -r "/proc/$1/stat" ]; then
@@ -337,7 +347,7 @@ set -f; set -- $(cat "$state/run/$name@$store.pid" 2>/dev/null || cat "$state/ru
 wp=${1:-}; [ -z "$store" ] || [ "${3:-}" = "$store" ] || wp=""
 [ $# -lt 4 ] && wt="" || { shift 3; wt="$*"; }
 case "$wp" in (''|*[!0-9]*) ;; ("$(cat "$run/child" 2>/dev/null)") ;; (*)
-  if kill -0 "$wp" 2>/dev/null && { [ -z "$wt" ] || same_start "$(proc_started "$wp")" "$wt"; }; then
+  if live "$wp" && { [ -z "$wt" ] || same_start "$(proc_started "$wp")" "$wt"; }; then
     case "$(args "$wp")" in (*agent-mailbox*watch*) exit 0 ;; esac
   fi ;;
 esac
@@ -470,7 +480,7 @@ hook=$$
 ck=${AGENT_MAILBOX_REWAKE_CHECK:-15}; case "$ck" in ([1-9]|1[0-5]) ;; (*) ck=15 ;; esac
 dl=$((start + max + iv + ck))
 # (it checks every ck seconds, and sleeps only until the deadline when that's sooner, so a hang ends at the deadline)
-( while here && kill -0 "$hook" 2>/dev/null; do
+( while here && live "$hook"; do
     # (the note written in a subshell: under dash a failed write would end this one before it stops the hook)
     now=$(date +%s); [ "$now" -lt "$dl" ] || { ( : > "$run/deadline.$hook" ) 2>/dev/null; break; }
     ds=$((dl - now)); [ "$ds" -le "$ck" ] || ds=$ck; sleep "$ds"; done
