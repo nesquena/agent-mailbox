@@ -59,9 +59,9 @@ else sha=$(printf '%s' "$input" | sed -n 's/.*"stop_hook_active"[[:space:]]*:[[:
 state="${AGENT_MAILBOX_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/agent-mailbox}"
 # stores: this session's stores, as "<store id> <name> <config>": session-stores/<id> is a log `watch` appends to, a
 # line per store and name, its latest config (or -, retired) counting
-stores() { awk 'NF >= 3 && $1 ~ /^[A-Za-z0-9]+$/ && length($1) <= 64 && $2 ~ /^[a-z0-9][a-z0-9.-]*$/ && length($2) <= 63 {
+stores() { { awk 'NF >= 3 && $1 ~ /^[A-Za-z0-9]+$/ && length($1) <= 64 && $2 ~ /^[a-z0-9][a-z0-9.-]*$/ && length($2) <= 63 {
     k = $1 " " $2; c = $0; sub(/^[^ ]+ [^ ]+ /, "", c); if (!(k in cf)) o[++n] = k; cf[k] = c }
-  END { for (i = 1; i <= n; i++) if (cf[o[i]] != "-") print o[i] " " cf[o[i]] }' "$state/session-stores/$sid" 2>/dev/null; }
+  END { for (i = 1; i <= n; i++) if (cf[o[i]] != "-") print o[i] " " cf[o[i]] }' < "$state/session-stores/$sid"; } 2>/dev/null; }
 # split <line>: its store, name and config (the config is the rest of the line, as it is)
 split() { store=${1%% *}; r=${1#* }; name=${r%% *}; conf=${r#"$name" }; }
 # the session's name and config: from its store line, else (before store lines) from the name and config `watch`
