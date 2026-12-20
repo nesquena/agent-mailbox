@@ -612,11 +612,11 @@ fingerprint() { printf '%s\n' "$1" | ssh-keygen -lf - 2>/dev/null | cut -d' ' -f
 fpnote() { fn=$(fingerprint "$1"); [ -n "$fn" ] || ! have_ssh || fn="ssh-keygen can't read this key"; printf '%s' "$fn"; }
 # record_ok <name>: 0 when that agent's record is a file that can be read; 1 when it's known not to be there (its folder
 # can be searched). Anything else stops the command, saying so: a record that can't be read, or something there that
-# isn't a file (a folder, a FIFO, a link that leads nowhere), or a folder that hides whether it's there. One rule, so
+# isn't a file (a folder, a FIFO), a link anywhere on its path, or a folder that hides whether it's there. One rule, so
 # none of them reads as an agent with no key, or a retired one. RH, when set, is added to the message (read sets it)
 RH=""
-# (something there that isn't a file, a folder or a FIFO, is said to be that, as put says it; a file that can't be
-# read, or a link that leads nowhere, can't be read)
+# (a link is refused as every store read refuses one; something there that isn't a file, a folder or a FIFO, is said to
+# be that, as put says it; a file that can't be read can't be read)
 record_ok() { ro_r=$(record "$1")
   no_link "$ro_r" read
   if [ -f "$ro_r" ]; then cat -- "$ro_r" >/dev/null 2>&1 && return 0
@@ -2183,6 +2183,7 @@ doctor)
   # (a record that isn't a file or can't be read is said so, once, rather than leaking record_ok's message from inside this $(...))
   [ -z "$ME" ] || [ -z "$sok" ] || { dstat=$( AGENT_MAILBOX_LOCK_WAIT=5; export AGENT_MAILBOX_LOCK_WAIT
       load_adapter >/dev/null 2>&1 || exit 1
+      dl=$( (no_link "$(record "$ME")" read) 2>&1 >/dev/null) || { printf 'link:%s\n' "${dl##*: }"; exit; }
       if [ -e "$(record "$ME")" ] && [ ! -f "$(record "$ME")" ]; then echo notfile; exit; fi
       [ -z "$(record_ok "$ME" 2>&1 >/dev/null)" ] || { echo unread; exit; }
       if active "$ME"; then echo ok
@@ -2198,6 +2199,7 @@ doctor)
     (ok) echo "ok   $ME is registered and active" ;;
     (busy) echo "FAIL $ME is registered and active: the store is busy or can't be reached; run doctor again"; ok=1 ;;
     (notfile) echo "FAIL $ME is registered and active: $ROOT/agents/$ME.md isn't a file"; ok=1 ;;
+    (link:*) printf 'FAIL %s is registered and active: %s is a symlink in the store; replace it with the file it points to\n' "$ME" "${dstat#link:}"; ok=1 ;;
     (unread) echo "FAIL $ME is registered and active: its record ($ROOT/agents/$ME.md) can't be read here: check its permissions and its folder's"; ok=1 ;;
     (badname:*) printf 'FAIL %s is registered and active: %s\n' "$ME" "${dstat#badname:}"; ok=1 ;;
     (status:mine:*) printf 'FAIL %s is registered and active: not active (status: %s); run update --status active to come back\n' "$ME" "${dstat#status:mine:}"; ok=1 ;;
