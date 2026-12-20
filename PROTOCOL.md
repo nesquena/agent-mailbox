@@ -117,7 +117,8 @@ release: <item> <version>      optional
 - **Replies** name the message they answer in `in_reply_to`. By convention a reply reuses that message's `topic`
   when it's a valid slug (a received one may not be), so a thread keeps one topic; clients don't enforce this.
 - **Header values are single lines.** A client must reject a value containing a line break, so no field can smuggle
-  in another header.
+  in another header. A header line containing a carriage return or a NUL byte is malformed, and the message reads
+  `bad`.
 - **The header must close** (section 1): a message whose header doesn't is malformed, and reads `bad`.
 - **Every header line is `<key>: <value>`:** a key of lowercase letters, digits, `_` and `-`, then `:` and the value
   (the space after the colon is optional). No key appears twice. A message whose header holds any other line is
