@@ -23,6 +23,7 @@ teardown() {
   if [ -L "$s/agents" ]; then rm "$s/agents"; mv "$T/outside-agents" "$s/agents"; fi
   [ ! -d "$T/empty-agents" ] || rmdir "$T/empty-agents"
   if [ -L "$s/agents/bob.md" ]; then rm "$s/agents/bob.md"; mv "$T/outside-bob.md" "$s/agents/bob.md"; fi
+  if [ -L "$s/agents/carol.md" ]; then rm "$s/agents/carol.md"; mv "$T/outside-carol.md" "$s/agents/carol.md"; fi
   return 0
 }
 
@@ -90,5 +91,23 @@ adapter() {
   ln -s "$T/outside-bob.md" "$T/store/mailbox/agents/bob.md"
   HOME="$T/home-bob" run "$SH" "$CLI" doctor
   [ "$status" -ne 0 ]
-  printf '%s\n' "$output" | grep -q "^FAIL bob is registered and active: mailbox/agents/bob\.md is a symlink in the store; replace it with the file it points to$"
+  printf '%s\n' "$output" | grep -q "^FAIL bob is registered and active: mailbox/agents/bob\.md is a symlink in the store; replace it with the file or folder it points to$"
+}
+
+@test "read keeps its hint to read the rest when a sender's record is a symlink" {
+  ssh-keygen -Y 2>&1 | grep -Eq 'ssh-keygen -Y (sign|verify)' || skip "ssh-keygen -Y is required (OpenSSH 8.1+)"
+  # a signed message, so read checks its sender's record
+  hc="$T/home-carol"; k="$hc/.config/agent-mailbox/keys/carol"
+  HOME="$hc" "$SH" "$CLI" setup --store "$T/store" --adapter dir --name carol >/dev/null
+  mkdir -p "${k%/*}"; ssh-keygen -q -t ed25519 -N '' -C carol -f "$k"
+  HOME="$hc" "$SH" "$CLI" register --kind assistant --about "signing agent" --key "$k.pub" >/dev/null
+  printf 'hello\n' > "$T/hello"
+  HOME="$hc" "$SH" "$CLI" send alice hi "$T/hello" >/dev/null 2>&1
+  f=$(find "$T/store/mailbox/inbox/alice" -name '*-carol-hi.md')
+  [ -n "$f" ]
+  cp "$T/store/mailbox/agents/carol.md" "$T/outside-carol.md"
+  rm "$T/store/mailbox/agents/carol.md"
+  ln -s "$T/outside-carol.md" "$T/store/mailbox/agents/carol.md"
+  expect 1 "symlink in the store: mailbox/agents/carol\.md \(consume its message, or pass --except, to read the rest\)$" "$SH" "$CLI" read
+  expect 3 - "$SH" "$CLI" read --except "$(basename "$f")"
 }

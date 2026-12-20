@@ -618,7 +618,7 @@ RH=""
 # (a link is refused as every store read refuses one; something there that isn't a file, a folder or a FIFO, is said to
 # be that, as put says it; a file that can't be read can't be read)
 record_ok() { ro_r=$(record "$1")
-  no_link "$ro_r" read
+  no_link "$ro_r" read "${RH:-}"
   if [ -f "$ro_r" ]; then cat -- "$ro_r" >/dev/null 2>&1 && return 0
   elif known_absent "$ro_r"; then return 1
   elif [ -e "$ro_r" ]; then die "$(rel "$ro_r") isn't a file${RH:-}"; fi
@@ -694,7 +694,7 @@ no_link() {
   while [ -n "$sub" ]; do
     part=${sub%%/*}; [ "$part" = "$sub" ] && sub="" || sub=${sub#*/}
     [ -n "$part" ] || continue
-    cur="$cur/$part"; [ -L "$cur" ] && die "refusing to $nl_act through a symlink in the store: $(rel "$cur")"
+    cur="$cur/$part"; [ -L "$cur" ] && die "refusing to $nl_act through a symlink in the store: $(rel "$cur")${3:-}"
   done; return 0
 }
 # has_glob <name>: true when a message file name holds a shell glob character (*, ?, [)
@@ -2199,7 +2199,7 @@ doctor)
     (ok) echo "ok   $ME is registered and active" ;;
     (busy) echo "FAIL $ME is registered and active: the store is busy or can't be reached; run doctor again"; ok=1 ;;
     (notfile) echo "FAIL $ME is registered and active: $ROOT/agents/$ME.md isn't a file"; ok=1 ;;
-    (link:*) printf 'FAIL %s is registered and active: %s is a symlink in the store; replace it with the file it points to\n' "$ME" "${dstat#link:}"; ok=1 ;;
+    (link:*) printf 'FAIL %s is registered and active: %s is a symlink in the store; replace it with the file or folder it points to\n' "$ME" "${dstat#link:}"; ok=1 ;;
     (unread) echo "FAIL $ME is registered and active: its record ($ROOT/agents/$ME.md) can't be read here: check its permissions and its folder's"; ok=1 ;;
     (badname:*) printf 'FAIL %s is registered and active: %s\n' "$ME" "${dstat#badname:}"; ok=1 ;;
     (status:mine:*) printf 'FAIL %s is registered and active: not active (status: %s); run update --status active to come back\n' "$ME" "${dstat#status:mine:}"; ok=1 ;;
