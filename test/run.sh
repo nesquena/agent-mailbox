@@ -8298,6 +8298,48 @@ cp "$T/pstore/mailbox/agents/hp1.md" "$T/hp1.md.bak"
 printf -- '---\nname: hp1\nkind: t\nabout: bad\000val\nruns_on: \nwatch: \nstatus: active\nkey: \nregistered: 2026-01-01T00:00:00Z\n---\n' > "$T/pstore/mailbox/agents/hp1.md"
 expect "update refuses a record whose header contains a NUL byte, naming it as a cause" 1 "can't read the header of mailbox/agents/hp1\.md \(CRLF line endings, a NUL byte," as hp1 update --about ok
 cp "$T/hp1.md.bak" "$T/pstore/mailbox/agents/hp1.md"
+# update on a record whose body holds a NUL byte rewrites it through tr '\000' '\015', producing the same bytes
+# as a carriage return there (and identical bytes across every awk installed) while keeping extra headers and body
+cp "$T/pstore/mailbox/agents/hp1.md" "$T/hp1.md.bak"; cp "$T/pstore/mailbox/agents/hp1.md.sig" "$T/hp1.md.sig.bak" 2>/dev/null
+awk 'NR > 1 && $0 == "---" && !ins { print "extra: keep-me"; ins = 1 } { print }' < "$T/hp1.md.bak" > "$T/hp1.hdr"
+{ cat "$T/hp1.hdr"; printf '\nbefore\rafter\nsecond line\n'; } > "$T/pstore/mailbox/agents/hp1.md"
+out_cr=$(as hp1 update --about body-nul 2>&1); rc_cr=$?
+cp "$T/pstore/mailbox/agents/hp1.md" "$T/hp1.upd-cr"
+{ cat "$T/hp1.hdr"; printf '\nbefore\000after\nsecond line\n'; } > "$T/pstore/mailbox/agents/hp1.md"
+out_nul=$(as hp1 update --about body-nul 2>&1); rc_nul=$?
+cp "$T/pstore/mailbox/agents/hp1.md" "$T/hp1.upd-nul"
+[ "$rc_cr" = 0 ] && [ "$rc_nul" = 0 ] && cmp -s "$T/hp1.upd-cr" "$T/hp1.upd-nul" &&
+  grep -qx "extra: keep-me" "$T/hp1.upd-nul" && grep -qx "second line" "$T/hp1.upd-nul" &&
+  ! printf '%s\n' "$out_nul" | grep -q "ignored null byte" &&
+  ok "update rewrites a record with a NUL byte in its body identically to a carriage return, keeping extra headers and body" ||
+  no "update with a NUL byte in the record body diverged from CR or lost content (rc_cr=$rc_cr rc_nul=$rc_nul)" "out=[$out_nul] diff=$(diff -u "$T/hp1.upd-cr" "$T/hp1.upd-nul" 2>&1)"
+mkdir -p "$T/awk-bin"
+awk_checked="" awk_mismatch=""
+for ak in gawk mawk original-awk nawk busybox; do
+  ak_p=$(command -v "$ak" 2>/dev/null) || continue
+  rm -f "$T/awk-bin/awk"
+  if [ "$ak" = busybox ]; then
+    "$ak_p" awk 'BEGIN { exit 0 }' 2>/dev/null || continue
+    printf '#!/bin/sh\nexec "%s" awk "$@"\n' "$ak_p" > "$T/awk-bin/awk"; chmod +x "$T/awk-bin/awk"
+  else
+    ln -s "$ak_p" "$T/awk-bin/awk"
+  fi
+  { cat "$T/hp1.hdr"; printf '\nbefore\000after\nsecond line\n'; } > "$T/pstore/mailbox/agents/hp1.md"
+  ak_out=$(PATH="$T/awk-bin:$PATH" as hp1 update --about body-nul 2>&1); ak_rc=$?
+  if [ "$ak_rc" != 0 ] || ! cmp -s "$T/hp1.upd-nul" "$T/pstore/mailbox/agents/hp1.md"; then
+    awk_mismatch="${awk_mismatch:+$awk_mismatch, }$ak(rc=$ak_rc)"
+  fi
+  awk_checked="${awk_checked:+$awk_checked }$ak"
+done
+if [ -n "$awk_checked" ]; then
+  [ -z "$awk_mismatch" ] &&
+    ok "update with a NUL byte in the record body produces identical bytes across alternate awks ($awk_checked)" ||
+    no "update with a NUL byte in the record body differed across awks: $awk_mismatch"
+else
+  sk "update with a NUL byte in the record body across alternate awks (none of gawk/mawk/original-awk/nawk/busybox installed)"
+fi
+cp "$T/hp1.md.bak" "$T/pstore/mailbox/agents/hp1.md"; cp "$T/hp1.md.sig.bak" "$T/pstore/mailbox/agents/hp1.md.sig" 2>/dev/null
+rm -rf "$T/awk-bin" "$T/hp1.hdr" "$T/hp1.upd-cr" "$T/hp1.upd-nul"
 # holds reads a signed hold with a NUL byte in its header as it reads one with a carriage return in the same place;
 # one with either in a value, inside the header or in a key is a record whose header isn't plain, and blocks
 if [ -n "$SSH" ]; then
