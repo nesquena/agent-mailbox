@@ -8298,28 +8298,43 @@ cp "$T/pstore/mailbox/agents/hp1.md" "$T/hp1.md.bak"
 printf -- '---\nname: hp1\nkind: t\nabout: bad\000val\nruns_on: \nwatch: \nstatus: active\nkey: \nregistered: 2026-01-01T00:00:00Z\n---\n' > "$T/pstore/mailbox/agents/hp1.md"
 expect "update refuses a record whose header contains a NUL byte, naming it as a cause" 1 "can't read the header of mailbox/agents/hp1\.md \(CRLF line endings, a NUL byte," as hp1 update --about ok
 cp "$T/hp1.md.bak" "$T/pstore/mailbox/agents/hp1.md"
-# a signed hold whose header has a NUL byte still blocks, as any signed record whose header isn't plain does, wherever
-# the NUL is: in a value, after the sender, inside the item, or on the opening or closing line
+# holds reads a signed hold with a NUL byte in its header as it reads one with a carriage return in the same place;
+# one with either in a value, inside the header or in a key is a record whose header isn't plain, and blocks
 if [ -n "$SSH" ]; then
   nh_rel=$(echo r | as hp1 send hp2 nulhold - --release "nh#1 v1" 2>/dev/null | sed -n 's|^sent ||p')
   [ -n "$nh_rel" ] || no "the release for the NUL-header hold checks wasn't sent"
   nulholdf="20991231T000000Z-hp1-nulhold.md"
-  for nh_at in needs from item open close; do
+  nh_put() { # <placement> <printf escape of the byte>
     nh_o="---" nh_f="hp1" nh_n="wait" nh_i="nh#1 v1" nh_c="---"
-    case "$nh_at" in
-      (needs) nh_n='wait\000x' ;; (from) nh_f='hp1\000' ;; (item) nh_i='nh#1\000 v1' ;;
-      (open) nh_o='---\000' ;; (close) nh_c='---\000' ;;
+    case "$1" in
+      (needs) nh_n="wait$2x" ;; (from) nh_f="hp1$2" ;; (item) nh_i="nh#1$2 v1" ;; (open) nh_o="---$2" ;;
+      (close) nh_c="---$2" ;; (midclose) nh_n="wait\\n-$2--" ;; (keynul) nh_n="wait\\nh$2old: other v1" ;;
     esac
     printf -- "$nh_o"'\nprotocol: 1\nfrom: '"$nh_f"'\nto: hp2\ntopic: nulhold\ncontext: general\nsent: 2099-12-31T00:00:00Z\nin_reply_to: none\nneeds: '"$nh_n"'\nhold: '"$nh_i"'\n'"$nh_c"'\n\nhi\n' > "$T/pstore/mailbox/inbox/hp2/$nulholdf"
     ssh-keygen -Y sign -q -n agent-mailbox -f "$W/home-hp1/.config/agent-mailbox/keys/hp1" < "$T/pstore/mailbox/inbox/hp2/$nulholdf" > "$T/pstore/mailbox/inbox/hp2/$nulholdf.sig"
-    [ -n "$nh_rel" ] && expect "holds blocks on a later signed hold with a NUL byte ($nh_at)" 5 "nh#1 has a record from hp1 whose header isn't plain" as hp2 holds "nh#1" --version v1
+  }
+  for nh_at in needs from item open close midclose keynul; do
+    [ -n "$nh_rel" ] || break
+    nh_put "$nh_at" '\r'; nh_cr=$(as hp2 holds "nh#1" --version v1 2>&1); nh_crc=$?
+    nh_put "$nh_at" '\000'; nh_nul=$(as hp2 holds "nh#1" --version v1 2>&1); nh_nrc=$?
+    [ "$nh_nrc" = "$nh_crc" ] && [ "$nh_nul" = "$nh_cr" ] &&
+      ok "holds reads a signed hold with a NUL byte ($nh_at) as one with a carriage return there" ||
+      no "holds read a signed hold with a NUL byte ($nh_at) unlike one with a carriage return" "CR: exit $nh_crc [$nh_cr] NUL: exit $nh_nrc [$nh_nul]"
+    case "$nh_at" in (needs|midclose|keynul)
+      expect "holds blocks on a later signed hold with a NUL byte ($nh_at)" 5 "nh#1 has a record from hp1 whose header isn't plain" as hp2 holds "nh#1" --version v1 ;;
+    esac
   done
   rm -f "$T/pstore/mailbox/inbox/hp2/$nulholdf" "$T/pstore/mailbox/inbox/hp2/$nulholdf.sig" "$T/pstore/$nh_rel" "$T/pstore/$nh_rel.sig"
 fi
-# sent lists a message whose from line carries a NUL byte, as one whose header isn't plain
+# sent reads a message with a NUL byte after its sender as it reads one with a carriage return there
 nulfromf="20260102T000008Z-hp1-nulfrom.md"
-printf -- '---\nprotocol: 1\nfrom: hp1\000\nto: hp2\ntopic: nulfrom\ncontext: general\nsent: 2026-01-02T00:00:08Z\nin_reply_to: none\nneeds: none\n---\n\nhi\n' > "$T/pstore/mailbox/inbox/hp2/$nulfromf"
-expect "sent lists a message with a NUL byte after its sender as header not plain" 0 "nulfrom\.md to hp2 age .* header not plain" as hp1 sent
+for nf_b in '\r' '\000'; do
+  printf -- '---\nprotocol: 1\nfrom: hp1'"$nf_b"'\nto: hp2\ntopic: nulfrom\ncontext: general\nsent: 2026-01-02T00:00:08Z\nin_reply_to: none\nneeds: none\n---\n\nhi\n' > "$T/pstore/mailbox/inbox/hp2/$nulfromf"
+  # (only its own line is compared: other rows' ages can tick between the two runs)
+  nf_out=$(as hp1 sent 2>&1); nf_rc=$?; nf_out=$(printf '%s\n' "$nf_out" | grep 'nulfrom'); [ "$nf_b" = '\000' ] || nf_cr="$nf_rc $nf_out"
+done
+[ "$nf_rc $nf_out" = "$nf_cr" ] && ok "sent reads a message with a NUL byte after its sender as one with a carriage return there" ||
+  no "sent read a message with a NUL byte after its sender unlike one with a carriage return" "CR: [$nf_cr] NUL: [$nf_rc $nf_out]"
 rm -f "$T/pstore/mailbox/inbox/hp2/$nulfromf"
 # the byte 0x01 is an ordinary character in a header value: what the CLI writes with it, it reads back
 cp "$T/pstore/mailbox/agents/hp1.md" "$T/hp1.md.bak"; cp "$T/pstore/mailbox/agents/hp1.md.sig" "$T/hp1.md.sig.bak" 2>/dev/null
