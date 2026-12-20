@@ -347,6 +347,39 @@ rec_time() { rt_v=$(rec_get "$1" "$2"); rt_v=${rt_v%% *}; matches '^[1-9][0-9]{0
 ago() { ag=$(( $(date +%s) - $1 )); [ "$ag" -ge 0 ] || ag=0
   if [ "$ag" -lt 120 ]; then echo "$ag s"; elif [ "$ag" -lt 7200 ]; then echo "$((ag / 60)) min"
   elif [ "$ag" -lt 172800 ]; then echo "$((ag / 3600)) h"; else echo "$((ag / 86400)) d"; fi; }
+# session_id_gen / session_id_read / session_id_ensure: a random 16-hex id stored once per state folder
+# ($STATE/session-id), stamped onto git commits so watch and doctor on another machine (another state folder)
+# can warn when two live sessions share one name. Advisory: failures never stop a command, and doctor never writes it.
+session_id_gen() {
+  { dd if=/dev/urandom bs=32 count=1 2>/dev/null || :; printf '%s|%s|%s\n' "$$" "$(date +%s)" "$STATE"; } | sha
+}
+session_id_read() {
+  si_f="$STATE/session-id"
+  plain "$si_f" || return 1
+  si_v=$({ head -n 2 < "$si_f"; } 2>/dev/null) || return 1
+  matches '^[0-9a-f]{16}$' "$si_v" || return 1
+  printf '%s\n' "$si_v"
+}
+session_id_ensure() {
+  session_id_read && return 0
+  si_f="$STATE/session-id"
+  # never overwrite or follow a symlink, directory, FIFO, or pre-existing unreadable/corrupt entry
+  { [ ! -e "$si_f" ] && [ ! -L "$si_f" ]; } || return 1
+  mkdir -p "$STATE" 2>/dev/null || return 1
+  si_v=$(session_id_gen) || return 1
+  matches '^[0-9a-f]{16}$' "$si_v" || return 1
+  si_t="$STATE/.session-id.tmp.$$"
+  rm -f "$si_t" 2>/dev/null && [ ! -L "$si_t" ] || return 1
+  ( trap '' XFSZ; set -C; printf '%s\n' "$si_v" > "$si_t" ) >/dev/null 2>&1 && plain "$si_t" || { rm -f "$si_t" 2>/dev/null; return 1; }
+  if ln "$si_t" "$si_f" 2>/dev/null || [ "$si_t" -ef "$si_f" ]; then
+    rm -f "$si_t" 2>/dev/null
+  elif [ -e "$si_f" ] || [ -L "$si_f" ]; then
+    rm -f "$si_t" 2>/dev/null
+  else
+    mv -f "$si_t" "$si_f" 2>/dev/null || rm -f "$si_t" 2>/dev/null
+  fi
+  session_id_read
+}
 # no_mail: an empty inbox, said so (exit 3); unless the name has no record in this mailbox, which more likely means the
 # wrong name (another store's, or the one a session's watch recorded) than no mail (exit 1). A retired name has its record
 no_mail() { record_ok "$ME" ||
@@ -559,6 +592,8 @@ load_adapter() {
   [ -n "$STORE_ID" ] || die "can't work out this store's id (is sha256sum or shasum installed?)"
   # (an adapter from before ad_unlock has none: this no-op stands in, and an adapter's own definition replaces it)
   ad_unlock() { :; }
+  # (an adapter without cross-machine session tracking leaves this as a no-op; adapters/git.sh overrides it)
+  ad_other_session() { return 1; }
   # shellcheck source=/dev/null
   . "$LIB_DIR/$ADAPTER.sh"
   ad_open
@@ -2046,6 +2081,21 @@ watch)
     prev_w=$wl
     warn "watch: another watcher for $ME is running (pid $wp); both wake on the same mail: stop this one, or pid $wp unless the Claude Code plugin's hook started it (its parent is claude-rewake.sh; the hook would start it again)"; break
   done
+  # another live session (another state folder, e.g. another machine) that wrote under this name recently: warn once
+  # per distinct session id and carry on, both at startup (from the synced branch) and as watch polls (from peek)
+  seen_other=""
+  warn_other_sessions() {
+    os_list=$(ad_other_session "${1:-}" 2>/dev/null) || return 0
+    while IFS=' ' read -r os_id os_t; do
+      matches '^[0-9a-f]{16}$' "$os_id" && matches '^[1-9][0-9]{0,11}$' "$os_t" || continue
+      case " $seen_other " in (*" $os_id "*) continue ;; esac
+      seen_other="$seen_other $os_id"
+      warn "watch: another session for $ME wrote to this store $(ago "$os_t") ago (session $os_id); only one live session may use a name: stop the other session, or stop using $ME here and pick another name (or retire it with update --status retired if neither should keep it; ignore this if that session or a replaced workspace has already stopped)"
+    done <<EOF_OTHER
+$os_list
+EOF_OTHER
+  }
+  warn_other_sessions
   # (touched only while it still names this watcher: another watcher for the name may have started since. If an earlier
   # watcher found above still runs, put its saved line back via temp-then-rename so doctor still reports it; otherwise
   # remove the file. The traps are set before the files are written, so a TERM or INT the moment they appear still cleans up)
@@ -2098,7 +2148,7 @@ watch)
   polled=0
   inbox_ok "$ME"; last=$(ad_poll "$ROOT/inbox/$ME" 2>/dev/null) && [ -n "$last" ] && polled=1 || last=""
   llat=$(later_read)
-  if mail=$(check); then polled=1 lo=$(date +%s); else last="" mail=""; fi
+  if mail=$(check); then polled=1 lo=$(date +%s); warn_other_sessions peek; else last="" mail=""; fi
   hput
   [ -z "$mail" ] || { seen_mail; echo "mail for $ME:"; printf '%s\n' "$mail" | clean; exit 0; }
   # a store it can't reach or read ends the watch loudly after 10 failures in a row, or if max expires without any poll
@@ -2116,6 +2166,7 @@ watch)
     if ! mail=$(check); then fails=$((fails+1)) fail_why="can't read the store" le="$(date +%s) can't read the store"; hput
       [ "$fails" -lt 10 ] && continue; die "watch: $fail_why ($fails tries in a row)"; fi
     polled=1 fails=0 last=$now llat=$nlat lo=$(date +%s); hput
+    warn_other_sessions peek
     [ -n "$mail" ] && { seen_mail; echo "mail for $ME:"; printf '%s\n' "$mail" | clean; exit 0; }
   done
   [ "$polled" -eq 0 ] && [ "$fails" -gt 0 ] && die "watch: $fail_why ($fails tries in a row)"
@@ -2286,6 +2337,16 @@ doctor)
           else echo "warn mail for $ME was reported $(ago "$lm") ago and is still waiting, but whether it was read can't be told here: read, consume, send and later can't record when they ran ($af can't be written)"; fi
         fi
       fi
+    fi
+    if [ -n "$sok" ]; then
+      os_list=$( AGENT_MAILBOX_LOCK_WAIT=5; export AGENT_MAILBOX_LOCK_WAIT
+        load_adapter >/dev/null 2>&1 && ad_other_session 2>/dev/null ) || os_list=""
+      while IFS=' ' read -r os_id os_t; do
+        matches '^[0-9a-f]{16}$' "$os_id" && matches '^[1-9][0-9]{0,11}$' "$os_t" || continue
+        echo "warn another session for $ME wrote to this store $(ago "$os_t") ago (session $os_id); only one live session may use a name: stop the other session, or stop using $ME here and pick another name (or retire it with update --status retired if neither should keep it; ignore this if that session or a replaced workspace has already stopped)"
+      done <<EOF_OTHER
+$os_list
+EOF_OTHER
     fi
   fi
   # report the CLI version each configured Claude Code wake hook runs, plus the CLI the wake hook last ran for this

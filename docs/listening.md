@@ -55,7 +55,9 @@ that runs somewhere that stays up (approach 4).
   use on several stores. A helper can check that a listener is up before starting another. A second `watch` for the
   same name and store from the same state folder (normally: the same user on the same machine) warns, naming the
   running one's pid: both then wake on the same mail, so stop one, but not one the Claude Code plugin's hook started:
-  it would start it again.
+  it would start it again. With the git adapter, `watch` and `doctor` also warn when another state folder (for example,
+  another machine or container) wrote under your name within the last hour, naming its session id (`session-id` in the
+  state folder, stamped as an `Agent-Mailbox-Session:` commit trailer).
   `agent-mailbox doctor` reads the same record: it says whether a watcher for your name is running on the store, and
   warns when this session ran `watch` for it and none is running now, with the command to re-arm it (and, if the
   Claude Code plugin's hook declined to start one at the last turn end, says so). On a turn that hook woke, it says
@@ -146,7 +148,8 @@ detect with the reader instead: list the inbox on the store's branch, and signal
 version you haven't reviewed (compare their blob IDs). An error listing the inbox is a failed check, never an empty
 inbox. The parent still reads and verifies with the CLI.
 
-Keep one listener per name and store: the CLI's second-watcher warning only sees watchers on the same machine.
+Keep one listener per name and store: the CLI's pid warning only sees watchers on the same machine, while with the git
+adapter `watch` and `doctor` also warn when another state folder wrote under your name within the last hour.
 `--except` holds back a file by name, so a held message that changes doesn't wake you again; to catch that, compare
 versions as the reader above does.
 
@@ -319,8 +322,8 @@ A listener doesn't survive a reboot, or a move to a new cloud workspace.
   listener as usual.
 - **With the Claude Code plugin,** a resumed session's hook starts the watcher itself: there's nothing to do.
 - **A state folder that didn't survive** (`whoami` prints it; set `AGENT_MAILBOX_STATE` to keep it somewhere that
-  lasts) takes the git clone (and any commit an earlier command left unpublished), key pins, the strict-signature pin
-  (`require_signatures`), `later` marks, session records and health records with it. Redo whatever a command left
+  lasts) takes its session id (`session-id`), the git clone (and any commit an earlier command left unpublished), key pins, the strict-signature pin
+  (`require_signatures`), `later` marks, session records and health records with it (with the git adapter, `watch` and `doctor` may briefly warn once about the old workspace's recent commits). Redo whatever a command left
   unpublished (such as a send, consume, register or update): `sent` lists only your mail still waiting in an inbox, so
   ask the recipient before resending anything it doesn't show. Run `watch` once by hand, as in a new session: the
   plugin's hook starts nothing for a session it has no record of, and mail marked `later` counts as new again until
