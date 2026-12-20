@@ -11288,7 +11288,8 @@ EOF
     no "dir: unsigned send --consume under group TERM before consume failed (exit $rc)" "$out"
   expect "and dw2's unsigned-consumed message is gone under group TERM" 3 "no mail for dw2" as dw2 list
   # 4k. consume under group TERM, INT and HUP at three mid- and post-loop points: .sig rm (after 1st .md is unlinked),
-  # 2nd message's .md rm (after 1st message is gone), and later_drop's rm (after the removal loop)
+  # 2nd message's .md rm (after 1st message is gone), and later_drop's rm (after the removal loop); the shim removes
+  # the pid file when it signals, so a pid file left behind means no signal was sent
   cat > "$T/rmpg-con/rm" <<EOF
 #!/bin/sh
 for a in "\$@"; do
@@ -11319,6 +11320,7 @@ EOF
       lf_gone=""; [ -n "$lf_dw2" ] && [ ! -e "$lf_dw2" ] && lf_gone=1
       as dw2 later >/dev/null 2>&1; lrc=$?
       [ "$rc" = 0 ] && printf '%s\n' "$out" | grep -qx "consumed" && [ -z "$left" ] && [ -n "$lf_gone" ] && [ "$lrc" = 3 ] &&
+        [ ! -e "$T/pg6-$_kl-$_kk" ] &&
         ok "dir: consume under group $_ks at $_kk rm finishes removing .md, .sig, remaining messages and later mark" ||
         no "dir: consume under group $_ks at $_kk rm split or left debris (exit $rc, lf_gone=$lf_gone, later $lrc)" "left=[$left] out=[$out]"
     done
@@ -11396,6 +11398,7 @@ for _ks in TERM INT HUP; do
     lf_gone=""; [ -n "$lf_dw2" ] && [ ! -e "$lf_dw2" ] && lf_gone=1
     as dw2 later >/dev/null 2>&1; lrc=$?
     [ "$rc" = 0 ] && printf '%s\n' "$out" | grep -qx "consumed" && [ -z "$left" ] && [ -n "$lf_gone" ] && [ "$lrc" = 3 ] &&
+      [ ! -e "$T/p5-$_kl-$_kk" ] &&
       ok "dir: consume hit with $_ks at $_kk rm finishes removing .md, .sig, remaining messages and later mark" ||
       no "dir: consume hit with $_ks at $_kk rm split or left debris (exit $rc, lf_gone=$lf_gone, later $lrc)" "left=[$left] out=[$out]"
   done
