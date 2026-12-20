@@ -8287,16 +8287,37 @@ expect "list --from skips a message with a NUL byte right after closing ---" 3 "
 expect "read marks a message with a NUL byte in a header value as [bad]" 0 "nulval\.md \[bad\]" as hp2 read "$nulvalf"
 expect "read marks a message with a NUL byte right after closing --- as [bad]" 0 "nulclose\.md \[bad\]" as hp2 read "$nulclosef"
 sout_nul=$(as hp1 sent 2>&1); src_nul=$?
-[ "$src_nul" = 0 ] && ! printf '%s\n' "$sout_nul" | grep -Eq "nulval\.md|nulclose\.md" &&
-  printf '%s\n' "$sout_nul" | grep -q "nulbody\.md to hp2" &&
-  ok "field reads nothing from headers containing a NUL byte while keeping plain headers with a NUL in the body" ||
-  no "field parsed a header containing a NUL byte or dropped a body-only NUL message (exit $src_nul)" "$sout_nul"
+[ "$src_nul" = 0 ] && printf '%s\n' "$sout_nul" | grep -q "nulval\.md to hp2 age .* header not plain" &&
+  printf '%s\n' "$sout_nul" | grep -q "nulclose\.md to hp2 age .* header not plain" &&
+  printf '%s\n' "$sout_nul" | grep "nulbody\.md to hp2" | grep -vq "header not plain" &&
+  ok "sent lists a message with a NUL byte in its header as header not plain, and one with a NUL only in the body as plain" ||
+  no "sent hid or misread a message with a NUL byte (exit $src_nul)" "$sout_nul"
 expect "reply refuses a message with a NUL byte in a header value" 1 "header that isn't plain" sh -c "echo ans | HOME='$W/home-hp2' '$SH' '$CLI' reply '$nulvalf' -"
 expect "reply refuses a message with a NUL byte right after closing ---" 1 "header that isn't plain" sh -c "echo ans | HOME='$W/home-hp2' '$SH' '$CLI' reply '$nulclosef' -"
 cp "$T/pstore/mailbox/agents/hp1.md" "$T/hp1.md.bak"
 printf -- '---\nname: hp1\nkind: t\nabout: bad\000val\nruns_on: \nwatch: \nstatus: active\nkey: \nregistered: 2026-01-01T00:00:00Z\n---\n' > "$T/pstore/mailbox/agents/hp1.md"
 expect "update refuses a record whose header contains a NUL byte, naming it as a cause" 1 "can't read the header of mailbox/agents/hp1\.md \(CRLF line endings, a NUL byte," as hp1 update --about ok
 cp "$T/hp1.md.bak" "$T/pstore/mailbox/agents/hp1.md"
+# a signed hold whose header has a NUL byte still blocks, as any signed record whose header isn't plain does
+if [ -n "$SSH" ]; then
+  nh_rel=$(echo r | as hp1 send hp2 nulhold - --release "nh#1 v1" 2>/dev/null | sed -n 's|^sent ||p')
+  nulholdf="20991231T000000Z-hp1-nulhold.md"
+  printf -- '---\nprotocol: 1\nfrom: hp1\nto: hp2\ntopic: nulhold\ncontext: general\nsent: 2099-12-31T00:00:00Z\nin_reply_to: none\nneeds: wait\000x\nhold: nh#1 v1\n---\n\nhi\n' > "$T/pstore/mailbox/inbox/hp2/$nulholdf"
+  ssh-keygen -Y sign -q -n agent-mailbox -f "$W/home-hp1/.config/agent-mailbox/keys/hp1" < "$T/pstore/mailbox/inbox/hp2/$nulholdf" > "$T/pstore/mailbox/inbox/hp2/$nulholdf.sig"
+  [ -n "$nh_rel" ] && expect "holds blocks on a later signed hold whose header has a NUL byte" 5 "nh#1 has a record from hp1 whose header isn't plain" as hp2 holds "nh#1" --version v1 ||
+    no "the release for the NUL-header hold check wasn't sent"
+  rm -f "$T/pstore/mailbox/inbox/hp2/$nulholdf" "$T/pstore/mailbox/inbox/hp2/$nulholdf.sig" "$T/pstore/$nh_rel" "$T/pstore/$nh_rel.sig"
+fi
+# the byte 0x01 is an ordinary character in a header value: what the CLI writes with it, it reads back
+cp "$T/pstore/mailbox/agents/hp1.md" "$T/hp1.md.bak"; cp "$T/pstore/mailbox/agents/hp1.md.sig" "$T/hp1.md.sig.bak" 2>/dev/null
+expect "update writes an about value containing the byte 0x01" 0 "^update: hp1" as hp1 update --about "$(printf 'a\001b')"
+expect "and update reads that record again" 0 "^update: hp1" as hp1 update --about restored
+cp "$T/hp1.md.bak" "$T/pstore/mailbox/agents/hp1.md"; cp "$T/hp1.md.sig.bak" "$T/pstore/mailbox/agents/hp1.md.sig" 2>/dev/null
+soh_m=$(echo hi | as hp1 send hp2 sohneeds - --needs "$(printf 'p\001q')" 2>/dev/null | sed -n 's|^sent ||p')
+if [ -n "$SSH" ]; then soh_want="^verified\$" soh_rc=0; else soh_want="^unsigned\$" soh_rc=6; fi
+[ -n "$soh_m" ] && expect "a message whose needs value contains the byte 0x01 reads as plain" "$soh_rc" "$soh_want" as hp2 verify "$(basename "$soh_m")" ||
+  no "send with the byte 0x01 in --needs wrote no message"
+rm -f "$T/pstore/$soh_m" "$T/pstore/$soh_m.sig"
 }
 section received-headers sec_received_headers
 
