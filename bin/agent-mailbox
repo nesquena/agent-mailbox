@@ -582,6 +582,7 @@ load_adapter() {
   M="$AD_DIR/$ROOT"
 }
 need_store() {
+  no_link "$M/store.md" read
   [ -f "$M/store.md" ] || die "the store has no mailbox at '$ROOT/' yet (start one with 'agent-mailbox init', if that's what you were asked to do)"
   v=$(field protocol "$M/store.md" 2>/dev/null) || die "can't read $(rel "$M/store.md")"
   case "$v" in ''|0*|*[!0-9]*) die "store.md has no valid protocol version" ;; esac
@@ -617,6 +618,7 @@ RH=""
 # (something there that isn't a file, a folder or a FIFO, is said to be that, as put says it; a file that can't be
 # read, or a link that leads nowhere, can't be read)
 record_ok() { ro_r=$(record "$1")
+  no_link "$ro_r" read
   if [ -f "$ro_r" ]; then cat -- "$ro_r" >/dev/null 2>&1 && return 0
   elif known_absent "$ro_r"; then return 1
   elif [ -e "$ro_r" ]; then die "$(rel "$ro_r") isn't a file${RH:-}"; fi
@@ -1379,6 +1381,7 @@ agents)
   # (the records folder, and every record file, are checked before anything is printed: a list cut short by an
   # unreadable file or dangling link would read as the whole of it, to a loop over agents --names. A non-file entry at
   # <name>.md — a folder, a FIFO, or a link to either — is skipped with a warning in the listing loop)
+  no_link "$M/agents" read
   listable "$M/agents"
   for r in "$M"/agents/*.md; do { [ -e "$r" ] || [ -L "$r" ]; } || continue
     n=$(basename "$r" .md); ! matches "$NAME_RE" "$n" || { [ -e "$r" ] && [ ! -f "$r" ]; } || record_ok "$n" || :; done
