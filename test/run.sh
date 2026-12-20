@@ -12590,7 +12590,49 @@ else
   chmod 755 "$I/ub"
   [ -f "$I/ub/$f" ] && [ "$(ls "$I/ua" 2>/dev/null | wc -l)" = "$n0" ] &&
     ok "and neither sends nor drops the message" || no "555 inbox sent or dropped the message" "$(ls "$I/ua"; ls "$I/ub")"
+  # keep_pin with the store's pins folder unsearchable (0600) prints only its own error, no raw rm noise
+  pdir_ub=$(ls -d "$W/home-ub/.local/state/agent-mailbox/pins/"* 2>/dev/null | head -n 1)
+  rm -f "$pdir_ub/ua"
+  chmod 0600 "$pdir_ub"
+  out=$(as ub verify "$f" 2>&1); rc=$?
+  chmod 700 "$pdir_ub"
+  [ "$rc" = 1 ] && [ "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" = 1 ] &&
+    printf '%s\n' "$out" | grep -q "^agent-mailbox: can't record ua's key (" &&
+    ! printf '%s\n' "$out" | grep -Eq "rm:|Permission denied" &&
+    ok "keep_pin with an unsearchable pins folder (0600) prints only its own error, no raw rm noise" ||
+    no "keep_pin with 0600 pins folder leaked raw rm output or wrong exit (exit $rc)" "$out"
+  as ub verify "$f" >/dev/null 2>&1
+  # verify - on an unreadable literal file named '-' stops with can't read instead of reading stdin
+  mkdir -p "$T/dashmsg"
+  cp "$I/ub/$f" "$T/dashmsg/-"; cp "$I/ub/$f.sig" "$T/dashmsg/-.sig"
+  chmod 000 "$T/dashmsg/-"
+  out=$(in_dir "$T/dashmsg" sh -c 'HOME="$1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$2" "$3" verify - < "$4"' sh "$W/home-ub" "$SH" "$CLI" "$I/ub/$f" 2>&1); rc=$?
+  chmod 644 "$T/dashmsg/-"
+  [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -qx "agent-mailbox: can't read \./-" &&
+    ok "verify - on an unreadable file named '-' stops with can't read instead of reading stdin" ||
+    no "verify - on an unreadable file named '-' misread stdin (exit $rc)" "$out"
+  rm -rf "$T/dashmsg"
 fi
+# verify - reads a literal file named '-' instead of stdin, and reports missing '-' plainly
+mkdir -p "$T/dashmsg2"
+out=$(in_dir "$T/dashmsg2" sh -c 'HOME="$1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$2" "$3" verify - </dev/null' sh "$W/home-ub" "$SH" "$CLI" 2>&1); rc=$?
+[ "$rc" = 1 ] && printf '%s\n' "$out" | grep -qx "agent-mailbox: no such message -" &&
+  ok "verify - with no file named '-' stops with no such message -" ||
+  no "verify - with no file named '-' gave unexpected result (exit $rc)" "$out"
+cp "$I/ub/$f" "$T/dashmsg2/-"; cp "$I/ub/$f.sig" "$T/dashmsg2/-.sig"
+out=$(in_dir "$T/dashmsg2" sh -c 'HOME="$1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$2" "$3" verify - </dev/null' sh "$W/home-ub" "$SH" "$CLI" 2>&1); rc=$?
+[ "$rc" = 0 ] && [ "$out" = verified ] &&
+  ok "verify - reads a literal file named '-' instead of stdin" ||
+  no "verify - failed to verify literal file named '-' (exit $rc)" "$out"
+rm -rf "$T/dashmsg2"
+# --config - reads a literal config file named '-' instead of stdin
+mkdir -p "$T/dashcfg"
+cp "$W/home-ub/.config/agent-mailbox/config" "$T/dashcfg/-"
+out=$(in_dir "$T/dashcfg" sh -c 'HOME="$1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$2" "$3" --config - whoami </dev/null' sh "$W/home-ub" "$SH" "$CLI" 2>&1); rc=$?
+[ "$rc" = 0 ] && printf '%s\n' "$out" | grep -q "name:.*ub" &&
+  ok "--config - reads a literal config file named '-' instead of stdin" ||
+  no "--config - failed to read literal file named '-' (exit $rc)" "$out"
+rm -rf "$T/dashcfg"
 chmod -R u+rwX "$T/store" 2>/dev/null
 # in agents / agents --names only, a non-file entry at <name>.md (folder, FIFO, or link to either) is skipped with a
 # warning on stderr so the rest still list, while a dangling link still stops the listing and single-agent commands stop

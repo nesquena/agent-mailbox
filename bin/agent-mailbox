@@ -225,7 +225,7 @@ case "${1:-help}" in
   help|-h|--help) sed -n '2,/^set -u$/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; exit 0 ;;
 esac
 [ -n "$STATE" ] || die "no state folder (set AGENT_MAILBOX_STATE, XDG_STATE_HOME or HOME)"
-cfg() { [ -f "$CONFIG" ] && sed -n "s/^$1[[:space:]]*=[[:space:]]*//p" "$CONFIG" | tail -n 1; }
+cfg() { [ -f "$CONFIG" ] && { sed -n "s/^$1[[:space:]]*=[[:space:]]*//p" < "$CONFIG"; } 2>/dev/null | tail -n 1; }
 # cfg_matches_store: $CONFIG's own store, root, branch and adapter (with the same defaults) name the store in use
 cfg_matches_store() { cs=$(cfg store); cr=$(cfg root); cb=$(cfg branch); ca=$(cfg adapter)
   [ -n "$cs" ] && [ "$(printf '%s' "$cs|${cr:-mailbox}|${cb:-main}" | sha)" = "$STORE_ID" ] && [ "${ca:-git}" = "$ADAPTER" ]; }
@@ -472,13 +472,13 @@ set_cfg() {
   one_line "$1" "$2"; mkdir -p "$(dirname "$CONFIG")" || { warn "can't create $(dirname "$CONFIG")"; return 1; }
   rest=""
   if [ -f "$CONFIG" ]; then
-    raw=$(cat -- "$CONFIG" 2>/dev/null) || { warn "can't read $CONFIG"; return 1; }
+    raw=$({ cat < "$CONFIG"; } 2>/dev/null) || { warn "can't read $CONFIG"; return 1; }
     rest=$(printf '%s\n' "$raw" | grep -v "^$1[[:space:]]*=")
   fi
   tmp="$CONFIG.tmp.$$"
-  { rm -f "$tmp" && [ ! -L "$tmp" ] &&
+  { rm -f "$tmp" 2>/dev/null && [ ! -L "$tmp" ] &&
     (trap '' XFSZ; set -C; printf '%s\n%s = %s\n' "$rest" "$1" "$2" | sed '/^$/d' > "$tmp") >/dev/null 2>&1 &&
-    plain "$tmp" && mv -f "$tmp" "$CONFIG"; } || { rm -f "$tmp"; warn "can't write $CONFIG"; return 1; }
+    plain "$tmp" && mv -f "$tmp" "$CONFIG" 2>/dev/null; } || { rm -f "$tmp" 2>/dev/null; warn "can't write $CONFIG"; return 1; }
 }
 sha() { if command -v sha256sum >/dev/null 2>&1; then sha256sum | cut -c1-16; else shasum -a 256 | cut -c1-16; fi; }
 # Text from the store is shown with the characters that move the cursor or reorder a line spelled out, so it can't
@@ -827,9 +827,9 @@ keep_pin() { [ -n "$2" ] || die "can't work out the fingerprint of $3 (is sha256
   # (a pin that's already this fingerprint is left as it is: nothing to write, so a read-only pins folder doesn't stop it)
   ! plain "$1" || [ "$(cat -- "$1" 2>/dev/null)" != "$2" ] || return 0
   kp_t="${1%/*}/.${1##*/}.tmp.$$"; mkdir -p "${1%/*}" 2>/dev/null
-  { rm -f "$kp_t" && ( trap '' XFSZ; set -C; printf '%s\n' "$2" > "$kp_t" ) >/dev/null 2>&1 && plain "$kp_t" &&
+  { rm -f "$kp_t" 2>/dev/null && ( trap '' XFSZ; set -C; printf '%s\n' "$2" > "$kp_t" ) >/dev/null 2>&1 && plain "$kp_t" &&
     mv -f "$kp_t" "$1" 2>/dev/null; } ||
-    { rm -f "$kp_t"; die "can't record $3 ($1): check that the state folder can be written${4:+; $4}"; }; }
+    { rm -f "$kp_t" 2>/dev/null; die "can't record $3 ($1): check that the state folder can be written${4:+; $4}"; }; }
 # copy_in <to> <what> <command...>: the command's output (a message or its .sig, from the store) into <to>, a file in
 # this run's temp folder in the state folder: 0 when it's there; 1 when the source has none (the command, run again
 # with its output thrown away, exits 1, as ad_show does only for a file that isn't there). A copy that fails while its
@@ -842,7 +842,7 @@ copy_in() { ci_t=$1 ci_w=$2; shift 2; rm -f "$ci_t" 2>/dev/null
   die "can't read $ci_w"; }
 # verify_file <message path> [<inbox it sits in>]: a message whose header isn't plain reads bad; otherwise as verify_sig
 # (a message that can't be read stops the command, as does its .sig in verify_sig: neither reads bad)
-verify_file() { cat -- "$1" >/dev/null 2>&1 || die "can't read $(rel "$1")"; hdr_ok "$1" || { echo bad; return; }; verify_sig "$@"; }
+verify_file() { { cat < "$1" >/dev/null; } 2>/dev/null || die "can't read $(rel "$1")"; hdr_ok "$1" || { echo bad; return; }; verify_sig "$@"; }
 # verify_sig <message path> [<inbox it sits in>]: its signature alone, whatever else its header holds
 verify_sig() {
   f=$1 inb=${2:-}
@@ -895,10 +895,10 @@ tmp_sweep() {
 # as bad
 sig_check() {
   allowed="$STATE/tmp.allowed.$$"; mkdir -p "$STATE" 2>/dev/null
-  { rm -f "$allowed" && ( trap '' XFSZ; set -C; printf '%s %s\n' "$2" "$3" > "$allowed" ) >/dev/null 2>&1; } ||
-    { rm -f "$allowed"; die "can't write $allowed to check $2's signature: check that the state folder can be written"; }
+  { rm -f "$allowed" 2>/dev/null && ( trap '' XFSZ; set -C; printf '%s %s\n' "$2" "$3" > "$allowed" ) >/dev/null 2>&1; } ||
+    { rm -f "$allowed" 2>/dev/null; die "can't write $allowed to check $2's signature: check that the state folder can be written"; }
   if ssh-keygen -Y verify -f "$allowed" -I "$2" -n "$NS" -s "$1.sig" < "$1" >/dev/null 2>&1; then r=verified; else r=bad; fi
-  rm -f "$allowed"; echo "$r"
+  rm -f "$allowed" 2>/dev/null; echo "$r"
 }
 # key_note <message path>, for a message whose sender's key reads changed: whether its signature checks out against the
 # sender's current registered key (a pin keeps only the old key's fingerprint, so that key can't be checked). read and
@@ -1822,7 +1822,7 @@ verify)
   for a in "$@"; do misplaced "$a"; done; [ $# -eq 1 ] || die "usage: verify <file>"; load_adapter; ad_sync; need_store; tmp_sweep
   # by path, by path in the store, or by message file name in your own inbox (a name only, never a pattern)
   # (by name it's checked as mail to you, so a copy addressed to someone else reads misrouted, as in read)
-  f=$1 inb=""; [ -f "$f" ] || f="$AD_DIR/$1"
+  f=$1 inb=""; if [ -f "$f" ]; then case "$f" in (-*) f=./$f ;; esac; else f="$AD_DIR/$1"; fi
   if [ ! -f "$f" ]; then f=""; msg_name_raw "$1"
     ! has_glob "$MSG_NAME" || die "no such message $1 (exact names, not globs; run 'agent-mailbox list' to see names)"
     case "$1" in (*/*) ;; (*) matches "$MSG_RE" "$MSG_NAME" && { need_me; f="$M/inbox/$ME/$MSG_NAME" inb=$ME; } ;; esac
