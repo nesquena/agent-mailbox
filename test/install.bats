@@ -3,9 +3,9 @@
 # Run with bats-core: `bats test/install.bats` (also picked up by `test/run.sh`'s bats section).
 
 load helpers
-BATS_NO_PARALLELIZE_WITHIN_FILE=true
 
 setup_file() {
+  export BATS_NO_PARALLELIZE_WITHIN_FILE=true
   T=$(workdir)
   INST="$ROOTDIR/install.sh"
   export T INST
@@ -26,6 +26,9 @@ setup_file() {
   [ "$(readlink "$p/bin/agent-mailbox")" = "$ROOTDIR/bin/agent-mailbox" ]
   expect 1 "HOME is not set" env -u HOME "$SH" "$INST"
   expect 1 "HOME is not set" env HOME="" "$SH" "$INST"
+  local nl='
+'
+  expect 1 "HOME cannot contain a newline" env HOME="bad${nl}home" "$SH" "$INST"
 }
 
 @test "-h and --help print usage, exit 0, and write nothing" {
@@ -55,14 +58,17 @@ setup_file() {
 @test "leading-dash relative --prefix works without option parsing errors" {
   local d="$T/dash-cwd"
   mkdir -p "$d"
-  run "$SH" -c 'cd "$1" && "$2" "$3" --prefix -my-prefix' x "$d" "$SH" "$INST"
-  [ "$status" -eq 0 ]
+  run env CDPATH= "$SH" -c 'cd "$1" && "$2" "$3" --prefix -my-prefix' x "$d" "$SH" "$INST"
+  if [ "$status" -ne 0 ]; then
+    printf 'exit %s\n%s\n' "$status" "$output" >&2
+    return 1
+  fi
   [ "$(readlink "$d/-my-prefix/bin/agent-mailbox")" = "$ROOTDIR/bin/agent-mailbox" ]
 }
 
-@test "trailing slash on --prefix normalizes bindir for PATH matching" {
+@test "trailing slashes on --prefix normalize bindir for PATH matching" {
   local p="$T/slash-prefix"
-  expect 0 "^linked " env PATH="$p/bin:$PATH" "$SH" "$INST" --prefix "$p/"
+  expect 0 "^linked " env PATH="$p/bin:$PATH" "$SH" "$INST" --prefix "$p///"
   if printf '%s\n' "$output" | grep -q "isn't on your PATH"; then
     printf 'unexpected PATH warning:\n%s\n' "$output" >&2
     return 1
@@ -70,13 +76,15 @@ setup_file() {
   [ "$(readlink "$p/bin/agent-mailbox")" = "$ROOTDIR/bin/agent-mailbox" ]
 }
 
-@test "existing regular file at dest is refused and untouched" {
-  local p="$T/reg-prefix"
-  mkdir -p "$p/bin"
+@test "existing regular file or directory at dest is refused and untouched" {
+  local p="$T/reg-prefix" pd="$T/dir-prefix"
+  mkdir -p "$p/bin" "$pd/bin/agent-mailbox"
   printf 'KEEP-ME\n' > "$p/bin/agent-mailbox"
   expect 1 "exists and isn't a link" env "$SH" "$INST" --prefix "$p"
   [ ! -L "$p/bin/agent-mailbox" ]
   [ "$(cat "$p/bin/agent-mailbox")" = "KEEP-ME" ]
+  expect 1 "exists and isn't a link" env "$SH" "$INST" --prefix "$pd"
+  [ -d "$pd/bin/agent-mailbox" ] && [ ! -L "$pd/bin/agent-mailbox" ]
 }
 
 @test "existing symlink to directory at dest is refused without creating files inside it" {
@@ -112,8 +120,10 @@ setup_file() {
   cp "$ROOTDIR/bin/agent-mailbox" "$ro_ok/bin/agent-mailbox"
   chmod 555 "$ro_ok/bin/agent-mailbox"
   chmod 555 "$ro_ok/bin"
-  expect 0 "^linked " env "$SH" "$ro_ok/install.sh" --prefix "$p_ok"
+  run env "$SH" "$ro_ok/install.sh" --prefix "$p_ok"
   chmod 755 "$ro_ok/bin" "$ro_ok/bin/agent-mailbox"
+  [ "$status" -eq 0 ]
+  printf '%s\n' "$output" | grep -Eq '^linked '
 
   cp "$INST" "$ro_fail/install.sh"
   cp "$ROOTDIR/bin/agent-mailbox" "$ro_fail/bin/agent-mailbox"
