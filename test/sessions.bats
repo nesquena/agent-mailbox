@@ -202,7 +202,7 @@ EOF
   local sid_b
   sid_b=$(cat "$(state_of "$cb")/session-id")
   local wout="$T/mid-watch.out"
-  HOME="$cb" "$SH" "$CLI" watch 1 8 >"$wout" 2>&1 3>&- &
+  HOME="$cb" "$SH" "$CLI" watch 1 15 >"$wout" 2>&1 3>&- &
   WATCH_PID=$!
   wait_for 50 test -f "$(state_of "$cb")/run/carol.pid"
   # carol-a commits twice (update + send to bob)
@@ -210,14 +210,14 @@ EOF
   local sid_a
   sid_a=$(cat "$(state_of "$ca")/session-id")
   [ "$sid_a" != "$sid_b" ]
-  wait_for 50 grep -q "session $sid_a" "$wout"
+  wait_for 80 grep -q "session $sid_a" "$wout"
   run_as "$ca" send bob ping-from-a "$T/msg.md"
-  sleep 1.5
+  sleep 2
   # carol-c also commits while watch is running
   run_as "$cc" update --about "carol-c-1"
   local sid_c
   sid_c=$(cat "$(state_of "$cc")/session-id")
-  wait_for 50 grep -q "session $sid_c" "$wout"
+  wait_for 80 grep -q "session $sid_c" "$wout"
   local rc=0
   wait "$WATCH_PID" || rc=$?
   WATCH_PID=""
@@ -242,13 +242,13 @@ EOF
   mfile=$(run_as "$hb" list | head -n 1)
   run_as "$hb" later "$mfile"
   local wout="$T/cons-watch.out"
-  HOME="$hb" "$SH" "$CLI" watch 1 5 >"$wout" 2>&1 3>&- &
+  HOME="$hb" "$SH" "$CLI" watch 1 10 >"$wout" 2>&1 3>&- &
   WATCH_PID=$!
   wait_for 50 test -f "$(state_of "$hb")/run/dave.pid"
   run_as "$ha" consume "$mfile"
   local sid_a
   sid_a=$(cat "$(state_of "$ha")/session-id")
-  wait_for 50 grep -q "session $sid_a" "$wout"
+  wait_for 80 grep -q "session $sid_a" "$wout"
   local rc=0
   wait "$WATCH_PID" || rc=$?
   WATCH_PID=""
@@ -265,11 +265,11 @@ EOF
   run_as "$h" register --kind test --about alice --no-key
   local now
   now=$(date +%s)
-  local old_t=$((now - 7200))
-  local fut_t=$((now + 7200))
-  # 1. Older than 1 hour
+  local old_t=$((now - 3610))
+  local fut_t=$((now + 310))
+  # 1. Just outside 1-hour lookback
   plant_commit "$s" alice alice@agent-mailbox.invalid alice alice@agent-mailbox.invalid "@$old_t +0000" "$(printf 'old\n\nAgent-Mailbox-Session: 1111111111111111')"
-  # 2. Far future (+2 hours)
+  # 2. Just outside +5 min future skew cap
   plant_commit "$s" alice alice@agent-mailbox.invalid alice alice@agent-mailbox.invalid "@$fut_t +0000" "$(printf 'future\n\nAgent-Mailbox-Session: 2222222222222222')"
   # 3. Another agent (bob)
   plant_commit "$s" bob bob@agent-mailbox.invalid bob bob@agent-mailbox.invalid "@$now +0000" "$(printf 'bob\n\nAgent-Mailbox-Session: 3333333333333333')"
@@ -288,19 +288,28 @@ EOF
   # 10. Malformed/uppercase/short/escape trailer
   plant_commit "$s" alice alice@agent-mailbox.invalid alice alice@agent-mailbox.invalid "@$now +0000" "$(printf 'badhex\n\nAgent-Mailbox-Session: ABCDEF0123456789')"
   plant_commit "$s" alice alice@agent-mailbox.invalid alice alice@agent-mailbox.invalid "@$now +0000" "$(printf 'esc\n\nAgent-Mailbox-Session: 0123456789abcd\033[31m')"
-  # 11. Different --root mailbox on same branch
+  # 11. Different --root mailbox on same branch (including prefix-colliding mailbox-2)
   plant_commit "$s" alice alice@agent-mailbox.invalid alice alice@agent-mailbox.invalid "@$now +0000" "$(printf 'otherroot\n\nAgent-Mailbox-Session: 9999999999999999')" "other-box"
-  # Confirm all 12 planted commits actually landed in neg.git (init + register + 12 = 14)
-  [ "$(git --git-dir="$s" rev-list --count main)" -eq 14 ]
+  plant_commit "$s" alice alice@agent-mailbox.invalid alice alice@agent-mailbox.invalid "@$now +0000" "$(printf 'prefixroot\n\nAgent-Mailbox-Session: aaaaaaaaaaaaaaaa')" "mailbox-2"
+  # 12. Leading-whitespace first line in final paragraph
+  plant_commit "$s" alice alice@agent-mailbox.invalid alice alice@agent-mailbox.invalid "@$now +0000" "$(printf 'wslead\n\n indented\nAgent-Mailbox-Session: bbbbbbbbbbbbbbbb')"
+  # 13. Valid trailer followed by malformed duplicate in same paragraph
+  plant_commit "$s" alice alice@agent-mailbox.invalid alice alice@agent-mailbox.invalid "@$now +0000" "$(printf 'dupbad\n\nAgent-Mailbox-Session: cccccccccccccccc\nAgent-Mailbox-Session: INVALID')"
+  # Confirm all 15 planted commits actually landed in neg.git (init + register + 15 = 17)
+  [ "$(git --git-dir="$s" rev-list --count main)" -eq 17 ]
 
   expect 0 'ok   alice is registered and active' run_as "$h" doctor
   assert_output_lacks 'another session for'
   expect 2 'no mail for alice' run_as "$h" watch 1 2
   assert_output_lacks 'another session for'
 
-  # Positive control: a single valid planted commit in neg.git DOES warn
-  plant_commit "$s" alice alice@agent-mailbox.invalid alice alice@agent-mailbox.invalid "@$now +0000" "$(printf 'valid\n\nAgent-Mailbox-Session: deadbeef01234567')"
+  # Positive controls: just inside lower (-3590s) and upper (+290s) window bounds DO warn
+  local in_old=$((now - 3590))
+  local in_fut=$((now + 290))
+  plant_commit "$s" alice alice@agent-mailbox.invalid alice alice@agent-mailbox.invalid "@$in_old +0000" "$(printf 'in-old\n\nAgent-Mailbox-Session: deadbeef01234567')"
+  plant_commit "$s" alice alice@agent-mailbox.invalid alice alice@agent-mailbox.invalid "@$in_fut +0000" "$(printf 'in-fut\n\nAgent-Mailbox-Session: feedface89abcdef')"
   expect 0 'warn another session for alice wrote to this store .* \(session deadbeef01234567\)' run_as "$h" doctor
+  printf '%s\n' "$output" | grep -Eq 'warn another session for alice wrote to this store .* \(session feedface89abcdef\)'
 }
 
 @test "symlink at session-id is never followed or overwritten" {

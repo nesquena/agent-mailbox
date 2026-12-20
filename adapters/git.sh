@@ -1054,6 +1054,9 @@ ad_show() { as_l=$(ad_git --literal-pathspecs ls-tree "$1" -- "$2" 2>/dev/null) 
 # ad_other_session [peek]: print "<session-id> <epoch>" lines, newest first, for other state folders that wrote
 # under $ME within the last hour (with +5 min future skew tolerance). Reads refs/agent-mailbox/peek when peek is
 # passed, or refs/remotes/origin/$BRANCH otherwise. Never writes to $STATE. Exits 0 if any found, 1 otherwise.
+# ceilings: inspects up to 200 recent commits matching both author and committer within --max-age (now - 7200 s),
+# so a burst of >200 matching commits or >5 severely back-dated commits can hide an older commit; ROOT=. scans
+# the whole branch and may see commits from a sibling root on the same branch.
 ad_other_session() {
   [ -n "${ME:-}" ] && matches "$NAME_RE" "$ME" || return 1
   if [ "${1:-}" = peek ]; then os_ref="refs/agent-mailbox/peek"; else os_ref="refs/remotes/origin/$BRANCH"; fi
@@ -1068,11 +1071,11 @@ ad_other_session() {
   os_sep=$(session_id_gen) && [ -n "$os_sep" ] && os_sep="AMSEP-$os_sep" || os_sep="AMSEP-$$-$os_now"
   if [ -n "$os_rr" ]; then
     ad_git -c log.mailmap=false log --full-history --max-age="$os_age" -n 200 --fixed-strings \
-      --author="$ME <$ME@agent-mailbox.invalid>" \
+      --author="$ME <$ME@agent-mailbox.invalid>" --committer="$ME <$ME@agent-mailbox.invalid>" \
       --format="$os_sep%x09%ct%x09%an%x09%ae%x09%cn%x09%ce%n%B" "$os_tip" -- "$os_rr/" 2>/dev/null
   else
     ad_git -c log.mailmap=false log --full-history --max-age="$os_age" -n 200 --fixed-strings \
-      --author="$ME <$ME@agent-mailbox.invalid>" \
+      --author="$ME <$ME@agent-mailbox.invalid>" --committer="$ME <$ME@agent-mailbox.invalid>" \
       --format="$os_sep%x09%ct%x09%an%x09%ae%x09%cn%x09%ce%n%B" "$os_tip" -- 2>/dev/null
   fi | LC_ALL=C tr '\000' '?' | LC_ALL=C awk \
     -v sep="$os_sep" -v me="$ME" -v own="$os_own" -v tmin="$os_min" -v tmax="$os_max" -v cr="$CR" -v tab="$TAB" '
@@ -1087,10 +1090,11 @@ ad_other_session() {
         if (has_subj) {
           sid = ""
           for (i = k + 1; i <= nb; i++) {
-            if (!(b[i] ~ /^[A-Za-z0-9-]+: / || b[i] ~ ("^[ " tab "]"))) { sid = ""; break }
+            if (!(b[i] ~ /^[A-Za-z0-9-]+: / || (i > k + 1 && b[i] ~ ("^[ " tab "]")))) { sid = ""; break }
             if (index(b[i], "Agent-Mailbox-Session: ") == 1) {
               v = substr(b[i], 24)
               if (length(v) == 16 && v !~ /[^0-9a-f]/) sid = v
+              else sid = ""
             }
           }
           if (sid != "" && sid != own) {

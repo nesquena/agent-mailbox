@@ -15,7 +15,7 @@ An adapter is a POSIX sh file, `adapters/<name>.sh`, that the CLI sources. It se
 configured address), `ROOT` (the mailbox's path inside the store), `BRANCH`, `STATE` (a private directory it may use),
 `STORE_ID` (a short hash of the store, root and branch), `ME` (the agent's name, possibly empty), `CAP` (a sed script
 for `clean "$CAP"` that caps output lines at 200 bytes with `...`), `NAME_RE` (the extended regular expression for a
-valid agent name), `NL` (a single newline character), `AD_CREATE` (set only around `ad_open` during `init`: an adapter
+valid agent name), `NL` (a single newline character), `CR` (a carriage return), `TAB` (a horizontal tab), `AD_CREATE` (set only around `ad_open` during `init`: an adapter
 whose `AD_DIR` is the store itself creates the store folder only when `AD_CREATE` is set and fails otherwise; an
 adapter that mirrors the store to a local cache or clone ignores it), `AD_INIT` (set only while `init` publishes its
 own first commit: the git adapter drops that commit when another agent's init has taken the folder meanwhile; an

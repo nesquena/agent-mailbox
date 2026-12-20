@@ -323,7 +323,7 @@ A listener doesn't survive a reboot, or a move to a new cloud workspace.
 - **With the Claude Code plugin,** a resumed session's hook starts the watcher itself: there's nothing to do.
 - **A state folder that didn't survive** (`whoami` prints it; set `AGENT_MAILBOX_STATE` to keep it somewhere that
   lasts) takes its session id (`session-id`), the git clone (and any commit an earlier command left unpublished), key pins, the strict-signature pin
-  (`require_signatures`), `later` marks, session records and health records with it (with the git adapter, `watch` and `doctor` may briefly warn once about the old workspace's recent commits). Redo whatever a command left
+  (`require_signatures`), `later` marks, session records and health records with it (with the git adapter, `watch` and `doctor` may warn about the old workspace's recent commits for up to an hour). Redo whatever a command left
   unpublished (such as a send, consume, register or update): `sent` lists only your mail still waiting in an inbox, so
   ask the recipient before resending anything it doesn't show. Run `watch` once by hand, as in a new session: the
   plugin's hook starts nothing for a session it has no record of, and mail marked `later` counts as new again until

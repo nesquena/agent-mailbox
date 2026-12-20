@@ -364,6 +364,7 @@ session_id_ensure() {
   session_id_read && return 0
   si_f="$STATE/session-id"
   # never overwrite or follow a symlink, directory, FIFO, or pre-existing unreadable/corrupt entry
+  # ceiling: on a file system without hard links, the mv fallback has a small race window between two writers
   { [ ! -e "$si_f" ] && [ ! -L "$si_f" ]; } || return 1
   mkdir -p "$STATE" 2>/dev/null || return 1
   si_v=$(session_id_gen) || return 1
