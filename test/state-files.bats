@@ -39,6 +39,36 @@ setup_file() {
   "$SH" "$CLI" register --kind assistant --about "test agent" --no-key >/dev/null
   export STATE="$HOME/.local/state/agent-mailbox"
   mkdir -p "$STATE/sessions" "$STATE/session-configs" "$STATE/session-stores" "$STATE/run"
+  export SID; SID=$(printf '%s' "$T/store|mailbox|main" | { sha256sum 2>/dev/null || shasum -a 256; } | cut -c1-16)
+  export CFG="$HOME/.config/agent-mailbox/config"
+  # stand-in Claude Code on a PTY for claude-rewake.sh tests that pass its version and terminal checks
+  printf '%s\n' 'j=$1; shift; [ -z "${CCERR:-}" ] || exec 2>|"$CCERR"' \
+    'printf "%s" "$j" | env CLAUDE_PID="$$" "$RSH" "$RHOOK"; exit $?' > "$T/cc.sh"
+  printf '%s\n' 'e=$(mktemp "${TMPDIR:-/tmp}/amterm.XXXXXX") || exit 1' \
+    'CCERR=$e python3 -c "import os, pty, sys' \
+    'sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))" "$@" < /dev/null > /dev/null 2>&1 && r=0 || r=$?' \
+    'cat "$e"; rm -f "$e"; exit $r' > "$T/onterm.sh"
+}
+
+teardown() {
+  [ ! -d "$STATE/session-stores" ] || chmod 700 "$STATE/session-stores" 2>/dev/null || true
+  return 0
+}
+
+need_pty() {
+  command -v python3 >/dev/null 2>&1 && python3 -c 'import os, pty; os.waitstatus_to_exitcode' 2>/dev/null ||
+    skip "python3 with pty and os.waitstatus_to_exitcode is required"
+}
+
+# rewake_pty <json> [VAR=val...]: run claude-rewake.sh under a stand-in interactive Claude Code 2.1.318
+rewake_pty() {
+  local j=$1; shift
+  env HOME="$HOME" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_CONFIG= AGENT_MAILBOX_STATE= \
+    AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+    AI_AGENT=claude-code_2-1-318_harness CLAUDE_PID= CLAUDE_CODE_ENTRYPOINT= \
+    AGENT_MAILBOX_REWAKE_INTERVAL=1 AGENT_MAILBOX_REWAKE_MAX=1 AGENT_MAILBOX_REWAKE_CHECK=1 \
+    RSH="$SH" RHOOK="$ROOTDIR/hooks/claude-rewake.sh" "$@" \
+    "$SH" "$T/onterm.sh" "$SH" "$T/cc.sh" "$j"
 }
 
 @test "whoami ignores a session name that is a symlink and keeps the configured name" {
@@ -242,4 +272,380 @@ setup_file() {
   [ ! -L "$STATE/sessions/s-lf" ]
   [ "$(cat "$STATE/sessions/s-lf")" = alice ]
   [ -z "$(ls -A "$T/a-folder")" ]
+}
+
+@test "watch warns cleanly when session-stores/ is read-only" {
+  [ "$(id -u)" -ne 0 ] || skip "root ignores folder permissions"
+  chmod 500 "$STATE/session-stores"
+  run bounded 8 env AGENT_MAILBOX_SESSION=s-rodir "$SH" "$CLI" watch 1 1
+  chmod 700 "$STATE/session-stores"
+  [ "$status" -eq 2 ]
+  printf '%s\n' "$output" | grep -q "watch: can't record this session's stores in .*/session-stores/s-rodir"
+  ! printf '%s\n' "$output" | grep -Eqi "cannot create|Permission denied"
+}
+
+@test "watch warns cleanly when it can't remove a session-stores symlink" {
+  [ "$(id -u)" -ne 0 ] || skip "root ignores folder permissions"
+  printf 'keep-ro\n' > "$T/victim-rolink"
+  ln -s "$T/victim-rolink" "$STATE/session-stores/s-rolink"
+  chmod 500 "$STATE/session-stores"
+  run bounded 8 env AGENT_MAILBOX_SESSION=s-rolink "$SH" "$CLI" watch 1 1
+  chmod 700 "$STATE/session-stores"
+  rm -f "$STATE/session-stores/s-rolink"
+  [ "$status" -eq 2 ]
+  [ "$(cat "$T/victim-rolink")" = keep-ro ]
+  printf '%s\n' "$output" | grep -q "watch: can't record this session's stores in .*/session-stores/s-rolink (can't remove link)"
+  ! printf '%s\n' "$output" | grep -Eqi "Permission denied"
+}
+
+@test "the rewake hook migrates a legacy session when session-stores is a symlink to a non-empty file" {
+  need_pty
+  printf 'alice\n' > "$STATE/sessions/s-leg"
+  printf '%s\n' "$CFG" > "$STATE/session-configs/s-leg"
+  printf 'not-empty\n' > "$T/victim-leg"
+  ln -s "$T/victim-leg" "$STATE/session-stores/s-leg"
+  run bounded 15 rewake_pty '{"session_id":"s-leg"}'
+  [ "$status" -eq 2 ]
+  [ "$(cat "$T/victim-leg")" = not-empty ]
+  [ ! -L "$STATE/session-stores/s-leg" ]
+  [ -f "$STATE/session-stores/s-leg" ]
+  grep -q "^$SID alice " "$STATE/session-stores/s-leg"
+  rm -rf "$STATE/sessions/s-leg" "$STATE/session-configs/s-leg" "$STATE/session-stores/s-leg" "$STATE/rewake/alice/s-leg"
+}
+
+@test "the Stop guard returns when rewake last is a FIFO" {
+  command -v jq >/dev/null || skip "jq is required"
+  printf '%s alice %s\n' "$SID" "$CFG" > "$STATE/session-stores/s-glast"
+  d="$STATE/rewake/alice/s-glast@$SID"; mkdir -p "$d"
+  mkfifo "$d/last"
+  printf 'p-glast\n' > "$d/declined"
+  run bounded 10 "$SH" -c 'printf "%s\n" "{\"session_id\":\"s-glast\",\"prompt_id\":\"p-glast\",\"stop_hook_active\":false}" | CLAUDE_CODE_SESSION_ID=s-glast "$1" "$2"' sh "$SH" "$ROOTDIR/hooks/claude-watch-guard.sh"
+  rm -rf "$d" "$STATE/session-stores/s-glast"
+  [ "$status" -eq 0 ]
+  printf '%s\n' "$output" | grep -q '"decision": "block"'
+}
+
+@test "the Stop guard returns when rewake declined is a FIFO" {
+  command -v jq >/dev/null || skip "jq is required"
+  printf '%s alice %s\n' "$SID" "$CFG" > "$STATE/session-stores/s-gdec"
+  d="$STATE/rewake/alice/s-gdec@$SID"; mkdir -p "$d"
+  printf 'p-gdec\n' > "$d/last"
+  mkfifo "$d/declined"
+  run bounded 10 "$SH" -c 'printf "%s\n" "{\"session_id\":\"s-gdec\",\"prompt_id\":\"p-gdec\",\"stop_hook_active\":false}" | CLAUDE_CODE_SESSION_ID=s-gdec "$1" "$2"' sh "$SH" "$ROOTDIR/hooks/claude-watch-guard.sh"
+  rm -rf "$d" "$STATE/session-stores/s-gdec"
+  [ "$status" -eq 0 ]
+}
+
+@test "the Stop guard returns when rewake pid is a FIFO" {
+  command -v jq >/dev/null || skip "jq is required"
+  printf '%s alice %s\n' "$SID" "$CFG" > "$STATE/session-stores/s-grpid"
+  d="$STATE/rewake/alice/s-grpid@$SID"; mkdir -p "$d"
+  mkfifo "$d/pid"
+  run bounded 12 "$SH" -c 'printf "%s\n" "{\"session_id\":\"s-grpid\",\"prompt_id\":\"p-grpid\",\"stop_hook_active\":false}" | CLAUDE_CODE_SESSION_ID=s-grpid "$1" "$2"' sh "$SH" "$ROOTDIR/hooks/claude-watch-guard.sh"
+  rm -rf "$d" "$STATE/session-stores/s-grpid"
+  [ "$status" -eq 0 ]
+  printf '%s\n' "$output" | grep -q '"decision": "block"'
+}
+
+@test "the Stop guard returns when rewake start is a FIFO" {
+  command -v jq >/dev/null || skip "jq is required"
+  printf '%s alice %s\n' "$SID" "$CFG" > "$STATE/session-stores/s-gstart"
+  d="$STATE/rewake/alice/s-gstart@$SID"; mkdir -p "$d"
+  mkfifo "$d/start"
+  run bounded 12 "$SH" -c 'printf "%s\n" "{\"session_id\":\"s-gstart\",\"prompt_id\":\"p-gstart\",\"stop_hook_active\":false}" | CLAUDE_CODE_SESSION_ID=s-gstart "$1" "$2"' sh "$SH" "$ROOTDIR/hooks/claude-watch-guard.sh"
+  rm -rf "$d" "$STATE/session-stores/s-gstart"
+  [ "$status" -eq 0 ]
+  printf '%s\n' "$output" | grep -q '"decision": "block"'
+}
+
+@test "the Stop guard replaces a symlink at rewake blocked without changing its target" {
+  command -v jq >/dev/null || skip "jq is required"
+  printf '%s alice %s\n' "$SID" "$CFG" > "$STATE/session-stores/s-gblk"
+  d="$STATE/rewake/alice/s-gblk@$SID"; mkdir -p "$d"
+  printf 'p-gblk\n' > "$d/declined"
+  printf 'keep-blocked\n' > "$T/victim-blocked"
+  ln -s "$T/victim-blocked" "$d/blocked"
+  run bounded 10 "$SH" -c 'printf "%s\n" "{\"session_id\":\"s-gblk\",\"prompt_id\":\"p-gblk\",\"stop_hook_active\":false}" | CLAUDE_CODE_SESSION_ID=s-gblk "$1" "$2"' sh "$SH" "$ROOTDIR/hooks/claude-watch-guard.sh"
+  [ "$status" -eq 0 ]
+  [ "$(cat "$T/victim-blocked")" = keep-blocked ]
+  [ ! -L "$d/blocked" ]
+  [ "$(cat "$d/blocked")" = p-gblk ]
+  rm -rf "$d" "$STATE/session-stores/s-gblk"
+}
+
+@test "the rewake hook returns when rewake pid or last is a FIFO" {
+  printf '%s alice %s\n' "$SID" "$CFG" > "$STATE/session-stores/s-rpid"
+  d1="$STATE/rewake/alice/s-rpid@$SID"; mkdir -p "$d1"
+  mkfifo "$d1/pid"
+  printf '%s\n' '{"session_id":"s-rpid"}' | bounded 10 env CLAUDE_PID=$$ "$SH" "$ROOTDIR/hooks/claude-rewake.sh"
+  s1=$?
+  printf '%s alice %s\n' "$SID" "$CFG" > "$STATE/session-stores/s-rlast"
+  d2="$STATE/rewake/alice/s-rlast@$SID"; mkdir -p "$d2"
+  mkfifo "$d2/last"
+  printf '%s\n' '{"session_id":"s-rlast"}' | bounded 10 env CLAUDE_PID=$$ "$SH" "$ROOTDIR/hooks/claude-rewake.sh"
+  s2=$?
+  rm -rf "$d1" "$d2" "$STATE/session-stores/s-rpid" "$STATE/session-stores/s-rlast"
+  [ "$s1" -eq 0 ]
+  [ "$s2" -eq 0 ]
+}
+
+@test "the rewake hook returns when rewake started is a FIFO" {
+  printf '%s alice %s\n' "$SID" "$CFG" > "$STATE/session-stores/s-rstarted"
+  d="$STATE/rewake/alice/s-rstarted@$SID"; mkdir -p "$d"
+  # a live process whose args name claude-rewake.sh so mine() passes and calls hook_old()
+  "$SH" -c 'sleep 30; :' claude-rewake.sh 3>&- &
+  fake=$!
+  printf '%s s-rstarted -\n' "$fake" > "$d/pid"
+  mkfifo "$d/started"
+  printf '%s\n' '{"session_id":"s-rstarted"}' | bounded 10 env CLAUDE_PID=$$ "$SH" "$ROOTDIR/hooks/claude-rewake.sh"
+  rc=$?
+  stop_tree "$fake"; wait "$fake" 2>/dev/null || true
+  rm -rf "$d" "$STATE/session-stores/s-rstarted"
+  [ "$rc" -eq 0 ]
+}
+
+@test "the rewake hook returns when rewake blocked is a FIFO" {
+  need_pty
+  printf '%s alice %s\n' "$SID" "$CFG" > "$STATE/session-stores/s-rblk"
+  d="$STATE/rewake/alice/s-rblk@$SID"; mkdir -p "$d"
+  printf 'p-rblk\n' > "$d/last"
+  mkfifo "$d/blocked"
+  run bounded 12 rewake_pty '{"session_id":"s-rblk","prompt_id":"p-rblk","stop_hook_active":true}'
+  rm -rf "$d" "$STATE/session-stores/s-rblk"
+  [ "$status" -eq 0 ]
+}
+
+@test "the rewake hook returns when rewake child is a FIFO" {
+  need_pty
+  printf '%s alice %s\n' "$SID" "$CFG" > "$STATE/session-stores/s-rchild"
+  d="$STATE/rewake/alice/s-rchild@$SID"; mkdir -p "$d"
+  # a live process whose args look like agent-mailbox watch, so the hook reads $run/child to see if it is its own
+  "$SH" -c 'sleep 30; :' agent-mailbox watch 3>&- &
+  fw=$!
+  printf '%s - %s\n' "$fw" "$SID" > "$STATE/run/alice@$SID.pid"
+  mkfifo "$d/child"
+  run bounded 12 rewake_pty '{"session_id":"s-rchild"}'
+  stop_tree "$fw"; wait "$fw" 2>/dev/null || true
+  rm -rf "$d" "$STATE/session-stores/s-rchild" "$STATE/run/alice@$SID.pid"
+  [ "$status" -eq 0 ]
+}
+
+@test "the rewake hook returns when rewake key, list, out, or woke is a FIFO" {
+  need_pty
+  # key FIFO
+  printf '%s alice %s\n' "$SID" "$CFG" > "$STATE/session-stores/s-rkey"
+  dk="$STATE/rewake/alice/s-rkey@$SID"; mkdir -p "$dk"
+  mkfifo "$dk/key"
+  run bounded 15 rewake_pty '{"session_id":"s-rkey","prompt_id":"p-rkey"}'
+  rm -rf "$dk" "$STATE/session-stores/s-rkey"
+  [ "$status" -eq 2 ]
+
+  # list FIFO (triggered when woke is non-empty)
+  printf '%s alice %s\n' "$SID" "$CFG" > "$STATE/session-stores/s-rlist"
+  dl="$STATE/rewake/alice/s-rlist@$SID"; mkdir -p "$dl"
+  printf 'stale-msg.md\n' > "$dl/woke"
+  mkfifo "$dl/list"
+  run bounded 15 rewake_pty '{"session_id":"s-rlist"}'
+  rm -rf "$dl" "$STATE/session-stores/s-rlist"
+  [ "$status" -eq 2 ]
+
+  # out FIFO
+  printf '%s alice %s\n' "$SID" "$CFG" > "$STATE/session-stores/s-rout"
+  do_d="$STATE/rewake/alice/s-rout@$SID"; mkdir -p "$do_d"
+  mkfifo "$do_d/out"
+  run bounded 15 rewake_pty '{"session_id":"s-rout"}'
+  rm -rf "$do_d" "$STATE/session-stores/s-rout"
+  [ "$status" -eq 2 ]
+
+  # woke FIFO
+  printf '%s alice %s\n' "$SID" "$CFG" > "$STATE/session-stores/s-rwoke"
+  dw="$STATE/rewake/alice/s-rwoke@$SID"; mkdir -p "$dw"
+  mkfifo "$dw/woke"
+  run bounded 15 rewake_pty '{"session_id":"s-rwoke"}'
+  rm -rf "$dw" "$STATE/session-stores/s-rwoke"
+  [ "$status" -eq 2 ]
+}
+
+@test "the rewake hook returns when rewake error is a FIFO" {
+  need_pty
+  printf 'store = %s/no-such-store\nadapter = dir\nname = alice\n' "$T" > "$T/bad.config"
+  printf 'deadbeef alice %s/bad.config\n' "$T" > "$STATE/session-stores/s-rerr"
+  de="$STATE/rewake/alice/s-rerr@deadbeef"; mkdir -p "$de"
+  mkfifo "$de/error"
+  run bounded 15 rewake_pty '{"session_id":"s-rerr"}'
+  rm -rf "$de" "$STATE/session-stores/s-rerr"
+  [ "$status" -eq 2 ]
+  printf '%s\n' "$output" | grep -q "can't go on"
+}
+
+@test "the rewake hook returns when multi-store last or blocked is a FIFO" {
+  printf '%s alice %s\nsecond11 alice %s\n' "$SID" "$CFG" "$CFG" > "$STATE/session-stores/s-msf"
+  d1="$STATE/rewake/alice/s-msf@$SID" d2="$STATE/rewake/alice/s-msf@second11"
+  mkdir -p "$d1" "$d2"
+  mkfifo "$d1/last"
+  printf '%s\n' '{"session_id":"s-msf","prompt_id":"p-msf","stop_hook_active":true}' |
+    bounded 10 env CLAUDE_PID=$$ "$SH" "$ROOTDIR/hooks/claude-rewake.sh"
+  s1=$?
+  rm -f "$d1/last"; printf 'p-msf\n' > "$d1/last"; mkfifo "$d1/blocked"
+  printf '%s\n' '{"session_id":"s-msf","prompt_id":"p-msf","stop_hook_active":true}' |
+    bounded 10 env CLAUDE_PID=$$ "$SH" "$ROOTDIR/hooks/claude-rewake.sh"
+  s2=$?
+  rm -rf "$d1" "$d2" "$STATE/session-stores/s-msf"
+  [ "$s1" -eq 0 ]
+  [ "$s2" -eq 0 ]
+}
+
+@test "a declining rewake hook replaces symlinks at cli, key, start, and declined without writing their targets" {
+  printf '%s alice %s\n' "$SID" "$CFG" > "$STATE/session-stores/s-wdec"
+  d="$STATE/rewake/alice/s-wdec@$SID"; mkdir -p "$d"
+  for f in cli key start declined; do printf 'keep-%s\n' "$f" > "$T/v-dec-$f"; done
+  rm -f "$STATE/rewake/alice/cli"
+  ln -s "$T/v-dec-cli" "$STATE/rewake/alice/cli"
+  ln -s "$T/v-dec-key" "$d/key"
+  ln -s "$T/v-dec-start" "$d/start"
+  ln -s "$T/v-dec-declined" "$d/declined"
+  printf '%s\n' '{"session_id":"s-wdec","prompt_id":"p-wdec"}' |
+    bounded 10 env CLAUDE_PID=$$ "$SH" "$ROOTDIR/hooks/claude-rewake.sh"
+  rc=$?
+  [ "$rc" -eq 0 ]
+  for f in cli key start declined; do [ "$(cat "$T/v-dec-$f")" = "keep-$f" ]; done
+  [ ! -L "$STATE/rewake/alice/cli" ]
+  [ -f "$STATE/rewake/alice/cli" ]
+  for f in key start declined; do
+    [ ! -L "$d/$f" ]
+    [ -f "$d/$f" ]
+  done
+  [ "$(cat "$d/declined")" = p-wdec ]
+  rm -rf "$d" "$STATE/session-stores/s-wdec"
+}
+
+@test "the rewake hook replaces symlinks at started, pid, child, out, last, woke, and error.cleared on wake" {
+  need_pty
+  printf '%s alice %s\n' "$SID" "$CFG" > "$STATE/session-stores/s-wwake"
+  d="$STATE/rewake/alice/s-wwake@$SID"; mkdir -p "$d"
+  for f in started started.new pid pid.new child out last woke; do
+    printf 'keep-%s\n' "$f" > "$T/v-wake-$f"
+    ln -s "$T/v-wake-$f" "$d/$f"
+  done
+  ln -s "$T/v-wake-cleared-missing" "$d/error.cleared"
+  # deliver one message so watch exits 0 and triggers wake, note last, error.cleared, and woke append
+  printf 'hi\n' > "$T/wake-body"
+  "$SH" "$CLI" send alice wake-msg "$T/wake-body" >/dev/null 2>&1
+  run bounded 15 rewake_pty '{"session_id":"s-wwake","prompt_id":"p-wwake"}'
+  # clean up alice's inbox so later tests see an empty inbox
+  msg=$(find "$T/store/mailbox/inbox/alice" -name '*-alice-wake-msg.md')
+  [ -z "$msg" ] || rm -f "$msg"
+  [ "$status" -eq 2 ]
+  printf '%s\n' "$output" | grep -q "new mail for alice"
+  for f in started started.new pid pid.new child out last woke; do
+    [ "$(cat "$T/v-wake-$f")" = "keep-$f" ]
+  done
+  [ ! -e "$T/v-wake-cleared-missing" ]
+  for f in child out last woke error.cleared; do
+    [ ! -L "$d/$f" ]
+    [ -f "$d/$f" ]
+  done
+  [ "$(cat "$d/last")" = p-wwake ]
+  grep -q 'wake-msg\.md$' "$d/woke"
+  ! grep -q 'keep-woke' "$d/woke"
+  rm -rf "$d" "$STATE/session-stores/s-wwake"
+}
+
+@test "the rewake hook replaces symlinks at list and woke.new when pruning woke" {
+  need_pty
+  printf '%s alice %s\n' "$SID" "$CFG" > "$STATE/session-stores/s-wprune"
+  d="$STATE/rewake/alice/s-wprune@$SID"; mkdir -p "$d"
+  printf 'stale-msg.md\n' > "$d/woke"
+  printf 'keep-list\n' > "$T/v-prune-list"
+  printf 'keep-wokenew\n' > "$T/v-prune-wokenew"
+  ln -s "$T/v-prune-list" "$d/list"
+  ln -s "$T/v-prune-wokenew" "$d/woke.new"
+  run bounded 15 rewake_pty '{"session_id":"s-wprune"}'
+  [ "$status" -eq 2 ]
+  [ "$(cat "$T/v-prune-list")" = keep-list ]
+  [ "$(cat "$T/v-prune-wokenew")" = keep-wokenew ]
+  [ ! -L "$d/list" ]
+  [ -f "$d/list" ]
+  [ ! -s "$d/woke" ]
+  rm -rf "$d" "$STATE/session-stores/s-wprune"
+}
+
+@test "the rewake hook replaces a symlink at rewake error without changing its target" {
+  need_pty
+  printf 'store = %s/no-such-store\nadapter = dir\nname = alice\n' "$T" > "$T/bad2.config"
+  printf 'badcafe1 alice %s/bad2.config\n' "$T" > "$STATE/session-stores/s-werr"
+  d="$STATE/rewake/alice/s-werr@badcafe1"; mkdir -p "$d"
+  printf 'keep-err\n' > "$T/v-err"
+  ln -s "$T/v-err" "$d/error"
+  run bounded 15 rewake_pty '{"session_id":"s-werr"}'
+  [ "$status" -eq 2 ]
+  [ "$(cat "$T/v-err")" = keep-err ]
+  [ ! -L "$d/error" ]
+  [ -f "$d/error" ]
+  rm -rf "$d" "$STATE/session-stores/s-werr"
+}
+
+@test "the multi-store rewake hook replaces symlinks at declined without writing their targets" {
+  printf '%s alice %s\nsecond22 alice %s\n' "$SID" "$CFG" "$CFG" > "$STATE/session-stores/s-msw"
+  d1="$STATE/rewake/alice/s-msw@$SID" d2="$STATE/rewake/alice/s-msw@second22"
+  mkdir -p "$d1" "$d2"
+  printf 'p-msw\n' > "$d1/last"
+  printf 'keep-msd1\n' > "$T/v-msd1"; printf 'keep-msd2\n' > "$T/v-msd2"
+  ln -s "$T/v-msd1" "$d1/declined"; ln -s "$T/v-msd2" "$d2/declined"
+  printf '%s\n' '{"session_id":"s-msw","prompt_id":"p-msw","stop_hook_active":true}' |
+    bounded 10 env CLAUDE_PID=$$ "$SH" "$ROOTDIR/hooks/claude-rewake.sh"
+  [ "$(cat "$T/v-msd1")" = keep-msd1 ]
+  [ "$(cat "$T/v-msd2")" = keep-msd2 ]
+  [ ! -L "$d1/declined" ]
+  [ ! -L "$d2/declined" ]
+  [ "$(cat "$d2/declined")" = p-msw ]
+  rm -rf "$d1" "$d2" "$STATE/session-stores/s-msw"
+}
+
+@test "the multi-store rewake hook replaces a dangling symlink at woke without creating its target" {
+  need_pty
+  "$SH" "$CLI" --config "$T/store2.config" setup --store "$T/store2" --adapter dir --name alice >/dev/null
+  "$SH" "$CLI" --config "$T/store2.config" init >/dev/null
+  "$SH" "$CLI" --config "$T/store2.config" register --kind assistant --about "second store" --no-key >/dev/null
+  sid2=$(printf '%s' "$T/store2|mailbox|main" | { sha256sum 2>/dev/null || shasum -a 256; } | cut -c1-16)
+  printf '%s alice %s\n%s alice %s/store2.config\n' "$SID" "$CFG" "$sid2" "$T" > "$STATE/session-stores/s-msw2"
+  e1="$STATE/rewake/alice/s-msw2@$SID" e2="$STATE/rewake/alice/s-msw2@$sid2"
+  mkdir -p "$e1" "$e2"
+  # dangling symlink so the child's woke-prune step skips it and finish()'s append hits the link directly
+  ln -s "$T/v-mswoke-missing" "$e1/woke"
+  printf 'hi\n' > "$T/ms-body"
+  "$SH" "$CLI" send alice ms-msg "$T/ms-body" >/dev/null 2>&1
+  run bounded 20 rewake_pty '{"session_id":"s-msw2","prompt_id":"p-msw2"}' AGENT_MAILBOX_REWAKE_MAX=20
+  msg=$(find "$T/store/mailbox/inbox/alice" -name '*-alice-ms-msg.md')
+  [ -z "$msg" ] || rm -f "$msg"
+  [ "$status" -eq 2 ]
+  [ ! -e "$T/v-mswoke-missing" ]
+  [ ! -L "$e1/woke" ]
+  [ -f "$e1/woke" ]
+  grep -q 'ms-msg\.md$' "$e1/woke"
+  rm -rf "$e1" "$e2" "$STATE/session-stores/s-msw2"
+}
+
+@test "the multi-store rewake hook replaces symlinks at error and now without writing their targets" {
+  need_pty
+  printf 'store = %s/no-such-store\nadapter = dir\nname = alice\n' "$T" > "$T/bad3.config"
+  printf '%s alice %s\nbadcafe2 alice %s/bad3.config\n' "$SID" "$CFG" "$T" > "$STATE/session-stores/s-msw3"
+  f1="$STATE/rewake/alice/s-msw3@$SID" f2="$STATE/rewake/alice/s-msw3@badcafe2"
+  mkdir -p "$f1" "$f2"
+  printf 'keep-mserr\n' > "$T/v-mserr"
+  touch -t 202001010000 "$T/v-mserr"
+  ln -s "$T/v-mserr" "$f2/error"
+  # pre-place a dangling symlink at $f2/now.$$ for the multi-store parent's pid via exec
+  printf '#!/bin/sh\n[ "${1:-}" = --store ] || ln -s "$MS_NOW_V" "$MS_NOW_D/now.$$"\nexec "$RSH" "$REAL_HOOK" "$@"\n' > "$T/msnow-wrap.sh"
+  chmod +x "$T/msnow-wrap.sh"
+  run bounded 20 rewake_pty '{"session_id":"s-msw3","prompt_id":"p-msw3"}' \
+    AGENT_MAILBOX_REWAKE_MAX=20 RHOOK="$T/msnow-wrap.sh" REAL_HOOK="$ROOTDIR/hooks/claude-rewake.sh" \
+    MS_NOW_D="$f2" MS_NOW_V="$T/v-msnow-missing"
+  [ "$status" -eq 2 ]
+  [ ! -e "$T/v-msnow-missing" ]
+  [ "$(cat "$T/v-mserr")" = keep-mserr ]
+  [ ! -L "$f2/error" ]
+  [ -f "$f2/error" ]
+  [ -s "$f2/error" ]
+  rm -rf "$f1" "$f2" "$STATE/session-stores/s-msw3" "$T/msnow-wrap.sh"
 }

@@ -264,20 +264,30 @@ session_name() { [ -n "$SESSION" ] && plain "$STATE/sessions/$SESSION" && tr -d 
 # is dropped), as `watch` always did; with also (`watch --also`), it's added to them. session-stores/<session id> is a
 # log: a line "<store id> <name> <config>" (- for dropped) is appended, so an append can't lose another's, only when it
 # changes what the latest one for the store and name says; readers take the latest for each
-session_store() { t="$STATE/session-stores/$SESSION"; mkdir -p "$STATE/session-stores"
+session_store() { t="$STATE/session-stores/$SESSION"
+  mkdir -p "$STATE/session-stores" 2>/dev/null || {
+    warn "watch: can't record this session's stores in $t (check that the state folder can be written); the Claude Code hook won't re-arm this watch from it"
+    return 0; }
   # a missing log is fine. A link is removed so the append cannot land on its target; any other non-file is left alone
-  if [ -L "$t" ]; then rm -f -- "$t" || return 0
+  if [ -L "$t" ]; then
+    rm -f -- "$t" 2>/dev/null || {
+      warn "watch: can't record this session's stores in $t (can't remove link); the Claude Code hook won't re-arm this watch from it"
+      return 0; }
   elif [ -e "$t" ] && ! plain "$t"; then
     warn "watch: can't record this session's stores in $t, which isn't a file (move it aside); the Claude Code hook won't re-arm this watch from it"
     return 0; fi
   if [ "$1" != - ] && [ -z "${2:-}" ]; then
     o=$({ SS_K="$STORE_ID $ME" awk '{ k = $1 " " $2; c = $0; sub(/^[^ ]+ [^ ]+ /, "", c); if (!(k in cf)) l[++n] = k; cf[k] = c }
       END { for (i = 1; i <= n; i++) if (cf[l[i]] != "-" && l[i] != ENVIRON["SS_K"]) print l[i] " -" }' < "$t"; } 2>/dev/null)
-    [ -z "$o" ] || printf '%s\n' "$o" >> "$t"
+    [ -z "$o" ] || ( trap '' XFSZ; printf '%s\n' "$o" >> "$t" ) 2>/dev/null || {
+      warn "watch: can't record this session's stores in $t (check that the state folder can be written); the Claude Code hook won't re-arm this watch from it"
+      return 0; }
   fi
   c=$({ SS_K="$STORE_ID $ME" awk 'index($0, ENVIRON["SS_K"] " ") == 1 { c = substr($0, length(ENVIRON["SS_K"]) + 2) }
     END { print c }' < "$t"; } 2>/dev/null)
-  [ "$c" = "$1" ] || { [ "$1" = - ] && [ -z "$c" ]; } || printf '%s %s %s\n' "$STORE_ID" "$ME" "$1" >> "$t"; }
+  [ "$c" = "$1" ] || { [ "$1" = - ] && [ -z "$c" ]; } || ( trap '' XFSZ; printf '%s %s %s\n' "$STORE_ID" "$ME" "$1" >> "$t" ) 2>/dev/null || {
+    warn "watch: can't record this session's stores in $t (check that the state folder can be written); the Claude Code hook won't re-arm this watch from it"
+    return 0; }; }
 # word <text>: <text> as one shell word, quoted unless it's only characters the shell reads literally (as the plugin's
 # Stop guard quotes the commands it prints)
 word() { case "$1" in (*[!A-Za-z0-9_./@%+:,-]*|'') printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")" ;; (*) printf '%s' "$1" ;; esac; }
@@ -2260,7 +2270,7 @@ doctor)
       # so doctor reads it only while this store is the session's only one (another store's note isn't this one's)
       ss="$STATE/session-stores/$SESSION"; rw="$STATE/rewake/$ME/$SESSION@$STORE_ID"
       [ -d "$rw" ] || { plain "$ss" && [ -n "$({ awk -v s="$STORE_ID" 'NF >= 3 && $1 != s' < "$ss"; } 2>/dev/null)" ]; } || rw="$STATE/rewake/$ME/$SESSION"
-      if [ -d "$rw" ] && [ ! -f "$rw/declined" ]; then
+      if [ -d "$rw" ] && ! plain "$rw/declined"; then
         echo "info no watcher for $ME is running right now; the Claude Code plugin's hook starts one at this turn's end"
       else
         # the re-arm is the command the plugin's Stop guard prints: the config on this store and name's latest line in
@@ -2279,7 +2289,7 @@ doctor)
         also=""; [ "${ns:-0}" -lt 2 ] || also=" --also"
         printf "warn no watcher for %s is running on this store, though this session ran watch for it: new mail won't wake the session; run watch again, as a background command: %s%s --as %s watch 120 0%s\n" \
           "$ME" "$cli_sh$(word "$cli")" "${sc:+ --config $(word "$sc")}" "$ME" "$also"
-        [ ! -f "$rw/declined" ] ||
+        ! plain "$rw/declined" ||
           echo "warn the Claude Code plugin's hook didn't start a watcher at the last turn end: it runs only where Claude Code 2.1.69 or later runs it in the background; keep watch running as a background command"
       fi
     else echo "info no watcher for $ME is running on this store"; fi

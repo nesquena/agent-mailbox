@@ -6425,7 +6425,7 @@ if up "$R1/pid"; then
   rm -f "$R1/claims" "$R1/pid"
   # a second TERM landing inside cleanup (while it holds the mutex) doesn't re-enter and leave the mutex or pid behind
   awk -v k='    kill -TERM $$' '
-    /\[ "\$\(cut -d'"'"' '"'"' -f1 "\$run\/pid" 2>\/dev\/null\)" != \$\$ \]/ { print k }
+    /cut -d'"'"' '"'"' -f1 -- "\$run\/pid"/ { print k }
     { print }' "$P/hooks/claude-rewake.sh" > "$PH"
   if [ "$(grep -c 'kill -TERM \$\$' "$PH")" != 1 ]; then
     no "the hook copy for a second TERM inside cleanup has its stop in place" "$(grep -n 'kill -TERM' "$PH")"
@@ -6450,7 +6450,7 @@ if up "$R1/pid"; then
     { grep -v rw-sig "$R1/woke" > "$R1/woke.tmp" 2>/dev/null || :; }; mv -f "$R1/woke.tmp" "$R1/woke"
   fi
   # a TERM landing right after recording woke on the mail-wake branch (before exit 2) still exits 2 with the notice
-  awk '/>> "\$run\/woke"/ { print; print "      kill -TERM $$"; next } { print }' "$P/hooks/claude-rewake.sh" > "$PH"
+  awk '/state_append "\$run\/woke"/ { print; print "      kill -TERM $$"; next } { print }' "$P/hooks/claude-rewake.sh" > "$PH"
   if [ "$(grep -c 'kill -TERM \$\$' "$PH")" != 1 ]; then
     no "the hook copy for a TERM after recording woke has its stop in place" "$(grep -n 'kill -TERM' "$PH")"
   else
@@ -6465,7 +6465,7 @@ if up "$R1/pid"; then
     { grep -v rw-sigm "$R1/woke" > "$R1/woke.tmp" 2>/dev/null || :; }; mv -f "$R1/woke.tmp" "$R1/woke"
   fi
   # a TERM landing right after recording the error on the error-wake branch still exits 2 with the notice
-  awk '/printf .%s. "\$ek" > "\$run\/error"/ { print; print "    kill -TERM $$"; next } { print }' "$P/hooks/claude-rewake.sh" > "$PH"
+  awk '/printf .%s. "\$ek" \| state_replace "\$run\/error"/ { print; print "    kill -TERM $$"; next } { print }' "$P/hooks/claude-rewake.sh" > "$PH"
   if [ "$(grep -c 'kill -TERM \$\$' "$PH")" != 1 ]; then
     no "the hook copy for a TERM on the error branch has its stop in place" "$(grep -n 'kill -TERM' "$PH")"
   else
@@ -6480,7 +6480,7 @@ if up "$R1/pid"; then
     rm -f "$R1/error"
   fi
   # a second TERM arriving right after rm -f deadline.$$ inside the TERM trap does not re-enter and turn exit 2 into 0
-  awk '{ gsub(/rm -f "\$run\/deadline\.\$\$";/, "rm -f \"$run/deadline.$$\"; kill -TERM $$;"); print }' "$P/hooks/claude-rewake.sh" > "$PH"
+  awk '{ gsub(/rm -f -- "\$run\/deadline\.\$\$" 2>\/dev\/null;/, "rm -f -- \"$run/deadline.$$\" 2>/dev/null; kill -TERM $$;"); print }' "$P/hooks/claude-rewake.sh" > "$PH"
   if [ "$(grep -c 'kill -TERM \$\$' "$PH")" != 1 ]; then
     no "the hook copy for a second TERM on the deadline trap path has its stop in place" "$(grep -n 'kill -TERM' "$PH")"
   else
@@ -7770,12 +7770,12 @@ rm -f "$R1/pid" "$R1/started" "$R1/woke" "$R1"/committed.* "$R1/last" "$R1/start
 # - PAUSE_MID_MARK / RELEASE_MID / PAUSE_MID_TIMEOUT: pauses B between reading the earlier `last` and removing it
 # - PAUSE_A_MARK / RELEASE_A / PAUSE_A_TIMEOUT: pauses A right after `note last` in `0)`
 awk '
-  /^mine && \{ ! hook_old "\$mp" \|\| \[ -f "\$run\/committed\.\$mp" \]; \} && exit 0$/ {
+  /^mine && \{ ! hook_old "\$mp" \|\| plain "\$run\/committed\.\$mp"; \} && exit 0$/ {
     print
     print "if [ -n \"${PAUSE_B_MARK:-}\" ]; then : > \"$PAUSE_B_MARK\"; _w=0; while [ ! -e \"$RELEASE_B\" ] && [ $_w -lt 100 ]; do sleep 0.1 2>/dev/null || sleep 1; _w=$((_w+1)); done; [ -e \"$RELEASE_B\" ] || : > \"${PAUSE_B_TIMEOUT:-/dev/null}\"; fi"
     next
   }
-  /\$run\/start"; rm -f "\$run\/declined"$/ {
+  /state_replace "\$run\/start" \|\| :; rm -f -- "\$run\/declined" 2>\/dev\/null$/ {
     print
     print "if [ -n \"${PAUSE_MID_MARK:-}\" ]; then : > \"$PAUSE_MID_MARK\"; _w=0; while [ ! -e \"$RELEASE_MID\" ] && [ $_w -lt 100 ]; do sleep 0.1 2>/dev/null || sleep 1; _w=$((_w+1)); done; [ -e \"$RELEASE_MID\" ] || : > \"${PAUSE_MID_TIMEOUT:-/dev/null}\"; fi"
     next
