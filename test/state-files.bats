@@ -304,7 +304,7 @@ rewake_pty() {
   printf '%s\n' "$CFG" > "$STATE/session-configs/s-leg"
   printf 'not-empty\n' > "$T/victim-leg"
   ln -s "$T/victim-leg" "$STATE/session-stores/s-leg"
-  run bounded 15 rewake_pty '{"session_id":"s-leg"}'
+  run bounded 15 rewake_pty '{"session_id":"s-leg"}' AGENT_MAILBOX_REWAKE_MAX=3
   [ "$status" -eq 2 ]
   [ "$(cat "$T/victim-leg")" = not-empty ]
   [ ! -L "$STATE/session-stores/s-leg" ]
@@ -430,40 +430,89 @@ rewake_pty() {
   [ "$status" -eq 0 ]
 }
 
-@test "the rewake hook returns when rewake key, list, out, or woke is a FIFO" {
+@test "the rewake hook still wakes on mail when rewake key, out, or woke is a FIFO" {
   need_pty
-  # key FIFO
-  printf '%s alice %s\n' "$SID" "$CFG" > "$STATE/session-stores/s-rkey"
-  dk="$STATE/rewake/alice/s-rkey@$SID"; mkdir -p "$dk"
-  mkfifo "$dk/key"
-  run bounded 15 rewake_pty '{"session_id":"s-rkey","prompt_id":"p-rkey"}'
-  rm -rf "$dk" "$STATE/session-stores/s-rkey"
-  [ "$status" -eq 2 ]
+  printf 'hi\n' > "$T/fifo-body"
+  "$SH" "$CLI" send alice fifo-msg "$T/fifo-body" >/dev/null 2>&1
+  msg=$(find "$T/store/mailbox/inbox/alice" -name '*-alice-fifo-msg.md')
+  for f in key out woke; do
+    printf '%s alice %s\n' "$SID" "$CFG" > "$STATE/session-stores/s-r$f"
+    d="$STATE/rewake/alice/s-r$f@$SID"; mkdir -p "$d"
+    mkfifo "$d/$f"
+    run bounded 25 rewake_pty "{\"session_id\":\"s-r$f\",\"prompt_id\":\"p-r$f\"}" AGENT_MAILBOX_REWAKE_MAX=20
+    left=$(find "$d" -name '.*.tmp.*')
+    rm -rf "$d" "$STATE/session-stores/s-r$f"
+    [ "$status" -eq 2 ] && printf '%s\n' "$output" | grep -qF "new mail for alice (1 new message)" && [ -z "$left" ] ||
+      { rm -f "$msg"; echo "$f: status $status, left [$left], output: $output"; return 1; }
+  done
+  rm -f "$msg"
+}
 
-  # list FIFO (triggered when woke is non-empty)
+@test "the rewake hook doesn't wake again for mail it announced when rewake list is a FIFO" {
+  need_pty
+  printf 'hi\n' > "$T/list-body"
+  "$SH" "$CLI" send alice list-msg "$T/list-body" >/dev/null 2>&1
+  msg=$(find "$T/store/mailbox/inbox/alice" -name '*-alice-list-msg.md')
   printf '%s alice %s\n' "$SID" "$CFG" > "$STATE/session-stores/s-rlist"
-  dl="$STATE/rewake/alice/s-rlist@$SID"; mkdir -p "$dl"
-  printf 'stale-msg.md\n' > "$dl/woke"
-  mkfifo "$dl/list"
-  run bounded 15 rewake_pty '{"session_id":"s-rlist"}'
-  rm -rf "$dl" "$STATE/session-stores/s-rlist"
+  d="$STATE/rewake/alice/s-rlist@$SID"; mkdir -p "$d"
+  printf '%s\n' "${msg##*/}" > "$d/woke"
+  mkfifo "$d/list"
+  run bounded 15 rewake_pty '{"session_id":"s-rlist"}' AGENT_MAILBOX_REWAKE_MAX=3
+  rm -f "$msg"
+  woke=$(cat "$d/woke") left=$(find "$d" -name '.*.tmp.*')
+  rm -rf "$d" "$STATE/session-stores/s-rlist"
   [ "$status" -eq 2 ]
+  printf '%s\n' "$output" | grep -q "daily limit"
+  ! printf '%s\n' "$output" | grep -q "new mail"
+  [ "$woke" = "${msg##*/}" ]
+  [ -z "$left" ]
+}
 
-  # out FIFO
-  printf '%s alice %s\n' "$SID" "$CFG" > "$STATE/session-stores/s-rout"
-  do_d="$STATE/rewake/alice/s-rout@$SID"; mkdir -p "$do_d"
-  mkfifo "$do_d/out"
-  run bounded 15 rewake_pty '{"session_id":"s-rout"}'
-  rm -rf "$do_d" "$STATE/session-stores/s-rout"
+@test "the rewake hook leaves /dev/null alone when its session folder goes away mid-run" {
+  need_pty
+  printf 'store = %s/no-such-store\nadapter = dir\nname = alice\n' "$T" > "$T/bad4.config"
+  printf 'badcafe4 alice %s/bad4.config\n' "$T" > "$STATE/session-stores/s-gone"
+  d="$STATE/rewake/alice/s-gone@badcafe4"
+  # (the first run says the error, so the second retries quietly)
+  run bounded 25 rewake_pty '{"session_id":"s-gone"}' AGENT_MAILBOX_REWAKE_MAX=20
   [ "$status" -eq 2 ]
+  # an rm that notes a /dev/null it was given instead of removing it
+  mkdir -p "$T/stub-rm"; rm -f "$T/rm-null" "$d/child"
+  printf '#!/bin/sh\nfor a; do [ "$a" != /dev/null ] || { echo "$*" >> '"'%s'"'; exit 0; }; done\nexec '"'%s'"' "$@"\n' \
+    "$T/rm-null" "$(command -v rm)" > "$T/stub-rm/rm"
+  chmod +x "$T/stub-rm/rm"
+  bounded 25 rewake_pty '{"session_id":"s-gone"}' AGENT_MAILBOX_REWAKE_MAX=6 PATH="$T/stub-rm:$PATH" >/dev/null 2>&1 3>&- &
+  w=$! n=0
+  while [ ! -s "$d/child" ] && [ "$n" -lt 100 ]; do sleep 0.1; n=$((n + 1)); done
+  [ -s "$d/child" ]
+  n=0; while [ -e "$d" ] && [ "$n" -lt 20 ]; do rm -rf "$d" 2>/dev/null || true; n=$((n + 1)); done
+  [ ! -e "$d" ]
+  rc=0; wait "$w" || rc=$?
+  rm -rf "$T/stub-rm" "$STATE/session-stores/s-gone"
+  [ "$rc" -eq 2 ]
+  [ ! -e "$T/rm-null" ] || { cat "$T/rm-null"; return 1; }
+}
 
-  # woke FIFO
-  printf '%s alice %s\n' "$SID" "$CFG" > "$STATE/session-stores/s-rwoke"
-  dw="$STATE/rewake/alice/s-rwoke@$SID"; mkdir -p "$dw"
-  mkfifo "$dw/woke"
-  run bounded 15 rewake_pty '{"session_id":"s-rwoke"}'
-  rm -rf "$dw" "$STATE/session-stores/s-rwoke"
+@test "a stop while the rewake hook records a wake doesn't lose the record" {
+  need_pty
+  printf 'hi\n' > "$T/term-body"
+  "$SH" "$CLI" send alice term-msg "$T/term-body" >/dev/null 2>&1
+  msg=$(find "$T/store/mailbox/inbox/alice" -name '*-alice-term-msg.md')
+  printf '%s alice %s\n' "$SID" "$CFG" > "$STATE/session-stores/s-term"
+  d="$STATE/rewake/alice/s-term@$SID"; mkdir -p "$d"
+  # a cat that, once the watcher has reported the mail, sends TERM to the shell that is writing a file through it
+  mkdir -p "$T/stub-cat"; rm -f "$T/cat-term"
+  printf '#!/bin/sh\n[ $# -gt 0 ] || ! grep -q "^mail for alice" '"'%s'"' 2>/dev/null || { echo x >> '"'%s'"'; kill -TERM "$PPID"; }\nexec '"'%s'"' "$@"\n' \
+    "$d/out" "$T/cat-term" "$(command -v cat)" > "$T/stub-cat/cat"
+  chmod +x "$T/stub-cat/cat"
+  run bounded 25 rewake_pty '{"session_id":"s-term","prompt_id":"p-term"}' AGENT_MAILBOX_REWAKE_MAX=20 PATH="$T/stub-cat:$PATH"
+  rm -f "$msg"; rm -r "$T/stub-cat"
+  last=$(cat "$d/last" 2>/dev/null) woke=$(cat "$d/woke" 2>/dev/null)
+  rm -rf "$d" "$STATE/session-stores/s-term"
+  [ -s "$T/cat-term" ]
   [ "$status" -eq 2 ]
+  [ "$last" = p-term ]
+  [ "$woke" = "${msg##*/}" ]
 }
 
 @test "the rewake hook returns when rewake error is a FIFO" {
@@ -472,7 +521,7 @@ rewake_pty() {
   printf 'deadbeef alice %s/bad.config\n' "$T" > "$STATE/session-stores/s-rerr"
   de="$STATE/rewake/alice/s-rerr@deadbeef"; mkdir -p "$de"
   mkfifo "$de/error"
-  run bounded 15 rewake_pty '{"session_id":"s-rerr"}'
+  run bounded 25 rewake_pty '{"session_id":"s-rerr"}' AGENT_MAILBOX_REWAKE_MAX=20
   rm -rf "$de" "$STATE/session-stores/s-rerr"
   [ "$status" -eq 2 ]
   printf '%s\n' "$output" | grep -q "can't go on"
@@ -531,7 +580,7 @@ rewake_pty() {
   # deliver one message so watch exits 0 and triggers wake, note last, error.cleared, and woke append
   printf 'hi\n' > "$T/wake-body"
   "$SH" "$CLI" send alice wake-msg "$T/wake-body" >/dev/null 2>&1
-  run bounded 15 rewake_pty '{"session_id":"s-wwake","prompt_id":"p-wwake"}'
+  run bounded 25 rewake_pty '{"session_id":"s-wwake","prompt_id":"p-wwake"}' AGENT_MAILBOX_REWAKE_MAX=20
   # clean up alice's inbox so later tests see an empty inbox
   msg=$(find "$T/store/mailbox/inbox/alice" -name '*-alice-wake-msg.md')
   [ -z "$msg" ] || rm -f "$msg"
@@ -577,7 +626,7 @@ rewake_pty() {
   d="$STATE/rewake/alice/s-werr@badcafe1"; mkdir -p "$d"
   printf 'keep-err\n' > "$T/v-err"
   ln -s "$T/v-err" "$d/error"
-  run bounded 15 rewake_pty '{"session_id":"s-werr"}'
+  run bounded 25 rewake_pty '{"session_id":"s-werr"}' AGENT_MAILBOX_REWAKE_MAX=20
   [ "$status" -eq 2 ]
   [ "$(cat "$T/v-err")" = keep-err ]
   [ ! -L "$d/error" ]

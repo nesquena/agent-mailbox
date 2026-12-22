@@ -358,7 +358,7 @@ then
   # (leave any already-running hook's guard state untouched if this turn's hook declined during a hand-off check)
   mine || printf '%s\n' "$key" | state_replace "$run/declined" || :; exit 0
 fi
-rm -f "$run/declined"
+rm -f "$run/declined" 2>/dev/null
 # a watcher already running for this name (one the agent started by hand) wakes the session itself; this hook starts
 # at the turn end after it exits. A stopped hook's own watcher, still finishing its last poll, isn't one: `child` names it;
 # for a run that watches one of several stores, only a watcher on that store counts (its own pid file)
@@ -514,6 +514,7 @@ dog=$!
 # the list is kept as it is)
 if plain "$run/woke" && [ -s "$run/woke" ]; then
   # (in the background, so a stop can end it too)
+  # (when the usual file can't be written, a temporary one that cleanup removes, or else nowhere; out below likewise)
   lf="$run/list"
   if ! state_touch "$lf"; then
     lf="$run/.list.tmp.$$"
@@ -521,7 +522,6 @@ if plain "$run/woke" && [ -s "$run/woke" ]; then
   fi
   ${cli_sh:+"$cli_sh"} "$cli" "$@" list > "$lf" 2>/dev/null & child=$!; wait "$child"; lrc=$?; child=""
   inbox=$({ plain "$lf" && cat -- "$lf"; } 2>/dev/null)
-  [ "$lf" = "$run/list" ] || rm -f -- "$lf" 2>/dev/null
   if [ $lrc = 0 ] || [ $lrc = 3 ]; then
     inbox=$(printf '%s\n' "$inbox" | sed 's#.*/##')
     if plain "$run/woke"; then
@@ -567,7 +567,6 @@ while :; do
       # the new files: the lines after watch's "mail for <name>:" (its output also holds any warning it printed first).
       # The store's own text, file names included, never goes into the notice: it's read as mail, by `read`
       new=$({ plain "$out" && sed -n "/^mail for $name:\$/,\${/^mail for /d;s#.*/##p;}" -- "$out"; } 2>/dev/null)
-      [ "$out" = "$run/out" ] || rm -f -- "$out" 2>/dev/null
       nm=$(printf '%s\n' "$new" | grep -c .); [ "$nm" = 1 ] && m="1 new message" || m="$nm new messages"
       # (commit point: ignore stop signals once the notice/record begins so a TERM/INT/HUP cannot turn exit 2 into exit 0
       # and drop the wake; a stop before this point still exits 0 with nothing recorded, so the next run wakes. Said
@@ -581,7 +580,6 @@ while :; do
       if [ -n "$kid" ] && [ -n "$commit" ]; then printf '%s\n' "$new" > "$commit.pending"; else printf '%s\n' "$new" | state_append "$run/woke" || :; fi
       exit 2 ;;
     2)
-      [ "$out" = "$run/out" ] || rm -f -- "$out" 2>/dev/null
       commit_wake
       note last
       rm -f -- "$run/error" 2>/dev/null; state_touch "$run/error.cleared" || :
@@ -595,7 +593,6 @@ while :; do
   # exit code or an HTTP status still is. Its text comes from the store or its host, so it never goes into the notice:
   # the notice names the command that shows it)
   err="exit $rc: $({ plain "$out" && tail -n 3 -- "$out"; } 2>/dev/null | tr '\n' ' ' | LC_ALL=C tr -c '[:print:]' '?')"
-  [ "$out" = "$run/out" ] || rm -f -- "$out" 2>/dev/null
   ek=$(printf '%s' "$err" | sed -E 's/[0-9]+([.:][0-9]+)* ?(tries|try|ms|milliseconds?|seconds?|s|minutes?|m)([^A-Za-z]|$)/N \2\3/g')
   if [ "$rc" -le 128 ] && [ "$ek" != "$({ plain "$run/error" && cat -- "$run/error"; } 2>/dev/null)" ]; then
     commit_wake
