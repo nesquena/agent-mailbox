@@ -6295,6 +6295,22 @@ if command -v jq >/dev/null 2>&1; then rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid
   [ -z "$g" ] && ok "and a 3-field lock satisfies the Stop guard" || no "and a 3-field lock satisfies the Stop guard" "$g"
 else sk "and a 3-field lock satisfies the Stop guard (no jq)"; fi
 kill "$sp" 2>/dev/null; rm -f "$R1/pid"
+# a FIFO at a watcher pid file isn't read: the hook goes on rather than block, at the store's pid file and at the name's
+# own. rwfifo <path>: rewake r1 with a FIFO there; 0 when it returns within 15 s on its own, 1 when it had to be released
+# by opening the FIFO for writing, 2 without mkfifo
+rwfifo() { mkfifo "$1" 2>/dev/null || return 2
+  rewake r1 AGENT_MAILBOX_REWAKE_MAX=2 >/dev/null 2>&1 & fp=$!; i=0
+  while kill -0 "$fp" 2>/dev/null && [ $i -lt 150 ]; do sleep 0.1; i=$((i+1)); done
+  if kill -0 "$fp" 2>/dev/null; then ( : > "$1" ) & op=$!; wait "$fp"; kill "$op" 2>/dev/null; rm -f "$1"; return 1; fi
+  wait "$fp"; rm -f "$1"; return 0; }
+rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid "$R1/declined" "$R1/last" "$R1/start"
+for f in "$RS/run/rw@$(cut -d' ' -f1 "$RS/session-stores/r1").pid" "$RS/run/rw.pid"; do
+  rwfifo "$f"; rc=$?
+  if [ "$rc" = 0 ]; then ok "the rewake hook goes on past a FIFO at run/${f##*/}"
+  elif [ "$rc" = 2 ]; then sk "the rewake hook goes on past a FIFO at run/${f##*/} (no mkfifo here)"
+  else no "the rewake hook blocked on a FIFO at run/${f##*/}" ""; fi
+done
+rm -f "$R1/declined" "$R1/last" "$R1/start"
 # a real rewake hook writes its own start time (field 4+) into run/pid
 rewake r1 AGENT_MAILBOX_REWAKE_MAX=60 >/dev/null 2>&1 & rwl=$!
 if up "$R1/pid"; then
@@ -10430,7 +10446,7 @@ if [ -n "$SSH" ]; then
     AGENT_MAILBOX_NAME= "$SH" "$CLI" --config "$T/uku2.config" setup --store "$T/uk-dir" --adapter dir --name uku2 >/dev/null
   ln -s "$T/no-such-agent-record" "$T/uk-dir/mailbox/agents/uklink.md"
   expect "dir: register stops when a dangling symlink sits in agents/" 1 \
-    "^agent-mailbox: can't read mailbox/agents/uklink\.md, uklink's record" \
+    "^agent-mailbox: refusing to read through a symlink in the store: mailbox/agents/uklink\\.md" \
     env HOME="$W/home-uk-dir" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
       AGENT_MAILBOX_NAME= "$SH" "$CLI" --config "$T/uku.config" register --kind t --about uku --key "$T/k-uku.pub"
   rm -f "$T/uk-dir/mailbox/agents/uklink.md"
@@ -12672,7 +12688,7 @@ else
   chmod 755 "$A"
   # a record that's a link whose target can't be reached (its folder not searchable) can't be read either
   mkdir "$T/hid"; mv "$A/ua.md" "$T/hid/ua.md"; ln -s "$T/hid/ua.md" "$A/ua.md"; chmod 000 "$T/hid"
-  expect "and so does holds with a sender's record a link it can't follow" 1 "^agent-mailbox: can't read mailbox/agents/ua\.md, ua's record" \
+  expect "and so does holds with a sender's record a link it can't follow" 1 "^agent-mailbox: refusing to read through a symlink in the store: mailbox/agents/ua\\.md" \
     as ub holds "u#1" --version v1
   chmod 755 "$T/hid"; rm -f "$A/ua.md"; mv "$T/hid/ua.md" "$A/ua.md"
   expect "with both readable, ua's hold holds" 5 "u#1 is held by ua" as ub holds "u#1" --version v1
@@ -12904,7 +12920,7 @@ if mkfifo "$A/zz.md" 2>/dev/null; then
 else sk "agents --names skips a FIFO at agents/zz.md (no mkfifo here)"; fi
 ln -s "$T/nowhere" "$A/zz.md"
 out=$(as uc agents --names 2>&1); rc=$?
-[ "$rc" = 1 ] && [ "$out" = "agent-mailbox: can't read mailbox/agents/zz.md, zz's record" ] &&
+[ "$rc" = 1 ] && [ "$out" = "agent-mailbox: refusing to read through a symlink in the store: mailbox/agents/zz.md" ] &&
   ok "agents --names still stops on a dangling link at agents/zz.md" ||
   no "agents --names didn't stop on a dangling link (exit $rc)" "$out"
 rm -f "$A/zz.md"
