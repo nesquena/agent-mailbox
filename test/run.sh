@@ -6392,7 +6392,8 @@ if up "$R1/pid"; then
   # stepped aside) and ended with TERM's own status
   mkdir -p "$T/plug/hooks"; ln -sf "$P/bin" "$T/plug/bin"; ln -sf "$P/adapters" "$T/plug/adapters"; PH="$T/plug/hooks/claude-rewake.sh"
   for pt in claim mine deadline before-pid after-pid; do
-    awk -v pt="$pt" -v k='kill -TERM $$' '
+    # (the stop leaves a file, so a copy whose stop never runs can't pass)
+    awk -v pt="$pt" -v k=': > "$run/stopped"; kill -TERM $$' '
       pt == "before-pid" && /^printf .%s %s %s(%s)?.n. \$\$ "\$sid"/ { print k }
       { print }
       /^note\(\) / { print ": > \"$run/deadline.$$\"" }
@@ -6400,15 +6401,16 @@ if up "$R1/pid"; then
       pt == "claim" && c == 1 && /^fi$/ { print k; c = 2 }
       pt == "mine" && /^if mine; then/ { print k }
       pt == "deadline" && /^rm -f "\$run\/deadline"( |$)/ { print k }
-      pt == "after-pid" && /^printf .%s %s %s(%s)?.n. \$\$ "\$sid"/ { print k }' "$P/hooks/claude-rewake.sh" > "$PH"
-    if [ "$(grep -cx 'kill -TERM \$\$' "$PH")" != 1 ]; then no "the hook copy for a stop at '$pt' has its stop in place" "$(grep -n 'kill -TERM' "$PH")"; continue; fi
-    rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid "$R1/pid" "$R1/claiming" "$R1"/deadline*; : > "$R1/deadline.1"
+      pt == "after-pid" && /^held=""; unclaim$/ { print k }' "$P/hooks/claude-rewake.sh" > "$PH"
+    if [ "$(grep -cx ': > "$run/stopped"; kill -TERM \$\$' "$PH")" != 1 ]; then no "the hook copy for a stop at '$pt' has its stop in place" "$(grep -n 'kill -TERM' "$PH")"; continue; fi
+    rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid "$R1/pid" "$R1/claiming" "$R1/stopped" "$R1"/deadline*; : > "$R1/deadline.1"
     out=$(rewake r1 RHOOK="$PH" AGENT_MAILBOX_REWAKE_MAX=60); rc=$?
     lf=$(ls "$R1" | grep -Ex 'claiming|pid|deadline|deadline\.[0-9]+' | grep -vx 'deadline\.1' | tr '\n' ' ')
-    [ "$rc" = 0 ] && [ -z "$lf" ] && ! printf '%s\n' "$out" | grep -q 'daily limit' &&
+    [ "$rc" = 0 ] && [ -f "$R1/stopped" ] && [ -z "$lf" ] && ! printf '%s\n' "$out" | grep -q 'daily limit' &&
       ok "a hook stopped at '$pt' (from the claim to the pid write) leaves nothing behind, and ends silently" ||
-      no "a hook stopped at '$pt' left something behind, or didn't end silently (exit $rc, left: $lf)" "$out"
+      no "a hook stopped at '$pt' left something behind, or didn't end silently, or its stop never came (exit $rc, left: $lf)" "$out"
   done
+  rm -f "$R1/stopped"
   # a stop while it watches takes the mutex once more, to remove the pid file, and only once: the EXIT trap's pass after
   # the stop's takes it no more (a hook starting just then would lose its claim to it, and step aside for the turn).
   # Counted by a copy of the hook whose claim notes each try
@@ -6425,7 +6427,7 @@ if up "$R1/pid"; then
   rm -f "$R1/claims" "$R1/pid"
   # a second TERM landing inside cleanup (while it holds the mutex) doesn't re-enter and leave the mutex or pid behind
   awk -v k='    kill -TERM $$' '
-    /\[ "\$\(cut -d'"'"' '"'"' -f1 "\$run\/pid" 2>\/dev\/null\)" != \$\$ \]/ { print k }
+    /cut -d'"'"' '"'"' -f1 -- "\$run\/pid"/ { print k }
     { print }' "$P/hooks/claude-rewake.sh" > "$PH"
   if [ "$(grep -c 'kill -TERM \$\$' "$PH")" != 1 ]; then
     no "the hook copy for a second TERM inside cleanup has its stop in place" "$(grep -n 'kill -TERM' "$PH")"
@@ -6450,7 +6452,7 @@ if up "$R1/pid"; then
     { grep -v rw-sig "$R1/woke" > "$R1/woke.tmp" 2>/dev/null || :; }; mv -f "$R1/woke.tmp" "$R1/woke"
   fi
   # a TERM landing right after recording woke on the mail-wake branch (before exit 2) still exits 2 with the notice
-  awk '/>> "\$run\/woke"/ { print; print "      kill -TERM $$"; next } { print }' "$P/hooks/claude-rewake.sh" > "$PH"
+  awk '/state_append "\$run\/woke"/ { print; print "      kill -TERM $$"; next } { print }' "$P/hooks/claude-rewake.sh" > "$PH"
   if [ "$(grep -c 'kill -TERM \$\$' "$PH")" != 1 ]; then
     no "the hook copy for a TERM after recording woke has its stop in place" "$(grep -n 'kill -TERM' "$PH")"
   else
@@ -6465,7 +6467,7 @@ if up "$R1/pid"; then
     { grep -v rw-sigm "$R1/woke" > "$R1/woke.tmp" 2>/dev/null || :; }; mv -f "$R1/woke.tmp" "$R1/woke"
   fi
   # a TERM landing right after recording the error on the error-wake branch still exits 2 with the notice
-  awk '/printf .%s. "\$ek" > "\$run\/error"/ { print; print "    kill -TERM $$"; next } { print }' "$P/hooks/claude-rewake.sh" > "$PH"
+  awk '/printf .%s. "\$ek" \| state_replace "\$run\/error"/ { print; print "    kill -TERM $$"; next } { print }' "$P/hooks/claude-rewake.sh" > "$PH"
   if [ "$(grep -c 'kill -TERM \$\$' "$PH")" != 1 ]; then
     no "the hook copy for a TERM on the error branch has its stop in place" "$(grep -n 'kill -TERM' "$PH")"
   else
@@ -6480,7 +6482,7 @@ if up "$R1/pid"; then
     rm -f "$R1/error"
   fi
   # a second TERM arriving right after rm -f deadline.$$ inside the TERM trap does not re-enter and turn exit 2 into 0
-  awk '{ gsub(/rm -f "\$run\/deadline\.\$\$";/, "rm -f \"$run/deadline.$$\"; kill -TERM $$;"); print }' "$P/hooks/claude-rewake.sh" > "$PH"
+  awk '{ gsub(/rm -f -- "\$run\/deadline\.\$\$" 2>\/dev\/null;/, "rm -f -- \"$run/deadline.$$\" 2>/dev/null; kill -TERM $$;"); print }' "$P/hooks/claude-rewake.sh" > "$PH"
   if [ "$(grep -c 'kill -TERM \$\$' "$PH")" != 1 ]; then
     no "the hook copy for a second TERM on the deadline trap path has its stop in place" "$(grep -n 'kill -TERM' "$PH")"
   else
@@ -7548,7 +7550,7 @@ for f in $(as rw list 2>/dev/null | sed 's#.*/##'); do as rw consume "$f" >/dev/
 echo hi | as rx send rw rw-rec-bin - >/dev/null 2>&1
 wakes "a hook run wakes for mail before checking rewake/<name>/cli" "rw-rec-bin.md" rewake r1
 [ "$(cat "$RS/rewake/rw/cli" 2>/dev/null)" = "$p_real/bin/agent-mailbox" ] &&
-  [ -z "$(find "$RS/rewake/rw" -maxdepth 1 -name 'cli.new.*' 2>/dev/null)" ] &&
+  [ -z "$(find "$RS/rewake/rw" -maxdepth 1 -name '.cli.tmp.*' 2>/dev/null)" ] &&
   ok "after a hook run, rewake/<name>/cli holds the hook's CLI path" ||
   no "after a hook run, rewake/<name>/cli didn't hold the hook's CLI path" "got=[$(cat "$RS/rewake/rw/cli" 2>&1)] want=[$p_real/bin/agent-mailbox]"
 PCLI="$T/plug-cli"; mkdir -p "$PCLI/hooks" "$PCLI/cli"
@@ -7770,12 +7772,12 @@ rm -f "$R1/pid" "$R1/started" "$R1/woke" "$R1"/committed.* "$R1/last" "$R1/start
 # - PAUSE_MID_MARK / RELEASE_MID / PAUSE_MID_TIMEOUT: pauses B between reading the earlier `last` and removing it
 # - PAUSE_A_MARK / RELEASE_A / PAUSE_A_TIMEOUT: pauses A right after `note last` in `0)`
 awk '
-  /^mine && \{ ! hook_old "\$mp" \|\| \[ -f "\$run\/committed\.\$mp" \]; \} && exit 0$/ {
+  /^mine && \{ ! hook_old "\$mp" \|\| plain "\$run\/committed\.\$mp"; \} && exit 0$/ {
     print
     print "if [ -n \"${PAUSE_B_MARK:-}\" ]; then : > \"$PAUSE_B_MARK\"; _w=0; while [ ! -e \"$RELEASE_B\" ] && [ $_w -lt 100 ]; do sleep 0.1 2>/dev/null || sleep 1; _w=$((_w+1)); done; [ -e \"$RELEASE_B\" ] || : > \"${PAUSE_B_TIMEOUT:-/dev/null}\"; fi"
     next
   }
-  /\$run\/start"; rm -f "\$run\/declined"$/ {
+  /state_replace "\$run\/start" \|\| :; rm -f -- "\$run\/declined" 2>\/dev\/null$/ {
     print
     print "if [ -n \"${PAUSE_MID_MARK:-}\" ]; then : > \"$PAUSE_MID_MARK\"; _w=0; while [ ! -e \"$RELEASE_MID\" ] && [ $_w -lt 100 ]; do sleep 0.1 2>/dev/null || sleep 1; _w=$((_w+1)); done; [ -e \"$RELEASE_MID\" ] || : > \"${PAUSE_MID_TIMEOUT:-/dev/null}\"; fi"
     next

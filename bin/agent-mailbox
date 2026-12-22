@@ -253,33 +253,43 @@ plain() { for pf; do [ -f "$pf" ] && [ ! -L "$pf" ] || return 1; done; }
 # any other non-file already there is left alone and the write fails. It runs in its own subshell, whose trap removes
 # its temp when a stop cuts the write short (watch writes its session records before it sets its own traps)
 state_replace() ( sr_f=$1; sr_d=${sr_f%/*}; sr_t="$sr_d/.${sr_f##*/}.tmp.$$"
-  trap 'rm -f -- "$sr_t"; exit 130' INT TERM HUP
-  [ ! -L "$sr_f" ] || rm -f -- "$sr_f" || exit 1
+  trap 'rm -f -- "$sr_t" 2>/dev/null; exit 130' INT TERM HUP
+  [ ! -L "$sr_f" ] || rm -f -- "$sr_f" 2>/dev/null || exit 1
   [ ! -e "$sr_f" ] || [ -f "$sr_f" ] || exit 1
-  rm -f -- "$sr_t" || exit 1
+  rm -f -- "$sr_t" 2>/dev/null || exit 1
   [ ! -e "$sr_t" ] && [ ! -L "$sr_t" ] || exit 1
-  ( trap '' XFSZ; set -C; cat > "$sr_t" ) 2>/dev/null && [ -f "$sr_t" ] && [ ! -L "$sr_t" ] && mv -f -- "$sr_t" "$sr_f" ||
-    { rm -f -- "$sr_t"; exit 1; } )
+  ( trap '' XFSZ; set -C; cat > "$sr_t" ) 2>/dev/null && [ -f "$sr_t" ] && [ ! -L "$sr_t" ] && mv -f -- "$sr_t" "$sr_f" 2>/dev/null ||
+    { rm -f -- "$sr_t" 2>/dev/null; exit 1; } )
 session_name() { [ -n "$SESSION" ] && plain "$STATE/sessions/$SESSION" && tr -d ' \n' 2>/dev/null < "$STATE/sessions/$SESSION"; }
 # session_store <config>|- [also]: record this store and name for this session, so the Claude Code hook watches it;
 # with -, that it's retired. Without also, it's the only one the session watches (any other store or name it watched
 # is dropped), as `watch` always did; with also (`watch --also`), it's added to them. session-stores/<session id> is a
 # log: a line "<store id> <name> <config>" (- for dropped) is appended, so an append can't lose another's, only when it
 # changes what the latest one for the store and name says; readers take the latest for each
-session_store() { t="$STATE/session-stores/$SESSION"; mkdir -p "$STATE/session-stores"
+session_store() { t="$STATE/session-stores/$SESSION"
+  mkdir -p "$STATE/session-stores" 2>/dev/null || {
+    warn "watch: can't record this session's stores in $t (check that the state folder can be written); the Claude Code hook won't re-arm this watch from it"
+    return 0; }
   # a missing log is fine. A link is removed so the append cannot land on its target; any other non-file is left alone
-  if [ -L "$t" ]; then rm -f -- "$t" || return 0
+  if [ -L "$t" ]; then
+    rm -f -- "$t" 2>/dev/null || {
+      warn "watch: can't record this session's stores in $t (can't remove link); the Claude Code hook won't re-arm this watch from it"
+      return 0; }
   elif [ -e "$t" ] && ! plain "$t"; then
     warn "watch: can't record this session's stores in $t, which isn't a file (move it aside); the Claude Code hook won't re-arm this watch from it"
     return 0; fi
   if [ "$1" != - ] && [ -z "${2:-}" ]; then
     o=$({ SS_K="$STORE_ID $ME" awk '{ k = $1 " " $2; c = $0; sub(/^[^ ]+ [^ ]+ /, "", c); if (!(k in cf)) l[++n] = k; cf[k] = c }
       END { for (i = 1; i <= n; i++) if (cf[l[i]] != "-" && l[i] != ENVIRON["SS_K"]) print l[i] " -" }' < "$t"; } 2>/dev/null)
-    [ -z "$o" ] || printf '%s\n' "$o" >> "$t"
+    [ -z "$o" ] || ( trap '' XFSZ; printf '%s\n' "$o" >> "$t" ) 2>/dev/null || {
+      warn "watch: can't record this session's stores in $t (check that the state folder can be written); the Claude Code hook won't re-arm this watch from it"
+      return 0; }
   fi
   c=$({ SS_K="$STORE_ID $ME" awk 'index($0, ENVIRON["SS_K"] " ") == 1 { c = substr($0, length(ENVIRON["SS_K"]) + 2) }
     END { print c }' < "$t"; } 2>/dev/null)
-  [ "$c" = "$1" ] || { [ "$1" = - ] && [ -z "$c" ]; } || printf '%s %s %s\n' "$STORE_ID" "$ME" "$1" >> "$t"; }
+  [ "$c" = "$1" ] || { [ "$1" = - ] && [ -z "$c" ]; } || ( trap '' XFSZ; printf '%s %s %s\n' "$STORE_ID" "$ME" "$1" >> "$t" ) 2>/dev/null || {
+    warn "watch: can't record this session's stores in $t (check that the state folder can be written); the Claude Code hook won't re-arm this watch from it"
+    return 0; }; }
 # word <text>: <text> as one shell word, quoted unless it's only characters the shell reads literally (as the plugin's
 # Stop guard quotes the commands it prints)
 word() { case "$1" in (*[!A-Za-z0-9_./@%+:,-]*|'') printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")" ;; (*) printf '%s' "$1" ;; esac; }
@@ -2084,7 +2094,8 @@ watch)
   # command uses this config, an older reader still finds the name, and no session id names another's record.
   # ceiling: $(...) drops a trailing newline from a folder or file name in that path; the re-arm then fails, or names
   # the one without the newline
-  mkdir -p "$STATE/run" "$STATE/sessions" "$STATE/session-configs"
+  # (each write below says so itself when its folder couldn't be made)
+  mkdir -p "$STATE/run" "$STATE/sessions" "$STATE/session-configs" 2>/dev/null
   if [ -n "$SESSION" ]; then
     if [ -z "$CONFIG" ]; then c=""
     elif d=$(phys "$(dirname -- "$CONFIG")"); then c="${d%/}/$(basename -- "$CONFIG")"
@@ -2279,7 +2290,10 @@ doctor)
       # so doctor reads it only while this store is the session's only one (another store's note isn't this one's)
       ss="$STATE/session-stores/$SESSION"; rw="$STATE/rewake/$ME/$SESSION@$STORE_ID"
       [ -d "$rw" ] || { plain "$ss" && [ -n "$({ awk -v s="$STORE_ID" 'NF >= 3 && $1 != s' < "$ss"; } 2>/dev/null)" ]; } || rw="$STATE/rewake/$ME/$SESSION"
-      if [ -d "$rw" ] && [ ! -f "$rw/declined" ]; then
+      # (the hook also steps aside while a folder is at one of its files: the same list as its own)
+      fb=""; for x in pid key start declined last started blocked child woke list out error error.cleared; do
+        [ ! -d "$rw/$x" ] || [ -L "$rw/$x" ] || { fb="$rw/$x"; break; }; done
+      if [ -d "$rw" ] && [ -z "$fb" ] && ! plain "$rw/declined"; then
         echo "info no watcher for $ME is running right now; the Claude Code plugin's hook starts one at this turn's end"
       else
         # the re-arm is the command the plugin's Stop guard prints: the config on this store and name's latest line in
@@ -2298,8 +2312,10 @@ doctor)
         also=""; [ "${ns:-0}" -lt 2 ] || also=" --also"
         printf "warn no watcher for %s is running on this store, though this session ran watch for it: new mail won't wake the session; run watch again, as a background command: %s%s --as %s watch 120 0%s\n" \
           "$ME" "$cli_sh$(word "$cli")" "${sc:+ --config $(word "$sc")}" "$ME" "$also"
-        [ ! -f "$rw/declined" ] ||
+        if [ -n "$fb" ]; then printf "warn the Claude Code plugin's hook doesn't start a watcher while a folder is at %s: move it aside\n" "$fb"
+        elif plain "$rw/declined"; then
           echo "warn the Claude Code plugin's hook didn't start a watcher at the last turn end: it runs only where Claude Code 2.1.69 or later runs it in the background; keep watch running as a background command"
+        fi
       fi
     else echo "info no watcher for $ME is running on this store"; fi
     # the health record watch keeps for the name on this store: its numbers are read only while the pid it names is the

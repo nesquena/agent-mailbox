@@ -62,6 +62,28 @@ state="${AGENT_MAILBOX_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/agent-mailbo
 # a state file is read only when it is a regular file and not a link: a link can name a file outside the state
 # folder, and a FIFO can block the hook
 plain() { [ -f "$1" ] && [ ! -L "$1" ]; }
+# clear_way <path>: remove what is at <path> unless it's a regular file, so a write there can't land on a link's target or
+# block on a FIFO. A folder stays, and it fails (nothing there is left alone: another hook may be creating the file)
+clear_way() { if [ -L "$1" ] || { [ -e "$1" ] && [ ! -f "$1" ]; }; then rm -f -- "$1" 2>/dev/null; fi; }
+# state_replace <path> [<ref-time>]: replace <path> with stdin, unless a folder is there. When <ref-time> is set, copy its
+# timestamp onto the temp before renaming. Once commit_wake or finish has ignored stop signals (sr_ign=1), keep them
+# ignored instead of re-enabling a trap inside the subshell
+sr_ign=""
+state_replace() ( sr_f=$1 sr_r=${2:-}; sr_d=${sr_f%/*}; sr_t="$sr_d/.${sr_f##*/}.tmp.$$"
+  [ -n "$sr_ign" ] || trap 'rm -f -- "$sr_t" 2>/dev/null; exit 130' INT TERM HUP
+  clear_way "$sr_f" || exit 1
+  rm -f -- "$sr_t" 2>/dev/null || exit 1
+  [ ! -e "$sr_t" ] && [ ! -L "$sr_t" ] || exit 1
+  ( trap '' XFSZ; set -C; cat > "$sr_t" ) 2>/dev/null && [ -f "$sr_t" ] && [ ! -L "$sr_t" ] &&
+    { [ -z "$sr_r" ] || touch -r "$sr_r" "$sr_t" 2>/dev/null || :; } &&
+    mv -f -- "$sr_t" "$sr_f" 2>/dev/null || { rm -f -- "$sr_t" 2>/dev/null; exit 1; } )
+# state_append <path>: append stdin to <path> in place, so two hooks appending at once both keep their lines
+state_append() ( sa_f=$1
+  clear_way "$sa_f" || exit 1
+  trap '' XFSZ; { cat >> "$sa_f"; } 2>/dev/null )
+state_touch() { state_replace "$1" < /dev/null; }
+# unsaved <path>: what the session was just told couldn't be recorded there, so say why it may hear it again
+unsaved() { printf '%s\n' "agent-mailbox: couldn't record that in $1 (is the disk full, or the file read-only?), so you may be told again." >&2; }
 stores() { plain "$state/session-stores/$sid" || return 0
   { awk 'NF >= 3 && $1 ~ /^[A-Za-z0-9]+$/ && length($1) <= 64 && $2 ~ /^[a-z0-9][a-z0-9.-]*$/ && length($2) <= 63 {
     k = $1 " " $2; c = $0; sub(/^[^ ]+ [^ ]+ /, "", c); if (!(k in cf)) o[++n] = k; cf[k] = c }
@@ -124,7 +146,7 @@ same_start() {
 # mine: the pid file (pid, session id, Claude Code's pid, and optionally this hook's start time) names a live
 # claude-rewake.sh, not this one, for this session, whose Claude Code is still alive and whose start matches
 mine() {
-  set -f; set -- $(cat "$run/pid" 2>/dev/null); set +f
+  set -f; set -- $({ plain "$run/pid" && cat -- "$run/pid"; } 2>/dev/null); set +f
   mp=${1:-} ms=${2:-} mc=${3:-}; [ $# -lt 4 ] && mt="" || { shift 3; mt="$*"; }
   case "$mp" in ''|*[!0-9]*) return 1 ;; esac
   [ "$mp" != $$ ] && [ "$ms" = "$sid" ] && live "$mp" || return 1
@@ -135,7 +157,7 @@ mine() {
 # hook_old <pid>: that live hook recorded its start epoch in $run/started and has run for at least $refresh seconds
 hook_old() {
   ho_p=$1
-  set -f; set -- $(cat "$run/started" 2>/dev/null); set +f
+  set -f; set -- $({ plain "$run/started" && cat -- "$run/started"; } 2>/dev/null); set +f
   [ "${1:-}" = "$ho_p" ] || return 1
   case "${2:-}" in (''|0*|*[!0-9]*) return 1 ;; esac
   [ "${#2}" -le 12 ] && [ $(( $(date +%s) - $2 )) -ge "$refresh" ]
@@ -157,10 +179,10 @@ if [ "$n" -ge 2 ]; then
   while IFS= read -r l; do split "$l"; printf '%s\n' "$state/rewake/$name/$sid@$store"; done < "$each/list" > "$each/dirs"
   # Claude Code waited for this hook at this prompt (a store's run woke the session at it): every store steps aside;
   # not when the Stop guard blocked this stop (it notes that), which kept the turn going itself
-  w=""; [ "$sha" != true ] || while IFS= read -r d; do [ "$(cat "$d/last" 2>/dev/null)" != "$key" ] ||
-    [ "$(cat "$d/blocked" 2>/dev/null)" = "$key" ] || w=1; done < "$each/dirs"
+  w=""; [ "$sha" != true ] || while IFS= read -r d; do [ "$({ plain "$d/last" && cat -- "$d/last"; } 2>/dev/null)" != "$key" ] ||
+    [ "$({ plain "$d/blocked" && cat -- "$d/blocked"; } 2>/dev/null)" = "$key" ] || w=1; done < "$each/dirs"
   if [ -n "$w" ]; then
-    while IFS= read -r d; do mkdir -p "$d" && printf '%s\n' "$key" > "$d/declined"; done < "$each/dirs"; rm -rf "$each"; exit 0
+    while IFS= read -r d; do mkdir -p "$d" 2>/dev/null && printf '%s\n' "$key" | state_replace "$d/declined"; done < "$each/dirs"; rm -rf "$each"; exit 0
   fi
   # (each run as <pid>:<its line>, with a marker file it creates at its commit point so finish decides exit 2 from state
   # rather than from wait's status, which some shells can lose when wait runs inside a signal trap)
@@ -175,8 +197,8 @@ if [ "$n" -ge 2 ]; then
   # (since <record> <staged> <now>: the record is there and not older than the staged file, nor newer than <now>, a
   # file made beside it as the check starts: only a clock that was ahead dates it later, and that one is ignored, so
   # it can't silence every error to come)
-  since() { [ -e "$1" ] && ! [ "$1" -ot "$2" ] && ! [ "$1" -nt "$3" ]; }
-  finish() { trap '' TERM INT HUP; fr=$1
+  since() { plain "$1" && ! [ "$1" -ot "$2" ] && ! [ "$1" -nt "$3" ]; }
+  finish() { trap '' TERM INT HUP; sr_ign=1; fr=$1
     for k in $kids; do kill "${k%%:*}" 2>/dev/null; done
     for k in $kids; do wait "${k%%:*}" 2>/dev/null; done
     live "$top" || gone=1
@@ -186,7 +208,7 @@ if [ "$n" -ge 2 ]; then
         if [ -f "$each/wake.$j" ]; then
           fr=2
           d=$(sed -n "${j}p" "$each/dirs")
-          [ ! -f "$each/wake.$j.pending" ] || cat "$each/wake.$j.pending" >> "$d/woke"
+          [ ! -f "$each/wake.$j.pending" ] || state_append "$d/woke" < "$each/wake.$j.pending" || unsaved "$d/woke"
           # (a staged error is recorded only if the store's error state hasn't changed since it was staged: a newer
           # hook that cleared it with a wake, or recorded another, wins. The record keeps the time its error was
           # staged, so of two hooks' errors the newer stays, whichever hook finishes last; a tie records nothing, so
@@ -199,11 +221,11 @@ if [ "$n" -ge 2 ]; then
           # that's ever seen. Where the state folder can't take the staged time, the record gets the time it's
           # written
           if [ -f "$each/wake.$j.err" ]; then
-            : > "$d/now.$$"
-            since "$d/error" "$each/wake.$j.err" "$d/now.$$" || since "$d/error.cleared" "$each/wake.$j.err" "$d/now.$$" ||
-              { cat "$each/wake.$j.err" > "$d/error.new.$$" && { touch -r "$each/wake.$j.err" "$d/error.new.$$" || :; } &&
-                mv -f "$d/error.new.$$" "$d/error" || rm -f "$d/error.new.$$"; }
-            rm -f "$d/now.$$"
+            if state_touch "$d/now.$$"; then
+              since "$d/error" "$each/wake.$j.err" "$d/now.$$" || since "$d/error.cleared" "$each/wake.$j.err" "$d/now.$$" ||
+                state_replace "$d/error" "$each/wake.$j.err" < "$each/wake.$j.err" || unsaved "$d/error"
+              rm -f -- "$d/now.$$" 2>/dev/null
+            else unsaved "$d/error"; fi
           fi
         fi
         j=$((j+1))
@@ -229,26 +251,29 @@ fi
 # one name, against the protocol, don't share them) and store, once `watch` has recorded the store
 # ceiling: a finished session's folder stays (a few small files); upgrade path: prune folders whose lock is stale
 run="$state/rewake/$name/$sid${store:+@$store}"; mkdir -p "$run" 2>/dev/null || exit 0
+# ready: each file this hook or the Stop guard keeps there is a regular file or missing, anything else but a folder
+# cleared out of its way. With a folder at one, what that file says would be lost (a lock, the mail it woke for), so the
+# hook steps aside, with a note for the guard, which then asks for a re-arm (doctor has the same list, and names the
+# folder)
+ready() { for rf in pid key start declined last started blocked child woke list out error error.cleared; do
+    clear_way "$run/$rf" || return 1; done; }
+ready || { mine || printf '%s\n' "$key" | state_replace "$run/declined" || :; exit 0; }
 # record the CLI this hook runs for `doctor` (one file per agent name; skip paths with a line break, never fail the hook)
 case "$cli" in (*'
-'*) ;; (*)
-  ( trap '' XFSZ; set -C; rm -f "$state/rewake/$name/cli.new.$$" &&
-    printf '%s\n' "$cli" > "$state/rewake/$name/cli.new.$$" &&
-    mv -f "$state/rewake/$name/cli.new.$$" "$state/rewake/$name/cli" ) >/dev/null 2>&1 ||
-    rm -f "$state/rewake/$name/cli.new.$$" 2>/dev/null || : ;;
+'*) ;; (*) printf '%s\n' "$cli" | state_replace "$state/rewake/$name/cli" || : ;;
 esac
 # this stop's key, for a hook already watching that may wake the session during this stop
-printf '%s\n' "$key" > "$run/key"
+printf '%s\n' "$key" | state_replace "$run/key" || :
 refresh=${AGENT_MAILBOX_REWAKE_REFRESH:-14400}
 refresh=${refresh#"${refresh%%[!0]*}"}
 case "$refresh" in (''|*[!0-9]*) refresh=14400 ;; esac
 { [ "${#refresh}" -le 5 ] && [ "$refresh" -ge 1 ] && [ "$refresh" -le 86400 ]; } || refresh=14400
-mine && { ! hook_old "$mp" || [ -f "$run/committed.$mp" ]; } && exit 0
+mine && { ! hook_old "$mp" || plain "$run/committed.$mp"; } && exit 0
 # tell the guard this hook is starting at this stop (it waits for the outcome, which can take a few seconds on a node
 # install's --version), and drop the outcome (a wake or a decline) of an earlier stop; keep `last` if it already names
 # this stop's key (an older hook may have committed this stop's wake between the check above and here)
-prev=$(cat "$run/last" 2>/dev/null); printf '%s\n' "$key" > "$run/start"; rm -f "$run/declined"
-[ "$prev" = "$key" ] || rm -f "$run/last"
+prev=$({ plain "$run/last" && cat -- "$run/last"; } 2>/dev/null); printf '%s\n' "$key" | state_replace "$run/start" || :; rm -f -- "$run/declined" 2>/dev/null
+[ "$prev" = "$key" ] || rm -f -- "$run/last" 2>/dev/null
 
 # Claude Code runs asyncRewake hooks in the background from 2.1.69, and (in newer versions) only in a session that is
 # interactive or has streaming input. Anywhere else (an older version that drops the key, `claude -p`, output to a file
@@ -332,16 +357,16 @@ background() {
 # a stop that a Stop hook already kept going (stop_hook_active, read above) at the prompt this hook already woke the
 # session at means Claude Code waited for it: run as an ordinary Stop hook after all, so it steps aside
 # (but not a stop the Stop guard blocked, which kept the turn going itself)
-looped() { [ "$sha" = true ] && [ "$prev" = "$key" ] && [ "$(cat "$run/blocked" 2>/dev/null)" != "$key" ]; }
+looped() { [ "$sha" = true ] && [ "$prev" = "$key" ] && [ "$({ plain "$run/blocked" && cat -- "$run/blocked"; } 2>/dev/null)" != "$key" ]; }
 cc=$(ccver); ccv=${cc%% *}; ccpid=${cc#"$ccv"}; ccpid=${ccpid# }
 case "$ccpid" in (*[!0-9]*) ccpid="" ;; esac
 if ! printf '%s\n' "$ccv" | awk -F. '{ exit !($1 > 2 || $1 == 2 && ($2 > 1 || $2 == 1 && $3 >= 69)) }' || ! background || looped
 then
   # a note for claude-watch-guard.sh (this stop's key), which then asks for a re-arm at once instead of waiting
   # (leave any already-running hook's guard state untouched if this turn's hook declined during a hand-off check)
-  mine || printf '%s\n' "$key" > "$run/declined"; exit 0
+  mine || printf '%s\n' "$key" | state_replace "$run/declined" || :; exit 0
 fi
-rm -f "$run/declined"
+rm -f "$run/declined" 2>/dev/null
 # a watcher already running for this name (one the agent started by hand) wakes the session itself; this hook starts
 # at the turn end after it exits. A stopped hook's own watcher, still finishing its last poll, isn't one: `child` names it;
 # for a run that watches one of several stores, only a watcher on that store counts (its own pid file)
@@ -350,7 +375,7 @@ rm -f "$run/declined"
 set -f; set -- $({ plain "$state/run/$name@$store.pid" && cat -- "$state/run/$name@$store.pid"; } 2>/dev/null || { plain "$state/run/$name.pid" && cat -- "$state/run/$name.pid"; } 2>/dev/null); set +f
 wp=${1:-}; [ -z "$store" ] || [ "${3:-}" = "$store" ] || wp=""
 [ $# -lt 4 ] && wt="" || { shift 3; wt="$*"; }
-case "$wp" in (''|*[!0-9]*) ;; ("$(cat "$run/child" 2>/dev/null)") ;; (*)
+case "$wp" in (''|*[!0-9]*) ;; ("$({ plain "$run/child" && cat -- "$run/child"; } 2>/dev/null)") ;; (*)
   if live "$wp" && { [ -z "$wt" ] || same_start "$(proc_started "$wp")" "$wt"; }; then
     case "$(args "$wp")" in (*agent-mailbox*watch*) exit 0 ;; esac
   fi ;;
@@ -360,10 +385,11 @@ esac
 # everywhere: some coreutils check, then create). One left by a hook that died while holding it goes after a minute,
 # and so does the folder an older version used. ceiling: two hooks clearing the same stale one at once can both get
 # in (one removes the other's fresh claim); that needs a hook killed while holding it, then two starting together
-claim() { ( set -C; : > "$run/claiming" ) 2>/dev/null; }
-unclaim() { rm -f "$run/claiming"; }
+# (anything already there is a claim that's taken: noclobber alone would open a FIFO, and wait on it)
+claim() { [ ! -e "$run/claiming" ] && [ ! -L "$run/claiming" ] && ( set -C; : > "$run/claiming" ) 2>/dev/null; }
+unclaim() { rm -f "$run/claiming" 2>/dev/null; }
 # note <name>: a note for the guard naming the latest stop's key (a hook can run on through several stops)
-note() { k=$(cat "$run/key" 2>/dev/null); printf '%s\n' "${k:-$key}" > "$run/$1"; }
+note() { k=$({ plain "$run/key" && cat -- "$run/key"; } 2>/dev/null); printf '%s\n' "${k:-$key}" | state_replace "$run/$1" || :; }
 # (held: this hook holds the mutex, from the moment it takes it until the pid file is written, so a stop in between can
 # still release it, and clear the file; cleanup's own claim would fail while it's held. ours: it took the mutex, so it
 # may have a pid file to clear; until then cleanup leaves the mutex alone, so a hook that loses the claim and exits
@@ -377,14 +403,14 @@ stop() { for k in $(pgrep -P "$1" 2>/dev/null); do stop "$k"; done; kill "$1" 2>
 # the mutex is busy, the lock stays, and reads as stale once this hook is gone. Ignore further stop signals once
 # cleanup starts so a second TERM/INT/HUP cannot re-enter cleanup while it holds the mutex or turn an EXIT pass after
 # exit 2 into exit 0)
-cleanup() { trap '' TERM INT HUP
+cleanup() { trap '' TERM INT HUP; sr_ign=1
   [ -z "$child" ] || stop "$child"; [ -z "$dog" ] || stop "$dog"
   if [ -n "$held" ] || { [ -n "$ours" ] && claim; }; then
-    [ "$(cut -d' ' -f1 "$run/pid" 2>/dev/null)" != $$ ] || rm -f "$run/pid" "$run/started"; held="" ours=""; unclaim
+    [ "$({ plain "$run/pid" && cut -d' ' -f1 -- "$run/pid"; } 2>/dev/null)" != $$ ] || rm -f -- "$run/pid" "$run/started" 2>/dev/null; held="" ours=""; unclaim
   fi; }
 # commit_wake: ignore stop signals and mark this run's commit point (both for a multi-store parent and for a later
 # turn's hook considering a hand-off) before writing notes/notice
-commit_wake() { trap '' TERM INT HUP; ( : > "$run/committed.$$" ) 2>/dev/null || :; [ -z "$commit" ] || : > "$commit"; }
+commit_wake() { trap '' TERM INT HUP; sr_ign=1; state_touch "$run/committed.$$" || :; [ -z "$commit" ] || ( : > "$commit" ) 2>/dev/null || :; }
 # takeover: stop an older live hook ($mp, verified by mine) before its commit point and wait briefly (by wall clock,
 # well under the mutex's 1-minute stale limit; a normal hand-off finishes well within the Stop guard's 15 s wait,
 # though the forced timeout path of up to 8 + 2 + 2 s after a slow --version can run past it when an old hook is stuck)
@@ -393,21 +419,21 @@ commit_wake() { trap '' TERM INT HUP; ( : > "$run/committed.$$" ) 2>/dev/null ||
 # so the session is never left without a hook (the old hook's later cleanup sees a pid file that isn't its own and
 # leaves the new lock alone).
 takeover() {
-  hook_old "$mp" && [ ! -f "$run/committed.$mp" ] || return 1
+  hook_old "$mp" && ! plain "$run/committed.$mp" || return 1
   # count $run/child only when its parent is $mp, checked before TERM, so a dead child pid reused by another
   # session's or hand-started watcher is never stopped
-  to_w=$(cat "$run/child" 2>/dev/null) to_ws=""
+  to_w=$({ plain "$run/child" && cat -- "$run/child"; } 2>/dev/null) to_ws=""
   case "$to_w" in (''|*[!0-9]*) to_w="" ;; (*)
     if [ "$(ppid "$to_w")" = "$mp" ]; then to_ws=$(proc_started "$to_w"); else to_w=""; fi ;;
   esac
   kill -TERM "$mp" 2>/dev/null
   to_end=$(( $(date +%s) + 8 ))
   while [ "$(date +%s)" -lt "$to_end" ]; do
-    [ ! -f "$run/committed.$mp" ] || return 1
+    ! plain "$run/committed.$mp" || return 1
     live "$mp" || break
     sleep 0.1 2>/dev/null || sleep 1
   done
-  [ ! -f "$run/committed.$mp" ] || return 1
+  ! plain "$run/committed.$mp" || return 1
   if [ -n "$to_w" ] && ! live "$mp" && live "$to_w" && { [ -z "$to_ws" ] || same_start "$(proc_started "$to_w")" "$to_ws"; }; then
     case "$(args "$to_w")" in (*agent-mailbox*watch*)
       to_end=$(( $(date +%s) + 2 ))
@@ -429,7 +455,7 @@ takeover() {
 }
 # (a deadline or committed file of this pid's, an earlier hook's that had it, is cleared before the traps are set, as
 # they read it as this run's: no live hook has this pid, so it needs no mutex)
-rm -f "$run/deadline.$$" "$run/committed.$$"
+rm -f "$run/deadline.$$" "$run/committed.$$" 2>/dev/null
 # (this hook's start time and epoch, taken before any takeover wait so the deadline stays well under Claude Code's
 # 86400 s timeout, recorded in run/pid and run/started below)
 hs=$(proc_started $$); start=$(date +%s)
@@ -438,7 +464,7 @@ hs=$(proc_started $$); start=$(date +%s)
 # the limit: the watchdog writes deadline.<this hook's pid>, so a deadline file an earlier run's watchdog wrote, even
 # one landing after this run started, is never read as this run's)
 trap 'trap "" TERM INT HUP
-  if [ -f "$run/deadline.$$" ]; then commit_wake; rm -f "$run/deadline.$$"; cleanup; note last
+  if plain "$run/deadline.$$"; then commit_wake; rm -f -- "$run/deadline.$$" 2>/dev/null; cleanup; note last
     printf "%s\\n" "agent-mailbox: the watcher for $name reached its daily limit; nothing to do: end this turn and a new watcher starts." >&2; exit 2; fi
   cleanup; exit 0' TERM INT HUP
 trap cleanup EXIT
@@ -452,14 +478,17 @@ fi
 # (both cleared before the unclaim: cleared after it, cleanup could remove a mutex another hook had just taken; if
 # stepping aside because the older hook committed a wake meanwhile, rewrite `last` for this stop in case the earlier
 # `rm -f "$run/last"` raced with its `note last`)
-if mine; then takeover || { [ ! -f "$run/committed.$mp" ] || note last; held="" ours=""; unclaim; exit 0; }; fi
+if mine; then takeover || { ! plain "$run/committed.$mp" || note last; held="" ours=""; unclaim; exit 0; }; fi
 # (a deadline file an older version wrote, under the shared name, is no deadline of this run's; it goes only once no
 # live hook holds the lock, as it may be that hook's; old committed markers go too)
-rm -f "$run/deadline" "$run"/committed.*
-printf '%s %s\n' $$ "$start" > "$run/started.new" && mv -f "$run/started.new" "$run/started"
+rm -f "$run/deadline" "$run"/committed.* 2>/dev/null
+printf '%s %s\n' $$ "$start" | state_replace "$run/started" || :
 # (a stop between clearing held and the unclaim, one builtin's time, leaves the mutex, which the next hook clears after
 # a minute; clearing held after the unclaim instead would let cleanup remove a mutex another hook had just taken)
-printf '%s %s %s%s\n' $$ "$sid" "${ccpid:--}" "${hs:+ $hs}" > "$run/pid.new" && mv -f "$run/pid.new" "$run/pid"; held=""; unclaim
+# (with no room for the pid file, the hook would hold no lock and each later stop would start another: it steps aside)
+printf '%s %s %s%s\n' $$ "$sid" "${ccpid:--}" "${hs:+ $hs}" | state_replace "$run/pid" ||
+  { printf '%s\n' "$key" | state_replace "$run/declined" || :; exit 0; }
+held=""; unclaim
 set -- --as "$name"; [ -z "$conf" ] || set -- --config "$conf" "$@"
 # word <text>: <text> as one shell word, quoted unless it's only characters the shell reads literally
 word() { case "$1" in (*[!A-Za-z0-9_./@%+:,-]*|'') printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")" ;; (*) printf '%s' "$1" ;; esac; }
@@ -486,28 +515,33 @@ dl=$((start + max + iv + ck))
 # (it checks every ck seconds, and sleeps only until the deadline when that's sooner, so a hang ends at the deadline)
 ( while here && live "$hook"; do
     # (the note written in a subshell: under dash a failed write would end this one before it stops the hook)
-    now=$(date +%s); [ "$now" -lt "$dl" ] || { ( : > "$run/deadline.$hook" ) 2>/dev/null; break; }
+    now=$(date +%s); [ "$now" -lt "$dl" ] || { state_touch "$run/deadline.$hook" || :; break; }
     ds=$((dl - now)); [ "$ds" -le "$ck" ] || ds=$ck; sleep "$ds"; done
   kill -TERM "$hook" 2>/dev/null ) < /dev/null > /dev/null 2>&1 &
 dog=$!
 
 # the mail it already woke the session for, kept only while it's still in the inbox (when the inbox can't be read,
 # the list is kept as it is)
-if [ -s "$run/woke" ]; then
+if plain "$run/woke" && [ -s "$run/woke" ] && state_touch "$run/list"; then
   # (in the background, so a stop can end it too)
-  ${cli_sh:+"$cli_sh"} "$cli" "$@" list > "$run/list" 2>/dev/null & child=$!; wait "$child"; lrc=$?; child=""; inbox=$(cat "$run/list")
+  ${cli_sh:+"$cli_sh"} "$cli" "$@" list > "$run/list" 2>/dev/null & child=$!; wait "$child"; lrc=$?; child=""
+  inbox=$(cat -- "$run/list" 2>/dev/null) || lrc=1
   if [ $lrc = 0 ] || [ $lrc = 3 ]; then
     inbox=$(printf '%s\n' "$inbox" | sed 's#.*/##')
-    while IFS= read -r f; do
-      [ -n "$f" ] && printf '%s\n' "$inbox" | grep -qxF -- "$f" && printf '%s\n' "$f"
-    done < "$run/woke" > "$run/woke.new"
-    mv -f "$run/woke.new" "$run/woke"
+    if plain "$run/woke"; then
+      while IFS= read -r f; do
+        [ -n "$f" ] && printf '%s\n' "$inbox" | grep -qxF -- "$f" && printf '%s\n' "$f"
+      done < "$run/woke" | state_replace "$run/woke" || :
+    fi
   fi
 fi
 # a message's file name holds only these characters (the CLI's own rule is narrower), so the list splits safely
-ex=""; [ ! -s "$run/woke" ] || while IFS= read -r f; do
-  case "$f" in (*[!A-Za-z0-9._-]*|'') ;; (*) ex="$ex --except $f" ;; esac
-done < "$run/woke" > /dev/null
+ex=""
+if plain "$run/woke" && [ -s "$run/woke" ]; then
+  while IFS= read -r f; do
+    case "$f" in (*[!A-Za-z0-9._-]*|'') ;; (*) ex="$ex --except $f" ;; esac
+  done < "$run/woke" > /dev/null
+fi
 
 while :; do
   # what's left of the day's limit
@@ -521,33 +555,35 @@ while :; do
   # store's line once, with --also, which drops none, so a store the agent adds with --also later keeps this one.
   # ceiling: an --also the agent runs before this hook's first watcher in the session still replaces it; the
   # CHANGELOG says to add stores in a session started after updating)
-  if [ -n "$legacy" ] && [ ! -s "$state/session-stores/$sid" ]; then
-    AGENT_MAILBOX_SESSION=$sid CLAUDE_CODE_SESSION_ID= ${cli_sh:+"$cli_sh"} "$cli" "$@" watch "$iv" "$left" $ex --also > "$run/out" 2>&1 &
-  else AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= ${cli_sh:+"$cli_sh"} "$cli" "$@" watch "$iv" "$left" $ex > "$run/out" 2>&1 & fi
-  child=$!; echo "$child" > "$run/child"
+  out="$run/out"; state_touch "$out" || out=/dev/null
+  if [ -n "$legacy" ] && { ! plain "$state/session-stores/$sid" || [ ! -s "$state/session-stores/$sid" ]; }; then
+    AGENT_MAILBOX_SESSION=$sid CLAUDE_CODE_SESSION_ID= ${cli_sh:+"$cli_sh"} "$cli" "$@" watch "$iv" "$left" $ex --also > "$out" 2>&1 &
+  else AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= ${cli_sh:+"$cli_sh"} "$cli" "$@" watch "$iv" "$left" $ex > "$out" 2>&1 & fi
+  child=$!; printf '%s\n' "$child" | state_replace "$run/child" || :
   wait "$child"; rc=$?; child=""
   case $rc in
     0)
       here || exit 0
       # the new files: the lines after watch's "mail for <name>:" (its output also holds any warning it printed first).
       # The store's own text, file names included, never goes into the notice: it's read as mail, by `read`
-      new=$(sed -n "/^mail for $name:\$/,\${/^mail for /d;s#.*/##p;}" "$run/out")
-      nm=$(printf '%s\n' "$new" | grep -c .); [ "$nm" = 1 ] && m="1 new message" || m="$nm new messages"
+      new=$({ plain "$out" && sed -n "/^mail for $name:\$/,\${/^mail for /d;s#.*/##p;}" < "$out"; } 2>/dev/null)
+      nm=$(printf '%s\n' "$new" | grep -c .)
+      case $nm in (0) m="" ;; (1) m=" (1 new message)" ;; (*) m=" ($nm new messages)" ;; esac
       # (commit point: ignore stop signals once the notice/record begins so a TERM/INT/HUP cannot turn exit 2 into exit 0
       # and drop the wake; a stop before this point still exits 0 with nothing recorded, so the next run wakes. Said
       # first, then recorded as woken for: KILL can't be ignored, so recording first would drop mail if killed then)
       commit_wake
       note last
-      rm -f "$run/error"; touch "$run/error.cleared"
-      printf '%s\n' "agent-mailbox: new mail for $name ($m). Read it: $(cmd) read" >&2
+      rm -f -- "$run/error" 2>/dev/null; state_touch "$run/error.cleared" || :
+      printf '%s\n' "agent-mailbox: new mail for $name$m. Read it: $(cmd) read" >&2
       # (a run for one of several stores stages its list beside its wake marker in the parent's temp folder, so hooks
       # never step on each other's pending mail and the parent records it only after passing the wake on)
-      if [ -n "$kid" ] && [ -n "$commit" ]; then printf '%s\n' "$new" > "$commit.pending"; else printf '%s\n' "$new" >> "$run/woke"; fi
+      if [ -n "$kid" ] && [ -n "$commit" ]; then printf '%s\n' "$new" > "$commit.pending"; else printf '%s\n' "$new" | state_append "$run/woke" || unsaved "$run/woke"; fi
       exit 2 ;;
     2)
       commit_wake
       note last
-      rm -f "$run/error"; touch "$run/error.cleared"
+      rm -f -- "$run/error" 2>/dev/null; state_touch "$run/error.cleared" || :
       printf '%s\n' "agent-mailbox: the watcher for $name reached its daily limit with no new mail; nothing to do: end this turn and a new watcher starts." >&2
       exit 2 ;;
   esac
@@ -557,15 +593,15 @@ while :; do
   # (the error is compared without its counts and times, so a try count or a time in it isn't a new error, while an
   # exit code or an HTTP status still is. Its text comes from the store or its host, so it never goes into the notice:
   # the notice names the command that shows it)
-  err="exit $rc: $(tail -n 3 "$run/out" | tr '\n' ' ' | LC_ALL=C tr -c '[:print:]' '?')"
+  err="exit $rc: $({ plain "$out" && tail -n 3 -- "$out"; } 2>/dev/null | tr '\n' ' ' | LC_ALL=C tr -c '[:print:]' '?')"
   ek=$(printf '%s' "$err" | sed -E 's/[0-9]+([.:][0-9]+)* ?(tries|try|ms|milliseconds?|seconds?|s|minutes?|m)([^A-Za-z]|$)/N \2\3/g')
-  if [ "$rc" -le 128 ] && [ "$ek" != "$(cat "$run/error" 2>/dev/null)" ]; then
+  if [ "$rc" -le 128 ] && [ "$ek" != "$({ plain "$run/error" && cat -- "$run/error"; } 2>/dev/null)" ]; then
     commit_wake
     note last
     printf '%s\n' "agent-mailbox: the watcher for $name can't go on (exit $rc). See why: $(cmd) agents, or the watcher's last output in $(word "$run/out"). It keeps retrying quietly; tell your human." >&2
     # (a run for one of several stores stages the error beside its wake marker in the parent's temp folder, so hooks
     # never step on each other's pending error and the parent records it only after passing the wake on)
-    if [ -n "$kid" ] && [ -n "$commit" ]; then printf '%s' "$ek" > "$commit.err"; else printf '%s' "$ek" > "$run/error"; fi
+    if [ -n "$kid" ] && [ -n "$commit" ]; then printf '%s' "$ek" > "$commit.err"; else printf '%s' "$ek" | state_replace "$run/error" || unsaved "$run/error"; fi
     exit 2
   fi
   [ $(( $(date +%s) - start )) -lt "$max" ] || { commit_wake; note last
