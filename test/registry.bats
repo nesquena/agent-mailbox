@@ -155,3 +155,63 @@ setup_file() {
   expect 1 "unknown option extra" as m1 update extra
   expect 1 "goes before the command" as m1 update --as m2
 }
+
+@test "update stops with exit 1 and leaves record and .sig unchanged when reading any kept field fails" {
+  local s="$T/upd-store" d="$T/upd-fail" awkbin="$T/upd-awk" real_awk f
+  mkdir -p "$d" "$awkbin"
+  real_awk=$(command -v awk)
+  printf '#!/bin/sh\n[ -z "${FAIL_FIELD:-}" ] || case "$*" in ("-v k=${FAIL_FIELD} "*) exit 2 ;; esac\nexec '"'%s'"' "$@"\n' "$real_awk" > "$awkbin/awk"
+  chmod +x "$awkbin/awk"
+
+  HOME="$d/home-m9" "$SH" "$CLI" setup --store "$s" --adapter dir --name m9 --human nesq >/dev/null
+  HOME="$d/home-m9" "$SH" "$CLI" init >/dev/null
+  if ssh-keygen -Y 2>&1 | grep -Eq 'ssh-keygen -Y (sign|verify)'; then
+    local k="$d/home-m9/.config/agent-mailbox/keys/m9"
+    mkdir -p "${k%/*}"
+    ssh-keygen -q -t ed25519 -N '' -C m9 -f "$k"
+    HOME="$d/home-m9" "$SH" "$CLI" register --kind assistant --about "keep me" --runs-on mac --watch "poll 1m" \
+      --env local --groups "ops dev" --key "$k.pub" >/dev/null
+  else
+    HOME="$d/home-m9" "$SH" "$CLI" register --kind assistant --about "keep me" --runs-on mac --watch "poll 1m" \
+      --env local --groups "ops dev" --no-key >/dev/null
+  fi
+
+  cp "$s/mailbox/agents/m9.md" "$d/m9.md.orig"
+  [ ! -f "$s/mailbox/agents/m9.md.sig" ] || cp "$s/mailbox/agents/m9.md.sig" "$d/m9.md.sig.orig"
+
+  for f in kind about runs_on watch status human env groups key registered; do
+    if [ "$f" = runs_on ]; then
+      run env FAIL_FIELD="$f" PATH="$awkbin:$PATH" HOME="$d/home-m9" "$SH" "$CLI" update --about changed
+    else
+      run env FAIL_FIELD="$f" PATH="$awkbin:$PATH" HOME="$d/home-m9" "$SH" "$CLI" update --runs-on box
+    fi
+    [ "$status" -eq 1 ] || fails "field $f: expected exit 1, got $status" "$output"
+    printf '%s\n' "$output" | grep -q "can't read mailbox/agents/m9\\.md, so it was not updated" ||
+      fails "field $f: unexpected error" "$output"
+    cmp -s "$d/m9.md.orig" "$s/mailbox/agents/m9.md" || fails "field $f: record changed" "$(cat "$s/mailbox/agents/m9.md")"
+    if [ -f "$d/m9.md.sig.orig" ]; then
+      cmp -s "$d/m9.md.sig.orig" "$s/mailbox/agents/m9.md.sig" || fails "field $f: .sig changed" ""
+    fi
+  done
+
+  # retiring also reads the current status to check the inbox; a failed read must stop without rewriting
+  run env FAIL_FIELD=status PATH="$awkbin:$PATH" HOME="$d/home-m9" "$SH" "$CLI" update --status retired
+  [ "$status" -eq 1 ] || fails "retire status read: expected exit 1, got $status" "$output"
+  cmp -s "$d/m9.md.orig" "$s/mailbox/agents/m9.md" || fails "retire status read: record changed" "$(cat "$s/mailbox/agents/m9.md")"
+  if [ -f "$d/m9.md.sig.orig" ]; then
+    cmp -s "$d/m9.md.sig.orig" "$s/mailbox/agents/m9.md.sig" || fails "retire status read: .sig changed" ""
+  fi
+
+  # ordinary update and a record with absent optional fields still work as before
+  run env HOME="$d/home-m9" "$SH" "$CLI" update --runs-on box
+  [ "$status" -eq 0 ] || fails "normal update failed ($status)" "$output"
+  grep -qx 'runs_on: box' "$s/mailbox/agents/m9.md"
+  grep -qx 'about: keep me' "$s/mailbox/agents/m9.md"
+
+  HOME="$d/home-m10" "$SH" "$CLI" setup --store "$s" --adapter dir --name m10 >/dev/null
+  HOME="$d/home-m10" "$SH" "$CLI" register --kind assistant --about minimal --no-key >/dev/null
+  run env HOME="$d/home-m10" "$SH" "$CLI" update --runs-on mini-box
+  [ "$status" -eq 0 ] || fails "minimal record update failed ($status)" "$output"
+  grep -qx 'runs_on: mini-box' "$s/mailbox/agents/m10.md"
+  grep -qx 'about: minimal' "$s/mailbox/agents/m10.md"
+}
