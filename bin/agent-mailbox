@@ -224,6 +224,8 @@ done
 case "${1:-help}" in
   help|-h|--help) sed -n '2,/^set -u$/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; exit 0 ;;
 esac
+# (a config path that starts with - gets a ./, so no command reads it as an option or as standard input)
+case "$CONFIG" in (-*) CONFIG=./$CONFIG ;; esac
 [ -n "$STATE" ] || die "no state folder (set AGENT_MAILBOX_STATE, XDG_STATE_HOME or HOME)"
 cfg() { [ -f "$CONFIG" ] && sed -n "s/^$1[[:space:]]*=[[:space:]]*//p" "$CONFIG" | tail -n 1; }
 # cfg_matches_store: $CONFIG's own store, root, branch and adapter (with the same defaults) name the store in use
@@ -867,9 +869,9 @@ keep_pin() { [ -n "$2" ] || die "can't work out the fingerprint of $3 (is sha256
   # (a pin that's already this fingerprint is left as it is: nothing to write, so a read-only pins folder doesn't stop it)
   ! plain "$1" || [ "$(cat -- "$1" 2>/dev/null)" != "$2" ] || return 0
   kp_t="${1%/*}/.${1##*/}.tmp.$$"; mkdir -p "${1%/*}" 2>/dev/null
-  { rm -f "$kp_t" && ( trap '' XFSZ; set -C; printf '%s\n' "$2" > "$kp_t" ) >/dev/null 2>&1 && plain "$kp_t" &&
+  { rm -f "$kp_t" 2>/dev/null && ( trap '' XFSZ; set -C; printf '%s\n' "$2" > "$kp_t" ) >/dev/null 2>&1 && plain "$kp_t" &&
     mv -f "$kp_t" "$1" 2>/dev/null; } ||
-    { rm -f "$kp_t"; die "can't record $3 ($1): check that the state folder can be written${4:+; $4}"; }; }
+    { rm -f "$kp_t" 2>/dev/null; die "can't record $3 ($1): check that the state folder can be written${4:+; $4}"; }; }
 # copy_in <to> <what> <command...>: the command's output (a message or its .sig, from the store) into <to>, a file in
 # this run's temp folder in the state folder: 0 when it's there; 1 when the source has none (the command, run again
 # with its output thrown away, exits 1, as ad_show does only for a file that isn't there). A copy that fails while its
@@ -1874,7 +1876,7 @@ verify)
   for a in "$@"; do misplaced "$a"; done; [ $# -eq 1 ] || die "usage: verify <file>"; load_adapter; ad_sync; need_store; tmp_sweep
   # by path, by path in the store, or by message file name in your own inbox (a name only, never a pattern)
   # (by name it's checked as mail to you, so a copy addressed to someone else reads misrouted, as in read)
-  f=$1 inb=""; [ -f "$f" ] || f="$AD_DIR/$1"
+  f=$1 inb=""; if [ -f "$f" ]; then case "$f" in (-*) f=./$f ;; esac; else f="$AD_DIR/$1"; fi
   if [ ! -f "$f" ]; then f=""; msg_name_raw "$1"
     ! has_glob "$MSG_NAME" || die "no such message $1 (exact names, not globs; run 'agent-mailbox list' to see names)"
     case "$1" in (*/*) ;; (*) matches "$MSG_RE" "$MSG_NAME" && { need_me; f="$M/inbox/$ME/$MSG_NAME" inb=$ME; } ;; esac
