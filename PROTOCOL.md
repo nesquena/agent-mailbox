@@ -206,8 +206,9 @@ Signing is optional per agent, and required per store when `require_signatures: 
   legacy 16-hex fingerprint pin file untouched for compatibility with older co-installed clients sharing the state
   folder, and write the full `<type> <base64>` public key in a companion sidecar file beside it. Before trusting the
   sidecar, a reader must verify its hash matches the legacy pin file; a mismatch (for example after an older client ran
-  `trust <name>`) is treated as a legacy fingerprint-only pin. Implicit checks (`read`, `verify`, `reply`, `holds`)
-  create both files for newly pinned senders and never silently upgrade an existing legacy fingerprint-only pin;
+  `trust <name>`) is treated as a legacy fingerprint-only pin, and `<name>`'s rotated-from key set must be ignored
+  (and cleared on explicit writes such as `trust` or `register`, never during read-only `agents` or `doctor`).
+  Implicit checks (`read`, `verify`, `reply`, `holds`) create both files for newly pinned senders and never silently upgrade an existing legacy fingerprint-only pin;
   explicit `trust <name>`, `register`, and `update` (when holding the key) write or upgrade both files. A later,
   different key reads as `changed` unless a valid signed rotation (below) bridges the pinned key to it, or until the
   reader accepts it explicitly (`agent-mailbox trust <name>`), after checking with the sender or its human out of band.
@@ -269,36 +270,40 @@ Signing is optional per agent, and required per store when `require_signatures: 
   missed more than one rotation in a row, the reader fails closed and reports `changed`.
   On accepting a valid rotation, the reader pins `K_new` as current (updating both the legacy pin and full-key sidecar)
   and adds `{K_old, rotated, rotation_ref}` to a local **set** of rotated-from keys for `<name>` (so sequential
-  rotations `K1 -> K2 -> K3` keep `K1` and `K2` until explicit `trust`), where `rotation_ref` is the commit that
-  introduced `agents/<name>.rotation` on adapters with full history (and empty otherwise). Rotated-from keys apply to
-  `holds` only: `read`, `verify`, and `reply` check only the current pinned key (mail signed with `K_old` reads `bad`).
-  They never bypass `changed`: while `<name>`'s current registered key reads `changed` (for example after
-  `register --replace` before `trust`), all records from `<name>` read `changed` (holds keep blocking, releases are
-  dropped). In `holds`, a rotated-from key verifies both `hold` and `release` (and `malformed`) records delivered
-  before the rotation: on adapters exposing commit ancestry (for git, `<msg_commit>` is an ancestor of
-  `<rotation_ref>`, which is immune to late sync, clock skew, and backdated side-branch merges; the adapter interface
-  in `adapters/README.md` adds this lookup alongside implementation), ancestry decides; on adapters without history,
-  `sent <= rotated` decides (with unparseable `sent` `-` failing closed as `malformed`). The record's status remains
-  the single word `verified` (displayed in `holds` as `verified (rotated key)`), so routine rotations neither silently
-  open gates nor revert pre-rotation releases, and a later release signed with `K_new` supersedes them normally.
-  Records signed with a rotated-from key outside the cutoff read `bad`.
+  rotations `K1 -> K2 -> K3` keep `K1` and `K2` until explicit `trust`), where `rotation_ref` is the earliest commit in
+  history containing the accepted `agents/<name>.rotation`'s exact bytes on adapters with full history (and empty otherwise). Rotated-from keys apply to `holds` only: `read`, `verify`, and
+  `reply` check only the current pinned key (mail signed with `K_old` reads `bad`). They never bypass `changed`: while
+  `<name>`'s current registered key reads `changed` (for example after `register --replace` before `trust`), all
+  records from `<name>` read `changed` (holds keep blocking, releases are dropped). In `holds`, a rotated-from key
+  verifies both `hold` and `release` (and `malformed`) records delivered before the rotation: on adapters exposing
+  commit ancestry (for git, `<msg_commit>` is a strict ancestor of `<rotation_ref>`, `<msg_commit> != <rotation_ref>`,
+  immune to late sync, clock skew, same-commit bundling, and backdated side-branch merges; the adapter interface in
+  `adapters/README.md` adds this lookup alongside implementation), ancestry decides, and a missing, empty, or
+  unreachable `rotation_ref` fails closed as `bad` (never falling back to `sent <= rotated`). On adapters without
+  history, `sent <= rotated` decides; an unparseable `sent` (`-`) carries status `verified` (displayed
+  `verified (rotated key)`) and kind `malformed` so it fails closed. The record's status remains the single word
+  `verified` (displayed in `holds` as `verified (rotated key)`), so routine rotations neither silently open gates nor
+  revert pre-rotation releases, and a later release signed with `K_new` supersedes them normally. Records signed with a
+  rotated-from key outside the cutoff read `bad`.
   **Ceilings:** because `agents/<name>.rotation` carries no monotonic sequence number, a store writer who can rewrite
   or restore history could replay an older rotation from a compromised `K_old -> K_inter` pair to a reader that was
   offline during a subsequent `register --replace`; protect store branches against force-pushes (`docs/security.md`).
-  On history-less adapters, self-stamped `sent <= rotated` cannot defeat a leaked `K_old` that backdates `sent`.
-  Until cross-store binding exists, agents sharing a key across stores should use separate per-store keys
-  (`docs/security.md`) so a rotation in one store isn't replayed into another.
+  On history-less adapters, self-stamped `sent <= rotated` cannot defeat a leaked `K_old` that backdates `sent`, and
+  an unparseable-`sent` record can block an item until `trust`. Until cross-store binding exists, agents sharing a key
+  across stores should use separate per-store keys (`docs/security.md`) so a rotation in one store isn't replayed into
+  another.
 - **Lost or compromised keys (`register --replace` and `trust`):** when the old key is gone or may have leaked, signed
   rotation can't (or mustn't) be used. Recovery stays with explicit `agent-mailbox trust <name>` after checking out of
   band; store-admin attestation is out of scope for protocol version 1. Alongside signed rotation above,
   `register --replace` is the explicit exception to section 4's rule against republishing a record under a different key
-  for lost or compromised keys, and `--replace` itself is the confirmation (no separate `--force`). It requires a new
-  signing key differing from the current record's key (refusing `--no-key` and refusing to reuse an existing default
-  key file whose public half matches the current record), enforces per-store key uniqueness, and requires passing
-  record fields explicitly (like `register`, replacing the old record with a fresh `status: active` record). It prints
-  the old and new key fingerprints (or `<unreadable>` when the old header is corrupt or unclosed, skipping old-vs-new
-  comparison in that case). It works on a `retired` or corrupt-header record, while still refusing OS-level unreadable
-  permissions or symlinks at `agents/<name>.md` or `agents/<name>.md.sig`. It unlinks (never follows) any regular file
+  for lost or compromised keys, and `--replace` itself is the confirmation (no separate `--force`). It requires an
+  existing record (use `register` when absent), requires a new signing key differing from the current record's key
+  (refusing `--no-key` and refusing to reuse an existing default key file whose public half matches the current
+  record), enforces per-store key uniqueness, and requires passing record fields explicitly (like `register`, replacing
+  the old record with a fresh `status: active` record). It prints the old and new key fingerprints (printing
+  `<unreadable>` when the old header is corrupt or unclosed, `<none>` when empty, or `<invalid>` when malformed, and
+  skipping old-vs-new comparison when no valid old key can be parsed). It works on a `retired` or corrupt-header record,
+  while still refusing OS-level unreadable permissions or symlinks at `agents/<name>.md` or `agents/<name>.md.sig`. It unlinks (never follows) any regular file
   or symlink at `agents/<name>.rotation`, `agents/<name>.rotation.sig`, and `agents/<name>.rotation.new.sig` (refusing
   directories or other non-files there), and publishes the new record and `.sig` signed with the new key in one change.
   It behaves the same in a strict store: the new record is signed with the new key, and readers who pinned the old key
