@@ -42,12 +42,12 @@ state="${AGENT_MAILBOX_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/agent-mailbo
 # a state file is read only when it is a regular file and not a link: a link can name a file outside the state
 # folder, and a FIFO can block the hook
 plain() { [ -f "$1" ] && [ ! -L "$1" ]; }
-# state_replace <path>: replace <path> with stdin. A link is removed first, so the write cannot land on its target;
-# any other non-file already there is left alone and the write fails
+# clear_way <path>: as in claude-rewake.sh, remove what is at <path> unless it's a regular file; a folder stays, and it fails
+clear_way() { if [ -L "$1" ] || { [ -e "$1" ] && [ ! -f "$1" ]; }; then rm -f -- "$1" 2>/dev/null; fi; }
+# state_replace <path>: replace <path> with stdin, unless a folder is there
 state_replace() ( sr_f=$1; sr_d=${sr_f%/*}; sr_t="$sr_d/.${sr_f##*/}.tmp.$$"
   trap 'rm -f -- "$sr_t" 2>/dev/null; exit 130' INT TERM HUP
-  [ ! -L "$sr_f" ] || rm -f -- "$sr_f" 2>/dev/null || exit 1
-  [ ! -e "$sr_f" ] || [ -f "$sr_f" ] || exit 1
+  clear_way "$sr_f" || exit 1
   rm -f -- "$sr_t" 2>/dev/null || exit 1
   [ ! -e "$sr_t" ] && [ ! -L "$sr_t" ] || exit 1
   ( trap '' XFSZ; set -C; cat > "$sr_t" ) 2>/dev/null && [ -f "$sr_t" ] && [ ! -L "$sr_t" ] && mv -f -- "$sr_t" "$sr_f" 2>/dev/null ||

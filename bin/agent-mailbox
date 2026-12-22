@@ -253,13 +253,13 @@ plain() { for pf; do [ -f "$pf" ] && [ ! -L "$pf" ] || return 1; done; }
 # any other non-file already there is left alone and the write fails. It runs in its own subshell, whose trap removes
 # its temp when a stop cuts the write short (watch writes its session records before it sets its own traps)
 state_replace() ( sr_f=$1; sr_d=${sr_f%/*}; sr_t="$sr_d/.${sr_f##*/}.tmp.$$"
-  trap 'rm -f -- "$sr_t"; exit 130' INT TERM HUP
-  [ ! -L "$sr_f" ] || rm -f -- "$sr_f" || exit 1
+  trap 'rm -f -- "$sr_t" 2>/dev/null; exit 130' INT TERM HUP
+  [ ! -L "$sr_f" ] || rm -f -- "$sr_f" 2>/dev/null || exit 1
   [ ! -e "$sr_f" ] || [ -f "$sr_f" ] || exit 1
-  rm -f -- "$sr_t" || exit 1
+  rm -f -- "$sr_t" 2>/dev/null || exit 1
   [ ! -e "$sr_t" ] && [ ! -L "$sr_t" ] || exit 1
-  ( trap '' XFSZ; set -C; cat > "$sr_t" ) 2>/dev/null && [ -f "$sr_t" ] && [ ! -L "$sr_t" ] && mv -f -- "$sr_t" "$sr_f" ||
-    { rm -f -- "$sr_t"; exit 1; } )
+  ( trap '' XFSZ; set -C; cat > "$sr_t" ) 2>/dev/null && [ -f "$sr_t" ] && [ ! -L "$sr_t" ] && mv -f -- "$sr_t" "$sr_f" 2>/dev/null ||
+    { rm -f -- "$sr_t" 2>/dev/null; exit 1; } )
 session_name() { [ -n "$SESSION" ] && plain "$STATE/sessions/$SESSION" && tr -d ' \n' 2>/dev/null < "$STATE/sessions/$SESSION"; }
 # session_store <config>|- [also]: record this store and name for this session, so the Claude Code hook watches it;
 # with -, that it's retired. Without also, it's the only one the session watches (any other store or name it watched
@@ -2285,7 +2285,10 @@ doctor)
       # so doctor reads it only while this store is the session's only one (another store's note isn't this one's)
       ss="$STATE/session-stores/$SESSION"; rw="$STATE/rewake/$ME/$SESSION@$STORE_ID"
       [ -d "$rw" ] || { plain "$ss" && [ -n "$({ awk -v s="$STORE_ID" 'NF >= 3 && $1 != s' < "$ss"; } 2>/dev/null)" ]; } || rw="$STATE/rewake/$ME/$SESSION"
-      if [ -d "$rw" ] && ! plain "$rw/declined"; then
+      # (the hook also steps aside while a folder is at one of its files: the same list as its own)
+      fb=""; for x in pid key start declined last started blocked child woke list out error error.cleared; do
+        [ ! -d "$rw/$x" ] || [ -L "$rw/$x" ] || { fb="$rw/$x"; break; }; done
+      if [ -d "$rw" ] && [ -z "$fb" ] && ! plain "$rw/declined"; then
         echo "info no watcher for $ME is running right now; the Claude Code plugin's hook starts one at this turn's end"
       else
         # the re-arm is the command the plugin's Stop guard prints: the config on this store and name's latest line in
@@ -2304,8 +2307,10 @@ doctor)
         also=""; [ "${ns:-0}" -lt 2 ] || also=" --also"
         printf "warn no watcher for %s is running on this store, though this session ran watch for it: new mail won't wake the session; run watch again, as a background command: %s%s --as %s watch 120 0%s\n" \
           "$ME" "$cli_sh$(word "$cli")" "${sc:+ --config $(word "$sc")}" "$ME" "$also"
-        ! plain "$rw/declined" ||
+        if [ -n "$fb" ]; then printf "warn the Claude Code plugin's hook doesn't start a watcher while a folder is at %s: move it aside\n" "$fb"
+        elif plain "$rw/declined"; then
           echo "warn the Claude Code plugin's hook didn't start a watcher at the last turn end: it runs only where Claude Code 2.1.69 or later runs it in the background; keep watch running as a background command"
+        fi
       fi
     else echo "info no watcher for $ME is running on this store"; fi
     # the health record watch keeps for the name on this store: its numbers are read only while the pid it names is the
