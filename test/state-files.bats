@@ -460,38 +460,48 @@ rewake_pty() {
   mkfifo "$d/list"
   run bounded 15 rewake_pty '{"session_id":"s-rlist"}' AGENT_MAILBOX_REWAKE_MAX=3
   rm -f "$msg"
-  woke=$(cat "$d/woke") left=$(find "$d" -name '.*.tmp.*')
+  woke=$(cat "$d/woke") left=$(find "$d" -name '.*.tmp.*') kind=other
+  # (still a FIFO if the hook blocked on it until its own time limit)
+  [ ! -f "$d/list" ] || kind=file
   rm -rf "$d" "$STATE/session-stores/s-rlist"
+  [ "$kind" = file ]
   [ "$status" -eq 2 ]
   printf '%s\n' "$output" | grep -q "daily limit"
-  ! printf '%s\n' "$output" | grep -q "new mail"
+  ! printf '%s\n' "$output" | grep -q "new mail for" || return 1
   [ "$woke" = "${msg##*/}" ]
   [ -z "$left" ]
 }
 
-@test "the rewake hook leaves /dev/null alone when its session folder goes away mid-run" {
+@test "the rewake hook says why a notice will repeat when it can't record it" {
   need_pty
-  printf 'store = %s/no-such-store\nadapter = dir\nname = alice\n' "$T" > "$T/bad4.config"
-  printf 'badcafe4 alice %s/bad4.config\n' "$T" > "$STATE/session-stores/s-gone"
-  d="$STATE/rewake/alice/s-gone@badcafe4"
-  # (the first run says the error, so the second retries quietly)
-  run bounded 25 rewake_pty '{"session_id":"s-gone"}' AGENT_MAILBOX_REWAKE_MAX=20
+  printf 'hi\n' > "$T/unkept-body"
+  "$SH" "$CLI" send alice unkept-msg "$T/unkept-body" >/dev/null 2>&1
+  msg=$(find "$T/store/mailbox/inbox/alice" -name '*-alice-unkept-msg.md')
+  printf '%s alice %s\n' "$SID" "$CFG" > "$STATE/session-stores/s-unkept"
+  d="$STATE/rewake/alice/s-unkept@$SID"; mkdir -p "$d/woke"
+  run bounded 25 rewake_pty '{"session_id":"s-unkept"}' AGENT_MAILBOX_REWAKE_MAX=20
+  rm -f "$msg"; rm -rf "$d" "$STATE/session-stores/s-unkept"
   [ "$status" -eq 2 ]
-  # an rm that notes a /dev/null it was given instead of removing it
-  mkdir -p "$T/stub-rm"; rm -f "$T/rm-null" "$d/child"
-  printf '#!/bin/sh\nfor a; do [ "$a" != /dev/null ] || { echo "$*" >> '"'%s'"'; exit 0; }; done\nexec '"'%s'"' "$@"\n' \
-    "$T/rm-null" "$(command -v rm)" > "$T/stub-rm/rm"
-  chmod +x "$T/stub-rm/rm"
-  bounded 25 rewake_pty '{"session_id":"s-gone"}' AGENT_MAILBOX_REWAKE_MAX=6 PATH="$T/stub-rm:$PATH" >/dev/null 2>&1 3>&- &
-  w=$! n=0
-  while [ ! -s "$d/child" ] && [ "$n" -lt 100 ]; do sleep 0.1; n=$((n + 1)); done
-  [ -s "$d/child" ]
-  n=0; while [ -e "$d" ] && [ "$n" -lt 20 ]; do rm -rf "$d" 2>/dev/null || true; n=$((n + 1)); done
-  [ ! -e "$d" ]
-  rc=0; wait "$w" || rc=$?
-  rm -rf "$T/stub-rm" "$STATE/session-stores/s-gone"
-  [ "$rc" -eq 2 ]
-  [ ! -e "$T/rm-null" ] || { cat "$T/rm-null"; return 1; }
+  printf '%s\n' "$output" | grep -qF "new mail for alice (1 new message)"
+  printf '%s\n' "$output" | grep -qF "can't write $d/woke (if something there isn't a file, move it aside), so this notice repeats"
+  # the same for an error, whose notice names the watcher's output only when that was kept
+  printf 'store = %s/no-such-store\nadapter = dir\nname = alice\n' "$T" > "$T/bad5.config"
+  printf 'badcafe5 alice %s/bad5.config\n' "$T" > "$STATE/session-stores/s-unkept"
+  d="$STATE/rewake/alice/s-unkept@badcafe5"; mkdir -p "$d/error" "$d/out"
+  run bounded 25 rewake_pty '{"session_id":"s-unkept"}' AGENT_MAILBOX_REWAKE_MAX=20
+  rm -rf "$d" "$STATE/session-stores/s-unkept"
+  [ "$status" -eq 2 ]
+  printf '%s\n' "$output" | grep -q "can't go on (exit [0-9]*)\. See why: .* agents\. It keeps retrying"
+  printf '%s\n' "$output" | grep -qF "can't write $d/error (if something there isn't a file, move it aside), so this notice repeats"
+}
+
+@test "watch says in its own words that the state folder can't be written" {
+  [ "$(id -u)" -ne 0 ] || skip "root ignores folder permissions"
+  mkdir "$T/ro-state"; chmod 500 "$T/ro-state"
+  run bounded 8 env AGENT_MAILBOX_STATE="$T/ro-state" AGENT_MAILBOX_SESSION=s-rostate "$SH" "$CLI" watch 1 1
+  chmod 700 "$T/ro-state"; rm -rf "$T/ro-state"
+  printf '%s\n' "$output" | grep -q "watch: can't record this watcher's pid at "
+  ! printf '%s\n' "$output" | grep -Eqi "cannot create|Permission denied" || { printf '%s\n' "$output"; return 1; }
 }
 
 @test "a stop while the rewake hook records a wake doesn't lose the record" {
@@ -597,7 +607,7 @@ rewake_pty() {
   done
   [ "$(cat "$d/last")" = p-wwake ]
   grep -q 'wake-msg\.md$' "$d/woke"
-  ! grep -q 'keep-woke' "$d/woke"
+  ! grep -q 'keep-woke' "$d/woke" || return 1
   rm -rf "$d" "$STATE/session-stores/s-wwake"
 }
 

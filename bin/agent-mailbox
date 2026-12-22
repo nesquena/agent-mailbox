@@ -2077,7 +2077,8 @@ watch)
   # command uses this config, an older reader still finds the name, and no session id names another's record.
   # ceiling: $(...) drops a trailing newline from a folder or file name in that path; the re-arm then fails, or names
   # the one without the newline
-  mkdir -p "$STATE/run" "$STATE/sessions" "$STATE/session-configs"
+  # (each write below says so itself when its folder couldn't be made)
+  mkdir -p "$STATE/run" "$STATE/sessions" "$STATE/session-configs" 2>/dev/null
   if [ -n "$SESSION" ]; then
     if [ -z "$CONFIG" ]; then c=""
     elif d=$(phys "$(dirname -- "$CONFIG")"); then c="${d%/}/$(basename -- "$CONFIG")"
