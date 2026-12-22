@@ -447,10 +447,11 @@ have_ssh() { command -v ssh-keygen >/dev/null 2>&1 && ssh-keygen -Y 2>&1 | grep 
 # a header that never closes isn't a header (PROTOCOL.md section 5): every field reads empty
 # (a NUL byte reaches awk as a carriage return, which hdr_ok and hdr_closed refuse, so every awk reads the same lines;
 # tr's own errors are dropped, as awk stops reading at the header's end)
-field() { [ ! -d "$2" ] && { LC_ALL=C tr '\000' '\015' 2>/dev/null | awk -v k="$1" 'NR == 1 && $0 != "---" { exit }
+# with a third argument it fails when it didn't reach the header's end, as when tr stops early
+field() { [ ! -d "$2" ] && { LC_ALL=C tr '\000' '\015' 2>/dev/null | awk -v k="$1" -v all="${3:-}" 'NR == 1 && $0 != "---" { exit }
   NR > 1 && $0 == "---" { closed = 1; exit }
   NR > 1 && !done { i = index($0, ":"); if (i && substr($0, 1, i - 1) == k) { v = substr($0, i + 1); sub(/^ /, "", v); done = 1 } }
-  END { if (closed && done) print v }'; } < "$2"; }
+  END { if (closed && done) print v; if (all && !closed) exit 1 }'; } < "$2"; }
 # claim <human|env|groups> <record>: that field of an agent's record when it's well formed (a name, or for groups up
 # to 16 names), else nothing: a value that isn't counts as absent (PROTOCOL.md section 4)
 claim() { cv=$(field "$1" "$2" 2>/dev/null); case "$1" in (groups) matches "$GROUPS_RE" "$cv" ;; (*) matches "$NAME_RE" "$cv" ;; esac &&
@@ -1209,16 +1210,19 @@ register|update)
     # drop them, the key and the body)
     record_ok "$ME" || die "'$ME' isn't registered yet (use 'register')"
     hdr_closed "$rec" || die "can't read the header of $(rel "$rec") (CRLF line endings, a NUL byte, or a missing opening or closing '---'): fix it in the store (LF line endings, no NUL byte, a header that opens and closes with '---'; on a git store, commit and push the fix), or restore it from the store's history, then run update again"
-    kind="${kind:-$(field kind "$rec")}"; about="${about:-$(field about "$rec")}"; runs="${runs:-$(field runs_on "$rec")}"
-    watchv="${watchv:-$(field watch "$rec")}"; [ -n "$sset" ] || status=$(field status "$rec")
+    # (a value that can't be read isn't an empty one: writing it would sign the record without it)
+    kept() { field "$1" "$rec" all || die "can't read $(rel "$rec"), so it was not updated"; }
+    [ -n "$kind" ] || kind=$(kept kind) || exit 1; [ -n "$about" ] || about=$(kept about) || exit 1
+    [ -n "$runs" ] || runs=$(kept runs_on) || exit 1; [ -n "$watchv" ] || watchv=$(kept watch) || exit 1
+    was=$(kept status) || exit 1; [ -n "$sset" ] || status=$was
     # (one not passed keeps its value, as it is; an empty one passed clears it)
-    [ -n "$hset" ] || human=$(field human "$rec"); [ -n "$eset" ] || envw=$(field env "$rec")
-    [ -n "$gset" ] || groups=$(field groups "$rec")
+    [ -n "$hset" ] || human=$(kept human) || exit 1; [ -n "$eset" ] || envw=$(kept env) || exit 1
+    [ -n "$gset" ] || groups=$(kept groups) || exit 1
   fi
   [ -z "$sset" ] || case "$status" in active|retired) ;; *) die "status is active or retired" ;; esac
   # an agent retires once its inbox is empty (PROTOCOL.md section 4): mail still waiting would no longer wake it.
   # --force retires anyway, leaving that mail unread
-  if [ "$cmd" = update ] && [ "$status" = retired ] && [ "$(field status "$rec")" != retired ] && [ -z "$force" ]; then
+  if [ "$cmd" = update ] && [ "$status" = retired ] && [ "$was" != retired ] && [ -z "$force" ]; then
     il=$(inbox_files "$ME") || exit 1; left=$(printf '%s\n' "$il" | sed -n 's#.*/##p')
     if [ -n "$left" ]; then nl=$(printf '%s\n' "$left" | grep -c .)
       shown=$(printf '%s\n' "$left" | head -n 5 | tr '\n' ' '); [ "$nl" -le 5 ] || shown="$shown(and $((nl - 5)) more) "
@@ -1231,7 +1235,7 @@ register|update)
   if [ "$cmd" = update ]; then
     # an agent holding its key never re-signs a record whose key someone else changed; without it (a machine that
     # lost its key) the record is republished as it is, and nothing is pinned below
-    pub=$(field key "$rec")
+    pub=$(kept key) || exit 1
     if [ -f "$KEY" ]; then
       own=$(own_pub)
       [ -n "$own" ] || [ -z "$pub" ] || die "can't read the public half of $KEY: restore it with 'ssh-keygen -y -f $KEY > $KEY.pub', then run update again"
@@ -1294,7 +1298,8 @@ register|update)
       fi
     done
   fi
-  when=$(field registered "$rec" 2>/dev/null); [ -n "$when" ] || when=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  when=""; [ "$cmd" != update ] || when=$(kept registered) || exit 1
+  [ -n "$when" ] || when=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   no_link "$rec"; no_link "$M/inbox/$ME/.keep"
   mkdir -p "$M/agents" || die "can't create $(rel "$M/agents")"
   # (human, env and groups are written only when set)
