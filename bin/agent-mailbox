@@ -1295,10 +1295,16 @@ register|update)
 }" "$status" "$pub" "$when")
   # update keeps what it doesn't manage (PROTOCOL.md section 2): every other header line, and the text below the
   # header. A field it manages appears once, with its value: a second copy (a key: planted after the agent's own) is
-  # dropped, never signed (update has already refused a record whose header doesn't open and close with LF '---')
+  # dropped, never signed (update has already refused a record whose header doesn't open and close with LF '---';
+  # a NUL byte in the body reaches awk as a carriage return, as in field, so every awk rewrites the same bytes)
   # (human, env and groups appear only while set: clearing one removes its line)
-  if [ "$cmd" = update ] && kept=$(F_name=$ME F_kind=$kind F_about=$about F_runs_on=$runs F_watch=$watchv \
-      F_status=$status F_key=$pub F_registered=$when F_human=$human F_env=$envw F_groups=$groups awk '
+  # (each step's failure stops the command here, before anything is written: a cut-off copy would be signed as the record)
+  if [ "$cmd" = update ]; then
+    rec_raw=$(LC_ALL=C tr '\000' '\015' < "$rec") || die "can't read $(rel "$rec"), so it was not updated"
+    # (the last line, a marker that comes out as it went in, shows that awk was given all of it)
+    record_text=$(printf '%s\nend of %s\n' "$rec_raw" "$$" | F_name=$ME F_kind=$kind F_about=$about \
+      F_runs_on=$runs F_watch=$watchv F_status=$status F_key=$pub F_registered=$when F_human=$human F_env=$envw \
+      F_groups=$groups awk '
       BEGIN { split("name kind about runs_on watch status key registered human env groups", k, " ")
               for (i in k) known[k[i]] = 1; opt["human"] = opt["env"] = opt["groups"] = 1 }
       function out(f) { if (!(f in opt) || ENVIRON["F_" f] != "") print f ": " ENVIRON["F_" f] }
@@ -1308,7 +1314,11 @@ register|update)
       !closed { f = $0; sub(/:.*/, "", f)
                 if ((f in known) && index($0, ":")) { if (!(f in done)) out(f); done[f] = 1; next } }
       { print }
-      END { if (!closed) exit 2 }' < "$rec"); then record_text=$kept; fi
+      END { if (!closed) exit 2 }') && [ "$record_text" != "${record_text%"
+end of $$"}" ] || die "can't rewrite $(rel "$rec"), so it was not updated"
+    record_text=${record_text%"
+end of $$"}
+  fi
   paths="$ROOT/agents/$ME.md"
   [ -z "$newkey" ] || one_line key "$newkey"
   had_inb="" had_keep=""
