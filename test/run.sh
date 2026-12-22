@@ -11610,6 +11610,11 @@ R="$W/home-wa1/.local/state/agent-mailbox/run"
 # sleep before it exits)
 wpid() { i=0; while [ ! -s "$R/wa1.pid" ] && kill -0 "$1" 2>/dev/null && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done
   wp=$(cut -d' ' -f1 "$R/wa1.pid" 2>/dev/null); }
+# took <job> <pid>: the same once a watcher other than <pid> has written both pid files: the name's, then the one for the
+# name on this store ($sid), so a check that reads the second right after the first changed could come too early
+took() { i=0; while wp=$(cut -d' ' -f1 "$R/wa1.pid" 2>/dev/null)
+    { [ -z "$wp" ] || [ "$wp" = "$2" ] || [ "$(cut -d' ' -f1 "$R/wa1@$sid.pid" 2>/dev/null)" != "$wp" ]; } &&
+      kill -0 "$1" 2>/dev/null && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done; }
 stopw() { [ -n "$1" ] || return 0; kill "$1" 2>/dev/null; i=0; while kill -0 "$1" 2>/dev/null && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done; }
 # gone <job>: note the job as ended once it is (up to 2 s, after its watcher was stopped), so the cleanup at the end
 # signals only jobs not seen to end: an ended job's pid, reaped, may belong to another process by then
@@ -11619,8 +11624,7 @@ rm -f "$R"/wa1*.pid; as wa1 watch 1 30 >/dev/null 2>&1 & j1=$!; wpid "$j1"; p1=$
 [ -n "$p1" ] || { no "the first watcher never started (no pid file), so the checks after it aren't what they say" "job $j1"; kill_tree "$j1"; gone "$j1"; }
 # a second watcher, while the first runs, says so (naming the first), and starts anyway, writing its own pid to both files
 as wa1 watch 1 30 > "$T/w2.out" 2>&1 & j2=$!
-i=0; while [ "$(cut -d' ' -f1 "$R/wa1.pid")" = "$p1" ] && kill -0 "$j2" 2>/dev/null && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done
-p2=$(cut -d' ' -f1 "$R/wa1.pid")
+took "$j2" "$p1"; p2=$wp
 grep -q "watch: another watcher for wa1 is running (pid $p1); both wake on the same mail: stop this one, or pid $p1 unless the Claude Code plugin's hook started it" "$T/w2.out" &&
   ok "a second watch for the name, while the first runs, warns, naming the first" || no "a second watch didn't warn" "$(cat "$T/w2.out")"
 [ -n "$p2" ] && [ "$p2" != "$p1" ] && kill -0 "$p2" 2>/dev/null && [ "$(cut -d' ' -f1 "$R/wa1@$sid.pid")" = "$p2" ] &&
@@ -11729,8 +11733,7 @@ stopw "$p6"; gone "$j6"
 rm -f "$R"/wa1*.pid; as wa1 watch 1 60 >/dev/null 2>&1 & j7=$!; wpid "$j7"; p7=$wp
 l7=$(cat "$R/wa1.pid" 2>/dev/null)
 as wa1 watch 1 60 >/dev/null 2>&1 & j8=$!
-i=0; while i_p=$(cut -d' ' -f1 "$R/wa1.pid" 2>/dev/null); { [ -z "$i_p" ] || [ "$i_p" = "$p7" ]; } && kill -0 "$j8" 2>/dev/null && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done
-p8=$(cut -d' ' -f1 "$R/wa1.pid" 2>/dev/null)
+took "$j8" "$p7"; p8=$wp
 stopw "$p8"; gone "$j8"
 doc=$(as wa1 doctor 2>&1)
 # (exclude the still-running first watcher's own live health-record temp, which rec_put creates on every 1 s poll)
@@ -11770,11 +11773,9 @@ tmp9=$(find "$R" -name '*.tmp.*' ! -name ".wa1@$sid.health.tmp.$p7" 2>/dev/null)
 # if a third watcher takes over before the second exits, the second's exit leaves the third untouched
 [ -s "$R/wa1.pid" ] || { printf '%s\n' "$l7" > "$R/wa1.pid"; printf '%s\n' "$l7" > "$R/wa1@$sid.pid"; }
 as wa1 watch 1 60 >/dev/null 2>&1 & j10=$!
-i=0; while i_p=$(cut -d' ' -f1 "$R/wa1.pid" 2>/dev/null); { [ -z "$i_p" ] || [ "$i_p" = "$p7" ]; } && kill -0 "$j10" 2>/dev/null && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done
-p10=$(cut -d' ' -f1 "$R/wa1.pid" 2>/dev/null)
+took "$j10" "$p7"; p10=$wp
 as wa1 watch 1 60 >/dev/null 2>&1 & j11=$!
-i=0; while i_p=$(cut -d' ' -f1 "$R/wa1.pid" 2>/dev/null); { [ -z "$i_p" ] || [ "$i_p" = "$p10" ]; } && kill -0 "$j11" 2>/dev/null && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done
-p11=$(cut -d' ' -f1 "$R/wa1.pid" 2>/dev/null)
+took "$j11" "$p10"; p11=$wp
 l11=$(cat "$R/wa1.pid" 2>/dev/null)
 stopw "$p10"; gone "$j10"
 [ -n "$p11" ] && [ "$p11" != "$p10" ] && [ "$p11" != "$p7" ] &&
