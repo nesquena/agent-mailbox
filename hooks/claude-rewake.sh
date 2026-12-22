@@ -532,9 +532,12 @@ if plain "$run/woke" && [ -s "$run/woke" ]; then
   fi
 fi
 # a message's file name holds only these characters (the CLI's own rule is narrower), so the list splits safely
-ex=""; ! plain "$run/woke" || [ ! -s "$run/woke" ] || while IFS= read -r f; do
-  case "$f" in (*[!A-Za-z0-9._-]*|'') ;; (*) ex="$ex --except $f" ;; esac
-done < "$run/woke" > /dev/null
+ex=""
+if plain "$run/woke" && [ -s "$run/woke" ]; then
+  while IFS= read -r f; do
+    case "$f" in (*[!A-Za-z0-9._-]*|'') ;; (*) ex="$ex --except $f" ;; esac
+  done < "$run/woke" > /dev/null
+fi
 
 while :; do
   # what's left of the day's limit
