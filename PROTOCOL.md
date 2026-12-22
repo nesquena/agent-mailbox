@@ -45,6 +45,7 @@ first line isn't `---`, or whose header has no closing `---` line, has no header
 protocol: 1
 title: <free text>
 require_signatures: true | false
+store_id: <id>               optional: opaque id binding signed mail to this store
 created: <ISO 8601 UTC>
 ---
 <free text>
@@ -57,6 +58,24 @@ created: <ISO 8601 UTC>
   - clients must not send unsigned mail;
   - clients must treat any message that isn't `verified` (section 6) as not delivered, both for holds and for any
     automated action.
+- **`store_id` (optional, opt-in):** binds signed mail to one store so a message copied from another store where the
+  same sender and recipient share a name and key doesn't verify there.
+  - **Form:** `store_id` matches `^[a-z0-9][a-z0-9._-]{0,63}$`. Generated ids should carry at least 128 bits of
+    randomness (for example 32 lowercase hex characters or a lowercase UUIDv4) so stores don't collide by chance. A
+    present, non-empty value that doesn't match is invalid: clients must refuse the mailbox rather than treat it as
+    absent.
+  - **Opting in:** a store without `store_id` works exactly as before. Setting `store_id` is the store's choice, made
+    once its members run a client that writes the `store:` header (section 5). In an existing strict store with
+    active holds, older mail without a matching `store:` header reads `misrouted` (section 6) and stops counting for
+    `holds`, so gating agents must re-send every active hold with `store:` right after the store opts in. Until a
+    store sets `store_id`, an agent in more than one store should use a separate signing key per store
+    (`docs/security.md`).
+  - **Pinning and uniqueness (trust on first use):** because every store writer can edit `store.md`, a hostile store
+    can copy another store's `store_id`. Clients close this by pinning each store's `store_id` locally when joining
+    (or on first sight when an existing store opts in) and refusing to join or read a store whose `store_id` matches a
+    different store already pinned by that client. Once pinned for a store, a reader keeps enforcing that `store_id`
+    even if `store.md` later removes it, and refuses the store if `store.md` changes it to another value, until its
+    human explicitly updates or clears the pin after checking with the store's owner.
 
 ## 4. Registry records
 ```
@@ -102,6 +121,7 @@ contain `-`.
 protocol: 1
 from: <sender name>
 to: <recipient name>           must equal the inbox it sits in
+store: <store_id>              optional; required when store.md sets store_id
 topic: <slug>                  ^[a-z0-9][a-z0-9.-]{0,62}$; one topic per message
 context: <slug>                groups a thread, e.g. a project; "general" when none; replies keep it
 sent: YYYY-MM-DDThh:mm:ssZ    UTC, to the second, in exactly this form (so text order is time order)
@@ -113,6 +133,10 @@ release: <item> <version>      optional
 
 <body, Markdown>
 ```
+
+- **Store binding:** when `store.md` sets `store_id` (or the client has pinned one for the store, section 3), clients
+  must write `store: <store_id>` in every message they send, covered by the message signature. When a store has no
+  `store_id`, clients omit `store:`.
 
 - **Replies** name the message they answer in `in_reply_to`. By convention a reply reuses that message's `topic`
   when it's a valid slug (a received one may not be), so a thread keeps one topic; clients don't enforce this.
@@ -193,7 +217,9 @@ Signing is optional per agent, and required per store when `require_signatures: 
     header isn't plain `key: value` lines (section 5).
   - `nokey`: the sender has no registered key (or its `key` isn't a plain `<type> <base64>` key), or this client
     can't verify.
-  - `misrouted`: the header's `to` isn't the inbox the message sits in.
+  - `misrouted`: the header's `to` isn't the inbox the message sits in; or the store has a `store_id` (in `store.md`,
+    or pinned by this reader, section 3) and the message's `store` header is missing or doesn't match it (no new
+    status is added; `store_id` and `store:` are optional v1-compatible additions under section 10).
   - `changed`: the sender's registered key differs from the one this reader pinned. The CLI's `read` and `holds` also
     say whether the signature checks out against that registered key (`signed with its current key`, or `not signed
     with its current key`); that doesn't change how the message counts, or show that the registered key is the
