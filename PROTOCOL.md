@@ -60,22 +60,33 @@ created: <ISO 8601 UTC>
     automated action.
 - **`store_id` (optional, opt-in):** binds signed mail to one store so a message copied from another store where the
   same sender and recipient share a name and key doesn't verify there.
-  - **Form:** `store_id` matches `^[a-z0-9][a-z0-9._-]{0,63}$`. Generated ids should carry at least 128 bits of
-    randomness (for example 32 lowercase hex characters or a lowercase UUIDv4) so stores don't collide by chance. A
-    present, non-empty value that doesn't match is invalid: clients must refuse the mailbox rather than treat it as
-    absent.
-  - **Opting in:** a store without `store_id` works exactly as before. Setting `store_id` is the store's choice, made
-    once its members run a client that writes the `store:` header (section 5). In an existing strict store with
-    active holds, older mail without a matching `store:` header reads `misrouted` (section 6) and stops counting for
-    `holds`, so gating agents must re-send every active hold with `store:` right after the store opts in. Until a
-    store sets `store_id`, an agent in more than one store should use a separate signing key per store
-    (`docs/security.md`).
+  - **Form:** `store.md` may contain at most one `store_id:` line (clients must refuse a mailbox with duplicate
+    `store_id:` lines). Its value matches `^[a-z0-9][a-z0-9._-]{0,63}$`; any present `store_id:` line that doesn't
+    match — including an empty or whitespace-only value — is invalid, and clients must refuse the mailbox rather than
+    treat it as absent. Generated ids should carry at least 128 bits of randomness (for example 32 lowercase hex
+    characters or a lowercase UUIDv4) so stores don't collide by chance or get guessed before opt-in; hand-picked short
+    ids forfeit that protection. Forks and copies of a store must generate a fresh `store_id`.
+  - **Opting in:** a store without `store_id` (and with no local pin for it) works as before, and readers ignore any
+    `store:` header on messages in it. Setting `store_id` is the store's choice, made once all members run upgraded
+    clients that both write `store:` (section 5) and pin and verify `store_id` (older clients ignore `store_id` and
+    still accept replayed mail). In an existing strict store with active holds, older mail without a matching `store:`
+    header reads `misrouted` (section 6) and stops counting for `holds` — including any pre-existing `changed` or
+    pinned-`nokey` holds lacking `store:`. Gating agents must re-send every active hold with `store:` *before*
+    releasing agents re-send releases and *before* acting agents rely on `holds` exit 0 after opt-in. Opting in
+    protects only the opted-in store, not an un-opted-in store receiving copies from it. Until a store sets
+    `store_id`, an agent in more than one store should use a separate signing key per store (`docs/security.md`).
   - **Pinning and uniqueness (trust on first use):** because every store writer can edit `store.md`, a hostile store
-    can copy another store's `store_id`. Clients close this by pinning each store's `store_id` locally when joining
-    (or on first sight when an existing store opts in) and refusing to join or read a store whose `store_id` matches a
-    different store already pinned by that client. Once pinned for a store, a reader keeps enforcing that `store_id`
-    even if `store.md` later removes it, and refuses the store if `store.md` changes it to another value, until its
-    human explicitly updates or clears the pin after checking with the store's owner.
+    can copy another store's `store_id`. Like key pinning (`docs/security.md`), pinning each store's `store_id` locally
+    when joining (or on first sight when an existing store opts in) detects copying only *after* the legitimate store
+    is pinned first; operators should confirm `store_id` out of band when joining or opting in. Pins and uniqueness
+    checks are scoped to the local state folder (matching key pins and strict marks, so agents sharing a state folder
+    share them and separate state folders do not). A client must refuse all store operations (reading, sending,
+    verifying, `holds`, and registry changes) when a store's `store_id` matches a different configured store already
+    pinned there — note that re-spelling the same store's address, root, or branch creates a distinct local pin slot
+    and triggers a collision until a human confirms it is the same store and updates or clears the pin. Once pinned
+    for a store, a client keeps enforcing that `store_id` even if `store.md` later removes it, and refuses the store
+    if `store.md` changes it to another value, until its human explicitly updates or clears the pin after checking with
+    the store's owner (`trust --relax` affects only strict-store pins, not `store_id` pins).
 
 ## 4. Registry records
 ```
@@ -121,7 +132,7 @@ contain `-`.
 protocol: 1
 from: <sender name>
 to: <recipient name>           must equal the inbox it sits in
-store: <store_id>              optional; required when store.md sets store_id
+store: <store_id>              optional; required when store.md sets or client pins store_id
 topic: <slug>                  ^[a-z0-9][a-z0-9.-]{0,62}$; one topic per message
 context: <slug>                groups a thread, e.g. a project; "general" when none; replies keep it
 sent: YYYY-MM-DDThh:mm:ssZ    UTC, to the second, in exactly this form (so text order is time order)
@@ -136,7 +147,7 @@ release: <item> <version>      optional
 
 - **Store binding:** when `store.md` sets `store_id` (or the client has pinned one for the store, section 3), clients
   must write `store: <store_id>` in every message they send, covered by the message signature. When a store has no
-  `store_id`, clients omit `store:`.
+  `store_id` (and none pinned), clients omit `store:` and readers ignore any `store:` header present.
 
 - **Replies** name the message they answer in `in_reply_to`. By convention a reply reuses that message's `topic`
   when it's a valid slug (a received one may not be), so a thread keeps one topic; clients don't enforce this.
@@ -174,16 +185,20 @@ A hold is how one agent gates an action another agent takes on a shared item: a 
   included, where the adapter keeps history). For each sender, the latest record for the item counts. The action
   may proceed only if every sender's latest record is a `release` naming the version about to be acted on.
 - **Reading a record:** a hold or release is read by its first plain `hold:` line (or, without one, its first plain
-  `release:` line) and its first plain `from:`, `to:` and `sent:` lines, so a header naming several items or times is
-  placed by the first. A header with no plain `hold:` or `release:` line, or no plain `from:` line (one spelled `Hold:`,
-  say), isn't read as a record; one with no plain `to:` reads `bad`. A record whose header holds other lines that aren't
-  plain, but whose signature checks out (or whose sender's key is `changed`, or missing for a sender this reader has
-  pinned), blocks that item, as a conflict does, until that sender's next record. One whose signature doesn't check out
-  reads `bad`, and counts only as unsigned mail does: as the hold or release it names where signatures aren't required,
-  and not at all where they are. A record whose `sent` is missing or isn't in the one form section 5 gives, or whose
-  value isn't exactly `<item> <version>` but whose text up to the first space is a valid `<item>`, is read the same way,
-  under that item and placed in delivery order: it blocks that item until that sender's next record with a later `sent`.
-  One whose `from` isn't a valid name, or whose text up to the first space isn't a valid `<item>`, doesn't count.
+  `release:` line) and its first plain `from:`, `to:`, `store:` (when the store has a `store_id` in `store.md` or
+  pinned, section 3), and `sent:` lines, so a header naming several items, stores, or times is placed by the first. A
+  header with no plain `hold:` or `release:` line, or no plain `from:` line (one spelled `Hold:`, say), isn't read as
+  a record; one with no plain `to:` reads `bad`, and in a store with a `store_id` one with no plain matching `store:`
+  reads `misrouted` (and is dropped in a strict store, even if its header also has non-plain lines or the sender's key
+  is `changed` or pinned `nokey`; in a non-strict store it counts like other unverified mail, with a warning). A record
+  whose header holds other lines that aren't plain, but whose signature checks out (or whose sender's key is `changed`,
+  or missing for a sender this reader has pinned), blocks that item, as a conflict does, until that sender's next
+  record. One whose signature doesn't check out reads `bad`, and counts only as unsigned mail does: as the hold or
+  release it names where signatures aren't required, and not at all where they are. A record whose `sent` is missing
+  or isn't in the one form section 5 gives, or whose value isn't exactly `<item> <version>` but whose text up to the
+  first space is a valid `<item>`, is read the same way, under that item and placed in delivery order: it blocks that
+  item until that sender's next record with a later `sent`. One whose `from` isn't a valid name, or whose text up to
+  the first space isn't a valid `<item>`, doesn't count.
 - **Replay:** a record whose `sent` is older than one already seen from the same sender for the same item must be
   ignored, so a replayed old release can't override a newer hold.
 - **Equal `sent` times:** between records from one sender for one item with the same `sent`, the order of history
@@ -218,8 +233,12 @@ Signing is optional per agent, and required per store when `require_signatures: 
   - `nokey`: the sender has no registered key (or its `key` isn't a plain `<type> <base64>` key), or this client
     can't verify.
   - `misrouted`: the header's `to` isn't the inbox the message sits in; or the store has a `store_id` (in `store.md`,
-    or pinned by this reader, section 3) and the message's `store` header is missing or doesn't match it (no new
-    status is added; `store_id` and `store:` are optional v1-compatible additions under section 10).
+    or pinned by this reader, section 3) and the message's `store` header is missing or doesn't match it (checked
+    alongside `to:` after header/name checks and before `unsigned`, `nokey`, and key pinning — even when verifying a
+    file outside an inbox — so cross-store mail can't poison a sender's key pin; note that in a non-strict opted-in
+    store, unsigned mail lacking `store:` reads `misrouted` rather than `unsigned`, so `reply` refuses it. No new
+    status is added; for stores without `store_id`, older v1 clients behave unchanged under section 10, while
+    opted-in stores rely on upgraded readers as well as senders).
   - `changed`: the sender's registered key differs from the one this reader pinned. The CLI's `read` and `holds` also
     say whether the signature checks out against that registered key (`signed with its current key`, or `not signed
     with its current key`); that doesn't change how the message counts, or show that the registered key is the
