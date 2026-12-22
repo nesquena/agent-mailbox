@@ -1,0 +1,1 @@
+- **Stale temp cleanup no longer skips entries owned by unreaped zombie processes.** `tmp_sweep` now uses `proc_live` after `kill -0` succeeds, so hour-old `tmp.*.<pid>` entries left by an exited, unreaped run are removed instead of kept until the process is reaped; live processes (including other users' processes where `kill -0` returns `EPERM`) are still kept.
