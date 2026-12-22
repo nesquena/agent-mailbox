@@ -11380,7 +11380,7 @@ EOF
   expect "and dw2's unsigned-consumed message is gone under group TERM" 3 "no mail for dw2" as dw2 list
   # 4k. consume under group TERM, INT and HUP at three mid- and post-loop points: .sig rm (after 1st .md is unlinked),
   # 2nd message's .md rm (after 1st message is gone), and later_drop's rm (after the removal loop); the shim removes
-  # the pid file only after kill succeeds, so a pid file left behind means no signal was sent
+  # the pid file only after kill succeeds, so a pid file left behind means no signal was sent or the signal killed this stand-in too
   cat > "$T/rmpg-con/rm" <<EOF
 #!/bin/sh
 for a in "\$@"; do
@@ -11478,9 +11478,10 @@ EOF
 chmod +x "$T/rmbin-con/rm"
 _dpid_perl=""
 command -v perl >/dev/null 2>&1 && _dpid_perl=1
+_sig_ignored() { "$SH" -c 'trap "exit 99" "$1"; kill -"$1" "$$" 2>/dev/null; exit 0' x "$1"; [ $? -ne 99 ]; }
 for _ks in TERM INT HUP; do
-  if [ "$_ks" != TERM ] && [ -z "$_dpid_perl" ]; then
-    sk "dir: PID-only $_ks consume signal checks (no perl to reset inherited signal disposition)"
+  if [ "$_ks" != TERM ] && [ -z "$_dpid_perl" ] && _sig_ignored "$_ks"; then
+    sk "dir: PID-only $_ks consume signal checks ($_ks is ignored and no perl to reset it)"
     continue
   fi
   case "$_ks" in (TERM) _kl=term ;; (INT) _kl=int ;; (HUP) _kl=hup ;; esac
@@ -11604,12 +11605,13 @@ T="$W/onewatch"; mkdir -p "$T/store" "$T/store2"
 as wa1 setup --store "$T/store" --adapter dir --name wa1 >/dev/null; as wa1 init >/dev/null
 as wa1 register --kind t --about t --no-key >/dev/null 2>&1
 R="$W/home-wa1/.local/state/agent-mailbox/run"
-# wpid <job>: wp is the pid a watcher wrote to the name's pid file, once it has (up to 60 s, or until its job has
-# ended: run in this shell, not in $(...), whose subshell can't reap the job, so an ended one would still answer
-# kill -0); stopw <pid>: stop it, and wait (every watcher here has a short max: a stopped watcher waits out its current
-# sleep before it exits)
-wpid() { i=0; while [ ! -s "$R/wa1.pid" ] && kill -0 "$1" 2>/dev/null && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done
-  wp=$(cut -d' ' -f1 "$R/wa1.pid" 2>/dev/null); }
+# wpid <job>: wp is the pid a watcher wrote to both pid files (wa1.pid and wa1@$ws.pid), once it has (up to 60 s, or
+# until its job has ended: run in this shell, not in $(...), whose subshell can't reap the job, so an ended one would
+# still answer kill -0); stopw <pid>: stop it, and wait (every watcher here has a short max: a stopped watcher waits
+# out its current sleep before it exits)
+wpid() { i=0; while wp=$(cut -d' ' -f1 "$R/wa1.pid" 2>/dev/null) ws=$(cut -d' ' -f3 "$R/wa1.pid" 2>/dev/null)
+    { [ -z "$wp" ] || [ -z "$ws" ] || [ "$(cut -d' ' -f1 "$R/wa1@$ws.pid" 2>/dev/null)" != "$wp" ]; } &&
+      kill -0 "$1" 2>/dev/null && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done; }
 # took <job> <pid>: the same once a watcher other than <pid> has written both pid files: the name's, then the one for the
 # name on this store ($sid), so a check that reads the second right after the first changed could come too early
 took() { i=0; while wp=$(cut -d' ' -f1 "$R/wa1.pid" 2>/dev/null)
@@ -11750,7 +11752,8 @@ tmp8=$(find "$R" -name '*.tmp.*' ! -name ".wa1@$sid.health.tmp.$p7" 2>/dev/null)
 # them missing, so INT is still tested on its own)
 [ -s "$R/wa1.pid" ] || { printf '%s\n' "$l7" > "$R/wa1.pid"; printf '%s\n' "$l7" > "$R/wa1@$sid.pid"; }
 rm -f "$T/p9"
-( i=0; while i_p=$(cut -d' ' -f1 "$R/wa1.pid" 2>/dev/null); [ -z "$i_p" ] || [ "$i_p" = "$p7" ]; do
+( i=0; while i_p=$(cut -d' ' -f1 "$R/wa1.pid" 2>/dev/null)
+    [ -z "$i_p" ] || [ "$i_p" = "$p7" ] || [ "$(cut -d' ' -f1 "$R/wa1@$sid.pid" 2>/dev/null)" != "$i_p" ]; do
     [ $i -lt 600 ] || exit 1; sleep 0.1; i=$((i+1)); done
   echo "$i_p" > "$T/p9"; kill -INT "$i_p" 2>/dev/null ) & j9=$!
 if command -v perl >/dev/null 2>&1; then
