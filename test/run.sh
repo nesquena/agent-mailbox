@@ -12888,10 +12888,10 @@ else
   out=$(as ub verify "$f" 2>&1); rc=$?
   chmod 700 "$pdir_ub"
   [ "$rc" = 1 ] && [ "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" = 1 ] &&
-    printf '%s\n' "$out" | grep -q "^agent-mailbox: can't record ua's key (" &&
+    printf '%s\n' "$out" | grep -q "^agent-mailbox: can't record ua's key (.*): check that the state folder can be written and searched\$" &&
     ! printf '%s\n' "$out" | grep -Eq "rm:|Permission denied" &&
     ok "keep_pin with an unsearchable pins folder (0600) prints only its own error, no raw rm noise" ||
-    no "keep_pin with 0600 pins folder leaked raw rm output or wrong exit (exit $rc)" "$out"
+    no "keep_pin with 0600 pins folder leaked raw rm output or wrong message/exit (exit $rc)" "$out"
   as ub verify "$f" >/dev/null 2>&1
   # a config that can't be read says so, naming the file, rather than reading as one with nothing set
   chmod 000 "$W/home-ub/.config/agent-mailbox/config"
@@ -12940,6 +12940,15 @@ for dc in - -c; do
     ok "setup --config $dc writes a file with that name" || no "setup --config $dc didn't write it (exit $rc)" "$out"
 done
 rm -rf "$T/dashcfg"
+# register --key with a relative file name starting with a dash (-k.pub) works like ./-k.pub
+mkdir -p "$T/dashkey"
+as ud setup --store "$T/store" --adapter dir --name ud >/dev/null 2>&1
+ssh-keygen -q -t ed25519 -N '' -C ud -f "$T/dashkey/-k"
+out=$(in_dir "$T/dashkey" sh -c 'HOME="$1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$2" "$3" register --kind t --about t --key -k.pub </dev/null' sh "$W/home-ud" "$SH" "$CLI" 2>&1); rc=$?
+[ "$rc" = 0 ] && grep -q '^key: ssh-ed25519 ' "$A/ud.md" 2>/dev/null &&
+  ok "register --key -k.pub registers a leading-dash key path" ||
+  no "register --key -k.pub failed (exit $rc)" "$out"
+rm -rf "$T/dashkey" "$A/ud.md" "$A/ud.md.sig" "$I/ud"
 chmod -R u+rwX "$T/store" 2>/dev/null
 # in agents / agents --names only, a non-file entry at <name>.md (folder, FIFO, or link to either) is skipped with a
 # warning on stderr so the rest still list, while a dangling link still stops the listing and single-agent commands stop
