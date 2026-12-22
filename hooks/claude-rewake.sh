@@ -76,17 +76,12 @@ state_replace() ( sr_f=$1 sr_r=${2:-}; sr_d=${sr_f%/*}; sr_t="$sr_d/.${sr_f##*/}
   ( trap '' XFSZ; set -C; cat > "$sr_t" ) 2>/dev/null && [ -f "$sr_t" ] && [ ! -L "$sr_t" ] &&
     { [ -z "$sr_r" ] || touch -r "$sr_r" "$sr_t" 2>/dev/null || :; } &&
     mv -f -- "$sr_t" "$sr_f" 2>/dev/null || { rm -f -- "$sr_t" 2>/dev/null; exit 1; } )
-# state_append <path>: append stdin to <path>, removing a link first (without reading its target) and leaving any other
-# non-file alone
-state_append() ( sa_f=$1; sa_d=${sa_f%/*}; sa_t="$sa_d/.${sa_f##*/}.tmp.$$"
-  [ -n "$sr_ign" ] || trap 'rm -f -- "$sa_t" 2>/dev/null; exit 130' INT TERM HUP
+# state_append <path>: append stdin to <path> in place, so two hooks appending at once both keep their lines. A link is
+# removed first and any other non-file left alone, as in state_replace
+state_append() ( sa_f=$1
   [ ! -L "$sa_f" ] || rm -f -- "$sa_f" 2>/dev/null || exit 1
   [ ! -e "$sa_f" ] || [ -f "$sa_f" ] || exit 1
-  rm -f -- "$sa_t" 2>/dev/null || exit 1
-  [ ! -e "$sa_t" ] && [ ! -L "$sa_t" ] || exit 1
-  ( trap '' XFSZ; set -C; { if [ -f "$sa_f" ] && [ ! -L "$sa_f" ]; then cat -- "$sa_f"; fi; cat; } > "$sa_t" ) 2>/dev/null &&
-    [ -f "$sa_t" ] && [ ! -L "$sa_t" ] && mv -f -- "$sa_t" "$sa_f" 2>/dev/null ||
-    { rm -f -- "$sa_t" 2>/dev/null; exit 1; } )
+  trap '' XFSZ; { cat >> "$sa_f"; } 2>/dev/null )
 state_touch() { state_replace "$1" < /dev/null; }
 stores() { plain "$state/session-stores/$sid" || return 0
   { awk 'NF >= 3 && $1 ~ /^[A-Za-z0-9]+$/ && length($1) <= 64 && $2 ~ /^[a-z0-9][a-z0-9.-]*$/ && length($2) <= 63 {
@@ -382,7 +377,8 @@ esac
 # everywhere: some coreutils check, then create). One left by a hook that died while holding it goes after a minute,
 # and so does the folder an older version used. ceiling: two hooks clearing the same stale one at once can both get
 # in (one removes the other's fresh claim); that needs a hook killed while holding it, then two starting together
-claim() { ( set -C; : > "$run/claiming" ) 2>/dev/null; }
+# (anything already there is a claim that's taken: noclobber alone would open a FIFO, and wait on it)
+claim() { [ ! -e "$run/claiming" ] && [ ! -L "$run/claiming" ] && ( set -C; : > "$run/claiming" ) 2>/dev/null; }
 unclaim() { rm -f "$run/claiming"; }
 # note <name>: a note for the guard naming the latest stop's key (a hook can run on through several stops)
 note() { k=$({ plain "$run/key" && cat -- "$run/key"; } 2>/dev/null); printf '%s\n' "${k:-$key}" | state_replace "$run/$1" || :; }

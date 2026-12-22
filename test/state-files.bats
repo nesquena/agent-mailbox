@@ -649,3 +649,30 @@ rewake_pty() {
   [ -s "$f2/error" ]
   rm -rf "$f1" "$f2" "$STATE/session-stores/s-msw3" "$T/msnow-wrap.sh"
 }
+
+@test "the rewake hook clears an old FIFO at its mutex and takes over" {
+  need_pty
+  printf '%s alice %s\n' "$SID" "$CFG" > "$STATE/session-stores/s-claim"
+  d="$STATE/rewake/alice/s-claim@$SID"; mkdir -p "$d"
+  mkfifo "$d/claiming"
+  # (a fresh one reads as another hook's claim: this hook steps aside)
+  run bounded 15 rewake_pty '{"session_id":"s-claim","prompt_id":"p-claim"}'
+  [ "$status" -eq 0 ]
+  touch -t 202001010000 "$d/claiming"
+  run bounded 15 rewake_pty '{"session_id":"s-claim","prompt_id":"p-claim"}'
+  [ "$status" -eq 2 ]
+  [ ! -e "$d/claiming" ]
+  rm -rf "$d" "$STATE/session-stores/s-claim"
+}
+
+@test "hooks appending to one state file at once keep every line" {
+  # the hook's own function, run by several shells at once
+  sed -n '/^sr_ign=/p;/^state_append()/,/)$/p' "$ROOTDIR/hooks/claude-rewake.sh" > "$T/append.sh"
+  : > "$T/appended"
+  pids=""
+  for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+    "$SH" -c '. "$1"; echo "m$2" | state_append "$3"' sh "$T/append.sh" "$i" "$T/appended" 3>&- & pids="$pids $!"
+  done
+  for p in $pids; do wait "$p"; done
+  [ "$(sort -u "$T/appended" | grep -c '^m[0-9]*$')" -eq 20 ]
+}
