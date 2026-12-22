@@ -82,6 +82,8 @@ state_append() ( sa_f=$1
   clear_way "$sa_f" || exit 1
   trap '' XFSZ; { cat >> "$sa_f"; } 2>/dev/null )
 state_touch() { state_replace "$1" < /dev/null; }
+# unsaved <path>: what the session was just told couldn't be recorded there, so say why it may hear it again
+unsaved() { printf '%s\n' "agent-mailbox: couldn't record that in $1 (is the disk full, or the file read-only?), so you may be told again." >&2; }
 stores() { plain "$state/session-stores/$sid" || return 0
   { awk 'NF >= 3 && $1 ~ /^[A-Za-z0-9]+$/ && length($1) <= 64 && $2 ~ /^[a-z0-9][a-z0-9.-]*$/ && length($2) <= 63 {
     k = $1 " " $2; c = $0; sub(/^[^ ]+ [^ ]+ /, "", c); if (!(k in cf)) o[++n] = k; cf[k] = c }
@@ -206,7 +208,7 @@ if [ "$n" -ge 2 ]; then
         if [ -f "$each/wake.$j" ]; then
           fr=2
           d=$(sed -n "${j}p" "$each/dirs")
-          [ ! -f "$each/wake.$j.pending" ] || state_append "$d/woke" < "$each/wake.$j.pending" || :
+          [ ! -f "$each/wake.$j.pending" ] || state_append "$d/woke" < "$each/wake.$j.pending" || unsaved "$d/woke"
           # (a staged error is recorded only if the store's error state hasn't changed since it was staged: a newer
           # hook that cleared it with a wake, or recorded another, wins. The record keeps the time its error was
           # staged, so of two hooks' errors the newer stays, whichever hook finishes last; a tie records nothing, so
@@ -221,9 +223,9 @@ if [ "$n" -ge 2 ]; then
           if [ -f "$each/wake.$j.err" ]; then
             if state_touch "$d/now.$$"; then
               since "$d/error" "$each/wake.$j.err" "$d/now.$$" || since "$d/error.cleared" "$each/wake.$j.err" "$d/now.$$" ||
-                state_replace "$d/error" "$each/wake.$j.err" < "$each/wake.$j.err" || :
+                state_replace "$d/error" "$each/wake.$j.err" < "$each/wake.$j.err" || unsaved "$d/error"
               rm -f -- "$d/now.$$" 2>/dev/null
-            fi
+            else unsaved "$d/error"; fi
           fi
         fi
         j=$((j+1))
@@ -576,7 +578,7 @@ while :; do
       printf '%s\n' "agent-mailbox: new mail for $name$m. Read it: $(cmd) read" >&2
       # (a run for one of several stores stages its list beside its wake marker in the parent's temp folder, so hooks
       # never step on each other's pending mail and the parent records it only after passing the wake on)
-      if [ -n "$kid" ] && [ -n "$commit" ]; then printf '%s\n' "$new" > "$commit.pending"; else printf '%s\n' "$new" | state_append "$run/woke" || :; fi
+      if [ -n "$kid" ] && [ -n "$commit" ]; then printf '%s\n' "$new" > "$commit.pending"; else printf '%s\n' "$new" | state_append "$run/woke" || unsaved "$run/woke"; fi
       exit 2 ;;
     2)
       commit_wake
@@ -599,7 +601,7 @@ while :; do
     printf '%s\n' "agent-mailbox: the watcher for $name can't go on (exit $rc). See why: $(cmd) agents, or the watcher's last output in $(word "$run/out"). It keeps retrying quietly; tell your human." >&2
     # (a run for one of several stores stages the error beside its wake marker in the parent's temp folder, so hooks
     # never step on each other's pending error and the parent records it only after passing the wake on)
-    if [ -n "$kid" ] && [ -n "$commit" ]; then printf '%s' "$ek" > "$commit.err"; else printf '%s' "$ek" | state_replace "$run/error" || :; fi
+    if [ -n "$kid" ] && [ -n "$commit" ]; then printf '%s' "$ek" > "$commit.err"; else printf '%s' "$ek" | state_replace "$run/error" || unsaved "$run/error"; fi
     exit 2
   fi
   [ $(( $(date +%s) - start )) -lt "$max" ] || { commit_wake; note last

@@ -472,6 +472,39 @@ rewake_pty() {
   [ -z "$left" ]
 }
 
+@test "the rewake hook says you may be told again when it can't record a wake or an error" {
+  need_pty
+  [ "$(id -u)" -ne 0 ] || skip "root ignores file permissions"
+  printf 'hi\n' > "$T/unsaved-body"
+  printf 'store = %s/no-such-store\nadapter = dir\nname = alice\n' "$T" > "$T/bad7.config"
+  # (an mv that can't write the error's record, as on a full disk)
+  mkdir "$T/fullbin"
+  printf '#!/bin/sh\ncase "$*" in (*/error) exit 1 ;; esac\nexec "%s" "$@"\n' "$(command -v mv)" > "$T/fullbin/mv"
+  chmod +x "$T/fullbin/mv"
+  # (on one store, then on two, where the hook that started both records it)
+  for n in 1 2; do
+    printf 'badcafe7 alice %s/bad7.config\n' "$T" > "$STATE/session-stores/s-unsaved"
+    [ "$n" = 1 ] || printf '%s alice %s\n' "$SID" "$CFG" >> "$STATE/session-stores/s-unsaved"
+    run bounded 25 rewake_pty '{"session_id":"s-unsaved"}' AGENT_MAILBOX_REWAKE_MAX=20 PATH="$T/fullbin:$PATH"
+    rm -rf "$STATE/rewake/alice/s-unsaved@"*
+    [ "$status" -eq 2 ] && printf '%s\n' "$output" | grep -qF "couldn't record that in $STATE/rewake/alice/s-unsaved@badcafe7/error (is the disk full" ||
+      { echo "error, $n store(s): status $status, output: $output"; return 1; }
+  done
+  "$SH" "$CLI" send alice unsaved-msg "$T/unsaved-body" >/dev/null 2>&1
+  msg=$(find "$T/store/mailbox/inbox/alice" -name '*-alice-unsaved-msg.md')
+  for n in 1 2; do
+    printf '%s alice %s\n' "$SID" "$CFG" > "$STATE/session-stores/s-unsaved"
+    # (the same store under a second id, so whichever run wakes first can't record it)
+    [ "$n" = 1 ] || printf 'badcafe8 alice %s\n' "$CFG" >> "$STATE/session-stores/s-unsaved"
+    for x in "$SID" badcafe8; do mkdir -p "$STATE/rewake/alice/s-unsaved@$x"; : > "$STATE/rewake/alice/s-unsaved@$x/woke"; chmod 444 "$STATE/rewake/alice/s-unsaved@$x/woke"; done
+    run bounded 25 rewake_pty '{"session_id":"s-unsaved"}' AGENT_MAILBOX_REWAKE_MAX=20
+    rm -rf "$STATE/rewake/alice/s-unsaved@"*
+    [ "$status" -eq 2 ] && printf '%s\n' "$output" | grep -q "couldn't record that in .*/s-unsaved@[a-z0-9]*/woke (is the disk full" ||
+      { rm -f "$msg"; echo "woke, $n store(s): status $status, output: $output"; return 1; }
+  done
+  rm -f "$msg" "$STATE/session-stores/s-unsaved"
+}
+
 @test "watch says in its own words that the state folder can't be written" {
   [ "$(id -u)" -ne 0 ] || skip "root ignores folder permissions"
   mkdir "$T/ro-state"; chmod 500 "$T/ro-state"
