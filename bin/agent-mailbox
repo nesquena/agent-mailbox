@@ -2219,7 +2219,9 @@ doctor)
     (ok) echo "ok   $ME is registered and active" ;;
     (busy) echo "FAIL $ME is registered and active: the store is busy or can't be reached; run doctor again"; ok=1 ;;
     (notfile) echo "FAIL $ME is registered and active: $ROOT/agents/$ME.md isn't a file"; ok=1 ;;
-    (link:*) printf 'FAIL %s is registered and active: %s is a symlink in the store; replace it with the file or folder it points to\n' "$ME" "${dstat#link:}"; ok=1 ;;
+    # (removing a link is offered only for the agent's own record: the agents folder is every agent's)
+    (link:*) dl=${dstat#link:}; or=""; [ "$dl" != "$ROOT/agents/$ME.md" ] || or=", or remove it"
+      printf 'FAIL %s is registered and active: %s is a symlink in the store; replace it with the file or folder it points to%s\n' "$ME" "$dl" "$or"; ok=1 ;;
     (unread) echo "FAIL $ME is registered and active: its record ($ROOT/agents/$ME.md) can't be read here: check its permissions and its folder's"; ok=1 ;;
     (badname:*) printf 'FAIL %s is registered and active: %s\n' "$ME" "${dstat#badname:}"; ok=1 ;;
     (status:mine:*) printf 'FAIL %s is registered and active: not active (status: %s); run update --status active to come back\n' "$ME" "${dstat#status:mine:}"; ok=1 ;;
