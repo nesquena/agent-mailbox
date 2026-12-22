@@ -91,7 +91,23 @@ adapter() {
   ln -s "$T/outside-bob.md" "$T/store/mailbox/agents/bob.md"
   HOME="$T/home-bob" run "$SH" "$CLI" doctor
   [ "$status" -ne 0 ]
-  printf '%s\n' "$output" | grep -q "^FAIL bob is registered and active: mailbox/agents/bob\.md is a symlink in the store; replace it with the file or folder it points to$"
+  printf '%s\n' "$output" | grep -q "^FAIL bob is registered and active: mailbox/agents/bob\.md is a symlink in the store; replace it with the file or folder it points to, or remove it$"
+}
+
+@test "doctor names a dangling symlink at your own record and suggests removing it" {
+  mv "$T/store/mailbox/agents/bob.md" "$T/outside-bob.md"
+  ln -s "$T/no-such-bob.md" "$T/store/mailbox/agents/bob.md"
+  HOME="$T/home-bob" run "$SH" "$CLI" doctor
+  [ "$status" -ne 0 ]
+  printf '%s\n' "$output" | grep -q "^FAIL bob is registered and active: mailbox/agents/bob\.md is a symlink in the store; replace it with the file or folder it points to, or remove it$"
+}
+
+@test "doctor doesn't suggest removing an agents folder that is a symlink" {
+  mv "$T/store/mailbox/agents" "$T/outside-agents"
+  ln -s "$T/outside-agents" "$T/store/mailbox/agents"
+  HOME="$T/home-bob" run "$SH" "$CLI" doctor
+  [ "$status" -ne 0 ]
+  printf '%s\n' "$output" | grep -q "^FAIL bob is registered and active: mailbox/agents is a symlink in the store; replace it with the file or folder it points to$"
 }
 
 @test "read keeps its hint to read the rest when a sender's record is a symlink" {
