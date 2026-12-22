@@ -1299,7 +1299,8 @@ register|update)
   # (each step's failure stops the command here, before anything is written: a cut-off copy would be signed as the record)
   if [ "$cmd" = update ]; then
     rec_raw=$(LC_ALL=C tr '\000' '\015' < "$rec") || die "can't read $(rel "$rec"), so it was not updated"
-    record_text=$(printf '%s\n' "$rec_raw" | F_name=$ME F_kind=$kind F_about=$about \
+    # (the last line, a marker that comes out as it went in, shows that awk was given all of it)
+    record_text=$(printf '%s\nend of %s\n' "$rec_raw" "$$" | F_name=$ME F_kind=$kind F_about=$about \
       F_runs_on=$runs F_watch=$watchv F_status=$status F_key=$pub F_registered=$when F_human=$human F_env=$envw \
       F_groups=$groups awk '
       BEGIN { split("name kind about runs_on watch status key registered human env groups", k, " ")
@@ -1311,7 +1312,10 @@ register|update)
       !closed { f = $0; sub(/:.*/, "", f)
                 if ((f in known) && index($0, ":")) { if (!(f in done)) out(f); done[f] = 1; next } }
       { print }
-      END { if (!closed) exit 2 }') || die "can't rewrite $(rel "$rec"), so it was not updated"
+      END { if (!closed) exit 2 }') && [ "$record_text" != "${record_text%"
+end of $$"}" ] || die "can't rewrite $(rel "$rec"), so it was not updated"
+    record_text=${record_text%"
+end of $$"}
   fi
   paths="$ROOT/agents/$ME.md"
   [ -z "$newkey" ] || one_line key "$newkey"
