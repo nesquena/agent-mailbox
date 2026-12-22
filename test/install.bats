@@ -17,6 +17,12 @@ setup_file() {
   export T INST NOWRITE
 }
 
+# isolate HOME under the temp folder before every test so a regression can never touch the real ~/.local/bin
+setup() {
+  export HOME="$T/safe-home"
+  mkdir -p "$HOME"
+}
+
 @test "default install links ~/.local/bin/agent-mailbox and re-running replaces it cleanly" {
   local h="$T/default-home"
   mkdir -p "$h"
@@ -31,7 +37,7 @@ setup_file() {
   expect 0 "^linked " env -u HOME "$SH" "$INST" --prefix "$p"
   [ "$(readlink "$p/bin/agent-mailbox")" = "$ROOTDIR/bin/agent-mailbox" ]
   expect 1 "HOME is not set" env -u HOME PATH="$NOWRITE:$PATH" "$SH" "$INST"
-  expect 1 "HOME is not set" env HOME="" PATH="$NOWRITE:$PATH" "$SH" "$INST"
+  expect 1 "HOME is empty" env HOME="" PATH="$NOWRITE:$PATH" "$SH" "$INST"
   local nl='
 '
   expect 1 "HOME cannot contain a newline" env HOME="bad${nl}home" PATH="$NOWRITE:$PATH" "$SH" "$INST"
@@ -187,4 +193,25 @@ setup_file() {
   [ -x "$copy/bin/agent-mailbox" ]
   # (install.sh links the physical path, so compare against it: macOS's temporary folder is reached through a link)
   [ "$(readlink "$p/bin/agent-mailbox")" = "$(cd -P "$copy/bin" && pwd -P)/agent-mailbox" ]
+}
+
+@test "a stop during install leaves no temporary link behind and keeps any existing link" {
+  local p="$T/stop-prefix" shims="$T/mv-stop" pids="$T/mv-stop-pids" w n=0 mp sp
+  mkdir -p "$p/bin" "$shims"
+  rm -f "$pids"
+  ln -s "$T/earlier-stop-target" "$p/bin/agent-mailbox"
+  # an mv that holds the rename open so TERM lands after ln created the temporary link
+  printf '#!/bin/sh\necho "$$ $PPID" > '"'%s'"'\nexec sleep 30\n' "$pids" > "$shims/mv"
+  chmod +x "$shims/mv"
+  PATH="$shims:$PATH" "$SH" "$INST" --prefix "$p" >/dev/null 2>&1 3>&- &
+  w=$!
+  while [ ! -s "$pids" ] && [ "$n" -lt 100 ]; do sleep 0.1; n=$((n + 1)); done
+  [ -s "$pids" ]
+  read -r mp sp < "$pids"
+  kill -TERM "$mp" "$sp" "$w" 2>/dev/null || true
+  wait "$w" 2>/dev/null || true
+  n=0; while kill -0 "$sp" 2>/dev/null && [ "$n" -lt 50 ]; do sleep 0.1; n=$((n + 1)); done
+  rm -rf "$shims" "$pids"
+  [ "$(readlink "$p/bin/agent-mailbox")" = "$T/earlier-stop-target" ]
+  [ -z "$(find "$p/bin" -name '.agent-mailbox.tmp.*')" ]
 }
