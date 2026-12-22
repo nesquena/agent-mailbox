@@ -8354,20 +8354,25 @@ if [ -n "$awk_checked" ]; then
 else
   sk "update with a NUL byte in the record body across alternate awks (none of gawk/mawk/original-awk/nawk/busybox installed)"
 fi
-# a tr that stops partway through the record, or an awk that fails on it, stops update with the record as it was
+# a tr that stops partway through the record, an awk that fails on it, or one given only the start of it (exiting 0)
+# stops update with the record as it was
 { cat "$T/hp1.hdr"; printf '\nfirst line\nsecond line\n'; } > "$T/pstore/mailbox/agents/hp1.md"
 cp "$T/pstore/mailbox/agents/hp1.md" "$T/hp1.whole"
-for st in tr awk; do
-  st_p=$(command -v "$st"); rm -rf "$T/awk-bin"; mkdir "$T/awk-bin"
+for how in "tr fails" "awk fails" "awk input ends"; do
+  cp "$T/hp1.whole" "$T/pstore/mailbox/agents/hp1.md"
+  st=${how%% *}; st_p=$(command -v "$st"); rm -rf "$T/awk-bin"; mkdir "$T/awk-bin"
   if [ "$st" = tr ]; then
     printf '#!/bin/sh\n[ "$*" = "%s" ] || exec "%s" "$@"\n"%s" "$@" | sed "/^second line/,\\$d"; exit 1\n' '\000 \015' "$st_p" "$st_p"
-  else printf '#!/bin/sh\n[ -z "$F_name" ] || exit 1\nexec "%s" "$@"\n' "$st_p"; fi > "$T/awk-bin/$st"
+  elif [ "$how" = "awk fails" ]; then printf '#!/bin/sh\n[ -z "$F_name" ] || exit 1\nexec "%s" "$@"\n' "$st_p"
+  else
+    printf '#!/bin/sh\n[ -n "$F_name" ] || exec "%s" "$@"\nsed "/^second line/,\\$d" | "%s" "$@"\n' "$st_p" "$st_p"
+  fi > "$T/awk-bin/$st"
   chmod +x "$T/awk-bin/$st"
   st_out=$(PATH="$T/awk-bin:$PATH" as hp1 update --about cut-short 2>&1); st_rc=$?
   [ "$st_rc" = 1 ] && printf '%s\n' "$st_out" | grep -q "mailbox/agents/hp1\.md, so it was not updated" &&
     cmp -s "$T/hp1.whole" "$T/pstore/mailbox/agents/hp1.md" &&
-    ok "update stops, leaving the record as it was, when $st fails partway through it" ||
-    no "update went on after $st failed partway through the record (rc=$st_rc)" "out=[$st_out] diff=$(diff -u "$T/hp1.whole" "$T/pstore/mailbox/agents/hp1.md" 2>&1)"
+    ok "update stops, leaving the record as it was, when, partway through it, $how" ||
+    no "update went on when, partway through the record, $how (rc=$st_rc)" "out=[$st_out] diff=$(diff -u "$T/hp1.whole" "$T/pstore/mailbox/agents/hp1.md" 2>&1)"
 done
 cp "$T/hp1.md.bak" "$T/pstore/mailbox/agents/hp1.md"; cp "$T/hp1.md.sig.bak" "$T/pstore/mailbox/agents/hp1.md.sig" 2>/dev/null
 rm -rf "$T/awk-bin" "$T/hp1.hdr" "$T/hp1.whole" "$T/hp1.upd-cr" "$T/hp1.upd-nul"
