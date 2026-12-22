@@ -16,7 +16,8 @@ stop_tree() {
 # bounded <seconds> <command...>: run the command and fail if it is still running after the bound
 bounded() {
   local limit=$1; shift
-  "$@" 3>&- &
+  # (<&0: without it, bash 3.2, as on macOS, gives a command started with & an empty stdin, not the one piped in here)
+  "$@" <&0 3>&- &
   local pid=$! n=0
   while kill -0 "$pid" 2>/dev/null; do
     n=$((n + 1))
