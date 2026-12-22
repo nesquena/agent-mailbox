@@ -62,25 +62,24 @@ state="${AGENT_MAILBOX_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/agent-mailbo
 # a state file is read only when it is a regular file and not a link: a link can name a file outside the state
 # folder, and a FIFO can block the hook
 plain() { [ -f "$1" ] && [ ! -L "$1" ]; }
-# state_replace <path> [<ref-time>]: replace <path> with stdin. A link is removed first, so the write cannot land on
-# its target; any other non-file already there is left alone and the write fails. When <ref-time> is set, copy its
+# clear_way <path>: remove what is at <path> unless it's a regular file, so a write there can't land on a link's target or
+# block on a FIFO. A folder stays, and it fails (nothing there is left alone: another hook may be creating the file)
+clear_way() { if [ -L "$1" ] || { [ -e "$1" ] && [ ! -f "$1" ]; }; then rm -f -- "$1" 2>/dev/null; fi; }
+# state_replace <path> [<ref-time>]: replace <path> with stdin, unless a folder is there. When <ref-time> is set, copy its
 # timestamp onto the temp before renaming. Once commit_wake or finish has ignored stop signals (sr_ign=1), keep them
 # ignored instead of re-enabling a trap inside the subshell
 sr_ign=""
 state_replace() ( sr_f=$1 sr_r=${2:-}; sr_d=${sr_f%/*}; sr_t="$sr_d/.${sr_f##*/}.tmp.$$"
   [ -n "$sr_ign" ] || trap 'rm -f -- "$sr_t" 2>/dev/null; exit 130' INT TERM HUP
-  [ ! -L "$sr_f" ] || rm -f -- "$sr_f" 2>/dev/null || exit 1
-  [ ! -e "$sr_f" ] || [ -f "$sr_f" ] || exit 1
+  clear_way "$sr_f" || exit 1
   rm -f -- "$sr_t" 2>/dev/null || exit 1
   [ ! -e "$sr_t" ] && [ ! -L "$sr_t" ] || exit 1
   ( trap '' XFSZ; set -C; cat > "$sr_t" ) 2>/dev/null && [ -f "$sr_t" ] && [ ! -L "$sr_t" ] &&
     { [ -z "$sr_r" ] || touch -r "$sr_r" "$sr_t" 2>/dev/null || :; } &&
     mv -f -- "$sr_t" "$sr_f" 2>/dev/null || { rm -f -- "$sr_t" 2>/dev/null; exit 1; } )
-# state_append <path>: append stdin to <path> in place, so two hooks appending at once both keep their lines. A link is
-# removed first and any other non-file left alone, as in state_replace
+# state_append <path>: append stdin to <path> in place, so two hooks appending at once both keep their lines
 state_append() ( sa_f=$1
-  [ ! -L "$sa_f" ] || rm -f -- "$sa_f" 2>/dev/null || exit 1
-  [ ! -e "$sa_f" ] || [ -f "$sa_f" ] || exit 1
+  clear_way "$sa_f" || exit 1
   trap '' XFSZ; { cat >> "$sa_f"; } 2>/dev/null )
 state_touch() { state_replace "$1" < /dev/null; }
 stores() { plain "$state/session-stores/$sid" || return 0
@@ -397,7 +396,6 @@ stop() { for k in $(pgrep -P "$1" 2>/dev/null); do stop "$k"; done; kill "$1" 2>
 # exit 2 into exit 0)
 cleanup() { trap '' TERM INT HUP; sr_ign=1
   [ -z "$child" ] || stop "$child"; [ -z "$dog" ] || stop "$dog"
-  rm -f -- "$run/.list.tmp.$$" "$run/.out.tmp.$$" 2>/dev/null
   if [ -n "$held" ] || { [ -n "$ours" ] && claim; }; then
     [ "$({ plain "$run/pid" && cut -d' ' -f1 -- "$run/pid"; } 2>/dev/null)" != $$ ] || rm -f -- "$run/pid" "$run/started" 2>/dev/null; held="" ours=""; unclaim
   fi; }
@@ -478,7 +476,11 @@ rm -f "$run/deadline" "$run"/committed.*
 printf '%s %s\n' $$ "$start" | state_replace "$run/started" || :
 # (a stop between clearing held and the unclaim, one builtin's time, leaves the mutex, which the next hook clears after
 # a minute; clearing held after the unclaim instead would let cleanup remove a mutex another hook had just taken)
-printf '%s %s %s%s\n' $$ "$sid" "${ccpid:--}" "${hs:+ $hs}" | state_replace "$run/pid" || :; held=""; unclaim
+# (with a folder at the pid file, or no room for it, the hook would hold no lock and each later stop would start another:
+# it steps aside, with a note for the guard, which then asks for a re-arm)
+printf '%s %s %s%s\n' $$ "$sid" "${ccpid:--}" "${hs:+ $hs}" | state_replace "$run/pid" ||
+  { printf '%s\n' "$key" | state_replace "$run/declined" || :; exit 0; }
+held=""; unclaim
 set -- --as "$name"; [ -z "$conf" ] || set -- --config "$conf" "$@"
 # word <text>: <text> as one shell word, quoted unless it's only characters the shell reads literally
 word() { case "$1" in (*[!A-Za-z0-9_./@%+:,-]*|'') printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")" ;; (*) printf '%s' "$1" ;; esac; }
@@ -514,14 +516,10 @@ dog=$!
 # the list is kept as it is)
 if plain "$run/woke" && [ -s "$run/woke" ]; then
   # (in the background, so a stop can end it too)
-  # (when the usual file can't be written, a temporary one that cleanup removes, or else nowhere; out below likewise)
-  lf="$run/list"
-  if ! state_touch "$lf"; then
-    lf="$run/.list.tmp.$$"
-    state_touch "$lf" || lf=/dev/null
-  fi
+  lf="$run/list"; state_touch "$lf" || lf=/dev/null
   ${cli_sh:+"$cli_sh"} "$cli" "$@" list > "$lf" 2>/dev/null & child=$!; wait "$child"; lrc=$?; child=""
-  inbox=$({ plain "$lf" && cat -- "$lf"; } 2>/dev/null)
+  # (a list that couldn't be kept says nothing about what's in the inbox)
+  plain "$lf" && inbox=$(cat -- "$lf" 2>/dev/null) || lrc=1
   if [ $lrc = 0 ] || [ $lrc = 3 ]; then
     inbox=$(printf '%s\n' "$inbox" | sed 's#.*/##')
     if plain "$run/woke"; then
@@ -551,11 +549,7 @@ while :; do
   # store's line once, with --also, which drops none, so a store the agent adds with --also later keeps this one.
   # ceiling: an --also the agent runs before this hook's first watcher in the session still replaces it; the
   # CHANGELOG says to add stores in a session started after updating)
-  out="$run/out"
-  if ! state_touch "$out"; then
-    out="$run/.out.tmp.$$"
-    state_touch "$out" || out=/dev/null
-  fi
+  out="$run/out"; state_touch "$out" || out=/dev/null
   if [ -n "$legacy" ] && { ! plain "$state/session-stores/$sid" || [ ! -s "$state/session-stores/$sid" ]; }; then
     AGENT_MAILBOX_SESSION=$sid CLAUDE_CODE_SESSION_ID= ${cli_sh:+"$cli_sh"} "$cli" "$@" watch "$iv" "$left" $ex --also > "$out" 2>&1 &
   else AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= ${cli_sh:+"$cli_sh"} "$cli" "$@" watch "$iv" "$left" $ex > "$out" 2>&1 & fi
@@ -567,14 +561,15 @@ while :; do
       # the new files: the lines after watch's "mail for <name>:" (its output also holds any warning it printed first).
       # The store's own text, file names included, never goes into the notice: it's read as mail, by `read`
       new=$({ plain "$out" && sed -n "/^mail for $name:\$/,\${/^mail for /d;s#.*/##p;}" -- "$out"; } 2>/dev/null)
-      nm=$(printf '%s\n' "$new" | grep -c .); [ "$nm" = 1 ] && m="1 new message" || m="$nm new messages"
+      nm=$(printf '%s\n' "$new" | grep -c .)
+      case $nm in (0) m="" ;; (1) m=" (1 new message)" ;; (*) m=" ($nm new messages)" ;; esac
       # (commit point: ignore stop signals once the notice/record begins so a TERM/INT/HUP cannot turn exit 2 into exit 0
       # and drop the wake; a stop before this point still exits 0 with nothing recorded, so the next run wakes. Said
       # first, then recorded as woken for: KILL can't be ignored, so recording first would drop mail if killed then)
       commit_wake
       note last
       rm -f -- "$run/error" 2>/dev/null; state_touch "$run/error.cleared" || :
-      printf '%s\n' "agent-mailbox: new mail for $name ($m). Read it: $(cmd) read" >&2
+      printf '%s\n' "agent-mailbox: new mail for $name$m. Read it: $(cmd) read" >&2
       # (a run for one of several stores stages its list beside its wake marker in the parent's temp folder, so hooks
       # never step on each other's pending mail and the parent records it only after passing the wake on)
       if [ -n "$kid" ] && [ -n "$commit" ]; then printf '%s\n' "$new" > "$commit.pending"; else printf '%s\n' "$new" | state_append "$run/woke" || :; fi

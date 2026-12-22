@@ -717,7 +717,7 @@ rewake_pty() {
 
 @test "hooks appending to one state file at once keep every line" {
   # the hook's own function, run by several shells at once
-  sed -n '/^sr_ign=/p;/^state_append()/,/)$/p' "$ROOTDIR/hooks/claude-rewake.sh" > "$T/append.sh"
+  sed -n '/^clear_way()/p;/^state_append()/,/)$/p' "$ROOTDIR/hooks/claude-rewake.sh" > "$T/append.sh"
   : > "$T/appended"
   pids=""
   for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
@@ -725,4 +725,42 @@ rewake_pty() {
   done
   for p in $pids; do wait "$p"; done
   [ "$(sort -u "$T/appended" | grep -c '^m[0-9]*$')" -eq 20 ]
+}
+
+@test "one rewake hook watches, and wakes once, when a FIFO or a socket is at its pid file" {
+  need_pty
+  for k in fifo socket; do
+    printf '%s alice %s\n' "$SID" "$CFG" > "$STATE/session-stores/s-one"
+    d="$STATE/rewake/alice/s-one@$SID"; mkdir -p "$d"
+    if [ "$k" = fifo ]; then mkfifo "$d/pid"
+    else (cd "$d" && python3 -c 'import socket; socket.socket(socket.AF_UNIX).bind("pid")'); fi
+    bounded 40 rewake_pty '{"session_id":"s-one","prompt_id":"p1"}' AGENT_MAILBOX_REWAKE_MAX=30 > "$T/one.out" 2>&1 3>&- &
+    w=$! n=0
+    until { [ -f "$d/pid" ] && [ -s "$d/child" ]; } || [ "$n" -ge 100 ]; do sleep 0.1; n=$((n + 1)); done
+    [ -f "$d/pid" ] || { echo "$k: no pid file"; stop_tree "$w"; return 1; }
+    # a later stop's hook steps aside at once
+    run bounded 10 rewake_pty '{"session_id":"s-one","prompt_id":"p2"}' AGENT_MAILBOX_REWAKE_MAX=30
+    [ "$status" -eq 0 ] || { echo "$k: status $status, $output"; stop_tree "$w"; return 1; }
+    printf 'hi\n' > "$T/one-body"
+    "$SH" "$CLI" send alice one-msg "$T/one-body" >/dev/null 2>&1
+    rc=0; wait "$w" || rc=$?
+    rm -f "$(find "$T/store/mailbox/inbox/alice" -name '*-alice-one-msg.md')"
+    rm -rf "$d" "$STATE/session-stores/s-one"
+    [ "$rc" -eq 2 ]
+    grep -qF "new mail for alice (1 new message)" "$T/one.out"
+  done
+}
+
+@test "the rewake hook steps aside, telling the guard, when a folder is at its pid file" {
+  need_pty
+  printf '%s alice %s\n' "$SID" "$CFG" > "$STATE/session-stores/s-pdir"
+  d="$STATE/rewake/alice/s-pdir@$SID"; mkdir -p "$d/pid"
+  run bounded 10 rewake_pty '{"session_id":"s-pdir","prompt_id":"p-pdir"}' AGENT_MAILBOX_REWAKE_MAX=30
+  declined=$(cat "$d/declined" 2>/dev/null)
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+  [ "$declined" = p-pdir ]
+  [ -d "$d/pid" ]
+  [ ! -e "$d/claiming" ]
+  rm -rf "$d" "$STATE/session-stores/s-pdir"
 }
