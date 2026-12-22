@@ -59,9 +59,13 @@ else sha=$(printf '%s' "$input" | sed -n 's/.*"stop_hook_active"[[:space:]]*:[[:
 state="${AGENT_MAILBOX_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/agent-mailbox}"
 # stores: this session's stores, as "<store id> <name> <config>": session-stores/<id> is a log `watch` appends to, a
 # line per store and name, its latest config (or -, retired) counting
-stores() { awk 'NF >= 3 && $1 ~ /^[A-Za-z0-9]+$/ && length($1) <= 64 && $2 ~ /^[a-z0-9][a-z0-9.-]*$/ && length($2) <= 63 {
+# a state file is read only when it is a regular file and not a link: a link can name a file outside the state
+# folder, and a FIFO can block the hook
+plain() { [ -f "$1" ] && [ ! -L "$1" ]; }
+stores() { plain "$state/session-stores/$sid" || return 0
+  { awk 'NF >= 3 && $1 ~ /^[A-Za-z0-9]+$/ && length($1) <= 64 && $2 ~ /^[a-z0-9][a-z0-9.-]*$/ && length($2) <= 63 {
     k = $1 " " $2; c = $0; sub(/^[^ ]+ [^ ]+ /, "", c); if (!(k in cf)) o[++n] = k; cf[k] = c }
-  END { for (i = 1; i <= n; i++) if (cf[o[i]] != "-") print o[i] " " cf[o[i]] }' "$state/session-stores/$sid" 2>/dev/null; }
+  END { for (i = 1; i <= n; i++) if (cf[o[i]] != "-") print o[i] " " cf[o[i]] }' < "$state/session-stores/$sid"; } 2>/dev/null; }
 # split <line>: its store, name and config (the config is the rest of the line, as it is)
 split() { store=${1%% *}; r=${1#* }; name=${r%% *}; conf=${r#"$name" }; }
 # the session's name and config: from its store line, else (before store lines) from the name and config `watch`
@@ -71,7 +75,7 @@ if [ "${1:-}" = --store ]; then store=${2:-} name=${3:-} conf=${4:-} commit=${5:
   printf '%s\n' "$store" | grep -Eq '^[A-Za-z0-9]{1,64}$' || exit 0
 else n=$(stores | wc -l)
   if [ "$n" -ge 1 ]; then split "$(stores | head -n 1)"
-  else name=$(tr -d ' \n' 2>/dev/null < "$state/sessions/$sid"); conf=$(cat "$state/session-configs/$sid" 2>/dev/null); legacy=1; fi
+  else name=$(plain "$state/sessions/$sid" && tr -d ' \n' 2>/dev/null < "$state/sessions/$sid"); conf=$(plain "$state/session-configs/$sid" && cat -- "$state/session-configs/$sid" 2>/dev/null); legacy=1; fi
 fi
 printf '%s\n' "$name" | grep -Eq '^[a-z0-9][a-z0-9.-]{0,62}$' || exit 0
 # (a plugin folder whose path can't be read back comes back empty from some shells' pwd: then there's no CLI to run)
@@ -88,9 +92,19 @@ args() { if [ -r "/proc/$1/cmdline" ]; then tr '\0' ' ' < "/proc/$1/cmdline"; el
 ppid() { q=$(ps -o ppid= -p "$1" 2>/dev/null | tr -d ' ')
   [ -n "$q" ] || q=$(sed -n 's/.*) [A-Za-z] \([0-9][0-9]*\) .*/\1/p' "/proc/$1/stat" 2>/dev/null); echo "$q"; }
 # live <pid>: that process exists and isn't a zombie (one no parent has reaped yet still answers kill -0)
-live() { kill -0 "$1" 2>/dev/null || return 1
-  st=$(sed -n 's/.*) \([A-Za-z]\) .*/\1/p' "/proc/$1/stat" 2>/dev/null); [ -n "$st" ] || st=$(ps -o stat= -p "$1" 2>/dev/null)
-  case "$st" in (Z*|' Z'*) return 1 ;; esac; }
+live() {
+  kill -0 "$1" 2>/dev/null || return 1
+  if [ -r "/proc/$1/stat" ]; then
+    lv_s=$(cat "/proc/$1/stat" 2>/dev/null) || { kill -0 "$1" 2>/dev/null; return; }
+    lv_s=${lv_s##*')'}
+    set -f; set -- $lv_s; set +f
+    [ "${1:-}" != Z ] || return 1
+    return 0
+  fi
+  lv_s=$(ps -o stat= -p "$1" 2>/dev/null)
+  set -f; set -- $lv_s; set +f
+  case "${1:-}" in (Z*) return 1 ;; esac
+}
 # proc_started / same_start: match a pid's start time against what a lock or watcher pid file recorded
 proc_started() {
   if [ -r "/proc/$1/stat" ]; then
@@ -333,11 +347,11 @@ rm -f "$run/declined"
 # for a run that watches one of several stores, only a watcher on that store counts (its own pid file)
 # (or the name's own pid file when it names this store, as an older CLI's watcher writes only that). The recorded start
 # time (when present) keeps a pid reused by another agent's watcher from counting as this one's
-set -f; set -- $(cat "$state/run/$name@$store.pid" 2>/dev/null || cat "$state/run/$name.pid" 2>/dev/null); set +f
+set -f; set -- $({ plain "$state/run/$name@$store.pid" && cat -- "$state/run/$name@$store.pid"; } 2>/dev/null || { plain "$state/run/$name.pid" && cat -- "$state/run/$name.pid"; } 2>/dev/null); set +f
 wp=${1:-}; [ -z "$store" ] || [ "${3:-}" = "$store" ] || wp=""
 [ $# -lt 4 ] && wt="" || { shift 3; wt="$*"; }
 case "$wp" in (''|*[!0-9]*) ;; ("$(cat "$run/child" 2>/dev/null)") ;; (*)
-  if kill -0 "$wp" 2>/dev/null && { [ -z "$wt" ] || same_start "$(proc_started "$wp")" "$wt"; }; then
+  if live "$wp" && { [ -z "$wt" ] || same_start "$(proc_started "$wp")" "$wt"; }; then
     case "$(args "$wp")" in (*agent-mailbox*watch*) exit 0 ;; esac
   fi ;;
 esac
@@ -470,7 +484,7 @@ hook=$$
 ck=${AGENT_MAILBOX_REWAKE_CHECK:-15}; case "$ck" in ([1-9]|1[0-5]) ;; (*) ck=15 ;; esac
 dl=$((start + max + iv + ck))
 # (it checks every ck seconds, and sleeps only until the deadline when that's sooner, so a hang ends at the deadline)
-( while here && kill -0 "$hook" 2>/dev/null; do
+( while here && live "$hook"; do
     # (the note written in a subshell: under dash a failed write would end this one before it stops the hook)
     now=$(date +%s); [ "$now" -lt "$dl" ] || { ( : > "$run/deadline.$hook" ) 2>/dev/null; break; }
     ds=$((dl - now)); [ "$ds" -le "$ck" ] || ds=$ck; sleep "$ds"; done

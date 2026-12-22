@@ -46,7 +46,7 @@ ad_commit() { :; }
 # doesn't exist yet, in a mailbox that does, is no mail. Poll only the watched folder (<dir>, $ROOT/inbox/$ME from
 # watch) via ad_peek: cheaper on large stores, works when mailbox/ or mailbox/inbox/ is traversable-only (chmod 111/711),
 # and fails non-zero whenever the folder or store can't be read
-ad_poll() { [ -f "$AD_DIR/$ROOT/store.md" ] || return 1
+ad_poll() { [ ! -L "$AD_DIR/$ROOT/store.md" ] && [ -f "$AD_DIR/$ROOT/store.md" ] || return 1
   ap=$(ad_peek "$1") || return 1
   printf '%s\n' "$ap" | LC_ALL=C sort | cksum | cut -d' ' -f1-2 | tr ' ' '-'; }
 # (the peek lists with find, immune to shell glob and ls environment settings, retrying once on failure so a message
@@ -54,7 +54,7 @@ ad_poll() { [ -f "$AD_DIR/$ROOT/store.md" ] || return 1
 # store.md before and after listing so a store moved away mid-peek fails rather than reading as empty or fewer rows)
 # (a folder that isn't there is no files only when the folder above it can be searched: one that can't be hides it, and
 # the peek fails, rather than reading an inbox it can't see as empty)
-ad_peek() { [ -f "$AD_DIR/$ROOT/store.md" ] || return 1; pl=""
+ad_peek() { [ ! -L "$AD_DIR/$ROOT/store.md" ] && [ -f "$AD_DIR/$ROOT/store.md" ] || return 1; pl=""
   # refuse a symlinked inbox or parent folder inside the store, as send and consume do
   ap_sub=$1 ap_cur=$AD_DIR
   while [ -n "$ap_sub" ]; do
@@ -70,7 +70,7 @@ ad_peek() { [ -f "$AD_DIR/$ROOT/store.md" ] || return 1; pl=""
 }*" 2>/dev/null) || { printf "agent-mailbox: can't read %s\n" "$1" >&2; return 1; }
   elif ad_known_absent "$AD_DIR/$1"; then :
   else printf "agent-mailbox: can't read %s\n" "$1" >&2; return 1; fi
-  [ -f "$AD_DIR/$ROOT/store.md" ] || return 1
+  [ ! -L "$AD_DIR/$ROOT/store.md" ] && [ -f "$AD_DIR/$ROOT/store.md" ] || return 1
   [ -z "$pl" ] || printf '%s\n' "$pl" | LC_ALL=C sort; }
 # (a failed peek is the `! !` row, never fewer rows: holds then stops rather than read a gone store as an empty one)
 ad_history() { p=$(ad_peek "$1") || { echo '! !'; return 0; }

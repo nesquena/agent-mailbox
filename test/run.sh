@@ -5965,6 +5965,14 @@ if PATH=$NOPATH command -v jq >/dev/null 2>&1; then
   mkdir -p "$W/home-hk/.local/state/agent-mailbox/sessions/sub"; echo hk > "$W/home-hk/.local/state/agent-mailbox/sessions/sub/h6"
   r=$(hook hk sub/h6)
   [ -z "$r" ] && ok "a session id holding a / is refused, and the stop allowed" || no "a session id holding a / is refused, and the stop allowed" "$r"
+  # relative AGENT_MAILBOX_STATE containing '=': watch-guard reads session-stores via stdin redirection, not awk operand
+  mkdir -p "$T/run/state=1/session-stores"
+  printf '1111111111111111 hk %s\n' "$C" > "$T/run/state=1/session-stores/h-eq"
+  r=$(in_dir "$T/run" sh -c 'printf "{\"session_id\":\"h-eq\"}" | PATH="$1" HOME="$2" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_CONFIG= AGENT_MAILBOX_STATE="state=1" AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$3" "$4" | jq -r .reason' \
+    sh "$NOPATH" "$W/home-hk" "$SH" "$P/hooks/claude-watch-guard.sh")
+  case "$r" in (*"The agent-mailbox watcher for hk is not running"*)
+    ok "watch-guard reads session-stores under relative AGENT_MAILBOX_STATE=state=1" ;;
+    (*) no "watch-guard missed session-stores under relative AGENT_MAILBOX_STATE=state=1" "$r" ;; esac
 else
   sk "the Claude Code Stop hook (no jq)"
 fi
@@ -6287,6 +6295,22 @@ if command -v jq >/dev/null 2>&1; then rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid
   [ -z "$g" ] && ok "and a 3-field lock satisfies the Stop guard" || no "and a 3-field lock satisfies the Stop guard" "$g"
 else sk "and a 3-field lock satisfies the Stop guard (no jq)"; fi
 kill "$sp" 2>/dev/null; rm -f "$R1/pid"
+# a FIFO at a watcher pid file isn't read: the hook goes on rather than block, at the store's pid file and at the name's
+# own. rwfifo <path>: rewake r1 with a FIFO there; 0 when it returns within 15 s on its own, 1 when it had to be released
+# by opening the FIFO for writing, 2 without mkfifo
+rwfifo() { mkfifo "$1" 2>/dev/null || return 2
+  rewake r1 AGENT_MAILBOX_REWAKE_MAX=2 >/dev/null 2>&1 & fp=$!; i=0
+  while kill -0 "$fp" 2>/dev/null && [ $i -lt 150 ]; do sleep 0.1; i=$((i+1)); done
+  if kill -0 "$fp" 2>/dev/null; then ( : > "$1" ) & op=$!; wait "$fp"; kill "$op" 2>/dev/null; rm -f "$1"; return 1; fi
+  wait "$fp"; rm -f "$1"; return 0; }
+rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid "$R1/declined" "$R1/last" "$R1/start"
+for f in "$RS/run/rw@$(cut -d' ' -f1 "$RS/session-stores/r1").pid" "$RS/run/rw.pid"; do
+  rwfifo "$f"; rc=$?
+  if [ "$rc" = 0 ]; then ok "the rewake hook goes on past a FIFO at run/${f##*/}"
+  elif [ "$rc" = 2 ]; then sk "the rewake hook goes on past a FIFO at run/${f##*/} (no mkfifo here)"
+  else no "the rewake hook blocked on a FIFO at run/${f##*/}" ""; fi
+done
+rm -f "$R1/declined" "$R1/last" "$R1/start"
 # a real rewake hook writes its own start time (field 4+) into run/pid
 rewake r1 AGENT_MAILBOX_REWAKE_MAX=60 >/dev/null 2>&1 & rwl=$!
 if up "$R1/pid"; then
@@ -8072,6 +8096,15 @@ else
   kill -TERM "$bg_a" 2>/dev/null; wait "$bg_a" 2>/dev/null
   no "hook never started for the declined hand-off check"
 fi
+# (11) relative AGENT_MAILBOX_STATE containing '=': rewake hook reads session-stores via stdin redirection, not awk operand
+mkdir -p "$T/eqrw/state=1/session-stores"
+printf '1111111111111111 rw %s\n' "$W/home-rw/.config/agent-mailbox/config" > "$T/eqrw/state=1/session-stores/r-eq"
+# (through the stand-in, as the 2.1.68 check above: CLAUDE_PID names cc.sh, so no ancestor Claude Code is found)
+in_dir "$T/eqrw" ccenv AGENT_MAILBOX_STATE=state=1 AI_AGENT=claude-code_2-1-68_harness "$SH" "$T/cc.sh" \
+  '{"session_id":"r-eq","prompt_id":"peq"}' >/dev/null 2>&1
+[ "$(cat "$T/eqrw/state=1/rewake/rw/r-eq@1111111111111111/declined" 2>/dev/null)" = peq ] &&
+  ok "rewake hook reads session-stores under relative AGENT_MAILBOX_STATE=state=1" ||
+  no "rewake hook missed session-stores under relative AGENT_MAILBOX_STATE=state=1" "$(ls -la "$T/eqrw/state=1/rewake/rw" 2>&1)"
 # (at the end, every hook and watcher the section left running is stopped, with what it started, by the pid its pid file
 # holds: their command lines name the plugin, not this run's folder, so the exit cleanup wouldn't find them, and one
 # still running holds the run's output open until its 60 s limit)
@@ -8254,6 +8287,81 @@ if [ -n "$SSH" ]; then
   ssh-keygen -Y sign -q -n agent-mailbox -f "$W/home-hp1/.config/agent-mailbox/keys/hp1" < "$T/pstore/mailbox/inbox/hp2/$badsentf" > "$T/pstore/mailbox/inbox/hp2/$badsentf.sig"
   expect "holds blocks a signed release with out-of-range sent: as unparseable in an open store too" 5 "bs#1 has a record from hp1 whose sent: time doesn't parse" as hp2 holds "bs#1" --version v1
 fi
+# a NUL byte in a header value or right after a closing --- makes the header malformed across awk implementations;
+# a NUL byte only in the body leaves a plain header unaffected
+nulvalf="20260102T000005Z-hp1-nulval.md"
+printf -- '---\nprotocol: 1\nfrom: hp1\nto: hp2\ntopic: nulval\ncontext: general\nsent: 2026-01-02T00:00:05Z\nin_reply_to: none\nneeds: ok\000extra\n---\n\nhi\n' > "$T/pstore/mailbox/inbox/hp2/$nulvalf"
+nulclosef="20260102T000006Z-hp1-nulclose.md"
+printf -- '---\nprotocol: 1\nfrom: hp1\nto: hp2\ntopic: nulclose\ncontext: general\nsent: 2026-01-02T00:00:06Z\nin_reply_to: none\nneeds: none\n---\000\nneeds: after\n---\n\nhi\n' > "$T/pstore/mailbox/inbox/hp2/$nulclosef"
+nulbodyf="20260102T000007Z-hp1-nulbody.md"
+printf -- '---\nprotocol: 1\nfrom: hp1\nto: hp2\ntopic: nulbody\ncontext: general\nsent: 2026-01-02T00:00:07Z\nin_reply_to: none\nneeds: none\n---\n\nhi\000there\n' > "$T/pstore/mailbox/inbox/hp2/$nulbodyf"
+expect "list --long marks a message with a NUL byte in a header value as malformed" 0 "nulval\.md from \? topic \? age \? header not plain" as hp2 list --long
+expect "list --long marks a message with a NUL byte right after closing --- as malformed" 0 "nulclose\.md from \? topic \? age \? header not plain" as hp2 list --long
+expect "list --long still parses a plain header when a NUL byte appears only in the body" 0 "nulbody\.md from hp1 topic nulbody" as hp2 list --long
+expect "list --from skips a message with a NUL byte in a header value" 3 "no mail for hp2 from hp1 on topic nulval" as hp2 list --from hp1 --topic nulval
+expect "list --from skips a message with a NUL byte right after closing ---" 3 "no mail for hp2 from hp1 on topic nulclose" as hp2 list --from hp1 --topic nulclose
+expect "read marks a message with a NUL byte in a header value as [bad]" 0 "nulval\.md \[bad\]" as hp2 read "$nulvalf"
+expect "read marks a message with a NUL byte right after closing --- as [bad]" 0 "nulclose\.md \[bad\]" as hp2 read "$nulclosef"
+sout_nul=$(as hp1 sent 2>&1); src_nul=$?
+[ "$src_nul" = 0 ] && printf '%s\n' "$sout_nul" | grep -q "nulval\.md to hp2 age .* header not plain" &&
+  printf '%s\n' "$sout_nul" | grep -q "nulclose\.md to hp2 age .* header not plain" &&
+  printf '%s\n' "$sout_nul" | grep "nulbody\.md to hp2" | grep -vq "header not plain" &&
+  ok "sent lists a message with a NUL byte in its header as header not plain, and one with a NUL only in the body as plain" ||
+  no "sent hid or misread a message with a NUL byte (exit $src_nul)" "$sout_nul"
+expect "reply refuses a message with a NUL byte in a header value" 1 "header that isn't plain" sh -c "echo ans | HOME='$W/home-hp2' '$SH' '$CLI' reply '$nulvalf' -"
+expect "reply refuses a message with a NUL byte right after closing ---" 1 "header that isn't plain" sh -c "echo ans | HOME='$W/home-hp2' '$SH' '$CLI' reply '$nulclosef' -"
+cp "$T/pstore/mailbox/agents/hp1.md" "$T/hp1.md.bak"
+printf -- '---\nname: hp1\nkind: t\nabout: bad\000val\nruns_on: \nwatch: \nstatus: active\nkey: \nregistered: 2026-01-01T00:00:00Z\n---\n' > "$T/pstore/mailbox/agents/hp1.md"
+expect "update refuses a record whose header contains a NUL byte, naming it as a cause" 1 "can't read the header of mailbox/agents/hp1\.md \(CRLF line endings, a NUL byte," as hp1 update --about ok
+cp "$T/hp1.md.bak" "$T/pstore/mailbox/agents/hp1.md"
+# holds reads a signed hold with a NUL byte in its header as it reads one with a carriage return in the same place;
+# one with either in a value, inside the header or in a key is a record whose header isn't plain, and blocks
+if [ -n "$SSH" ]; then
+  nh_rel=$(echo r | as hp1 send hp2 nulhold - --release "nh#1 v1" 2>/dev/null | sed -n 's|^sent ||p')
+  [ -n "$nh_rel" ] || no "the release for the NUL-header hold checks wasn't sent"
+  nulholdf="20991231T000000Z-hp1-nulhold.md"
+  nh_put() { # <placement> <printf escape of the byte>
+    nh_o="---" nh_f="hp1" nh_n="wait" nh_i="nh#1 v1" nh_c="---"
+    case "$1" in
+      (needs) nh_n="wait$2x" ;; (from) nh_f="hp1$2" ;; (item) nh_i="nh#1$2 v1" ;; (open) nh_o="---$2" ;;
+      (close) nh_c="---$2" ;; (midclose) nh_n="wait\\n-$2--" ;; (keynul) nh_n="wait\\nh$2old: other v1" ;;
+    esac
+    printf -- "$nh_o"'\nprotocol: 1\nfrom: '"$nh_f"'\nto: hp2\ntopic: nulhold\ncontext: general\nsent: 2099-12-31T00:00:00Z\nin_reply_to: none\nneeds: '"$nh_n"'\nhold: '"$nh_i"'\n'"$nh_c"'\n\nhi\n' > "$T/pstore/mailbox/inbox/hp2/$nulholdf"
+    ssh-keygen -Y sign -q -n agent-mailbox -f "$W/home-hp1/.config/agent-mailbox/keys/hp1" < "$T/pstore/mailbox/inbox/hp2/$nulholdf" > "$T/pstore/mailbox/inbox/hp2/$nulholdf.sig"
+  }
+  for nh_at in needs from item open close midclose keynul; do
+    [ -n "$nh_rel" ] || break
+    nh_put "$nh_at" '\r'; nh_cr=$(as hp2 holds "nh#1" --version v1 2>&1); nh_crc=$?
+    nh_put "$nh_at" '\000'; nh_nul=$(as hp2 holds "nh#1" --version v1 2>&1); nh_nrc=$?
+    [ "$nh_nrc" = "$nh_crc" ] && [ "$nh_nul" = "$nh_cr" ] &&
+      ok "holds reads a signed hold with a NUL byte ($nh_at) as one with a carriage return there" ||
+      no "holds read a signed hold with a NUL byte ($nh_at) unlike one with a carriage return" "CR: exit $nh_crc [$nh_cr] NUL: exit $nh_nrc [$nh_nul]"
+    case "$nh_at" in (needs|midclose|keynul)
+      expect "holds blocks on a later signed hold with a NUL byte ($nh_at)" 5 "nh#1 has a record from hp1 whose header isn't plain" as hp2 holds "nh#1" --version v1 ;;
+    esac
+  done
+  rm -f "$T/pstore/mailbox/inbox/hp2/$nulholdf" "$T/pstore/mailbox/inbox/hp2/$nulholdf.sig" "$T/pstore/$nh_rel" "$T/pstore/$nh_rel.sig"
+fi
+# sent reads a message with a NUL byte after its sender as it reads one with a carriage return there
+nulfromf="20260102T000008Z-hp1-nulfrom.md"
+for nf_b in '\r' '\000'; do
+  printf -- '---\nprotocol: 1\nfrom: hp1'"$nf_b"'\nto: hp2\ntopic: nulfrom\ncontext: general\nsent: 2026-01-02T00:00:08Z\nin_reply_to: none\nneeds: none\n---\n\nhi\n' > "$T/pstore/mailbox/inbox/hp2/$nulfromf"
+  # (only its own line is compared: other rows' ages can tick between the two runs)
+  nf_out=$(as hp1 sent 2>&1); nf_rc=$?; nf_out=$(printf '%s\n' "$nf_out" | grep 'nulfrom'); [ "$nf_b" = '\000' ] || nf_cr="$nf_rc $nf_out"
+done
+[ "$nf_rc $nf_out" = "$nf_cr" ] && ok "sent reads a message with a NUL byte after its sender as one with a carriage return there" ||
+  no "sent read a message with a NUL byte after its sender unlike one with a carriage return" "CR: [$nf_cr] NUL: [$nf_rc $nf_out]"
+rm -f "$T/pstore/mailbox/inbox/hp2/$nulfromf"
+# the byte 0x01 is an ordinary character in a header value: what the CLI writes with it, it reads back
+cp "$T/pstore/mailbox/agents/hp1.md" "$T/hp1.md.bak"; cp "$T/pstore/mailbox/agents/hp1.md.sig" "$T/hp1.md.sig.bak" 2>/dev/null
+expect "update writes an about value containing the byte 0x01" 0 "^update: hp1" as hp1 update --about "$(printf 'a\001b')"
+expect "and update reads that record again" 0 "^update: hp1" as hp1 update --about restored
+cp "$T/hp1.md.bak" "$T/pstore/mailbox/agents/hp1.md"; cp "$T/hp1.md.sig.bak" "$T/pstore/mailbox/agents/hp1.md.sig" 2>/dev/null
+soh_m=$(echo hi | as hp1 send hp2 sohneeds - --needs "$(printf 'p\001q')" 2>/dev/null | sed -n 's|^sent ||p')
+if [ -n "$SSH" ]; then soh_want="^verified\$" soh_rc=0; else soh_want="^unsigned\$" soh_rc=6; fi
+[ -n "$soh_m" ] && expect "a message whose needs value contains the byte 0x01 reads as plain" "$soh_rc" "$soh_want" as hp2 verify "$(basename "$soh_m")" ||
+  no "send with the byte 0x01 in --needs wrote no message"
+rm -f "$T/pstore/$soh_m" "$T/pstore/$soh_m.sig"
 }
 section received-headers sec_received_headers
 
@@ -9454,6 +9562,109 @@ wait
 # a git store given by a path starting with '-' is a path, never an option to git clone
 mkdir -p "$T/rel3"; git init -q --bare "$T/rel3/-st.git"
 expect "a git store at a relative path starting with - works" 0 "initialized" in_dir "$T/rel3" env HOME="$W/home-g9" AGENT_MAILBOX_STORE=-st.git "$SH" "$CLI" init
+# paths containing '=' (awk would read <ident>=<val> operands as variable assignments and wait on stdin):
+# relative dir store (init, register, update, send, reply), relative state dir, and verify paths (isolated so each bites on its own)
+mkdir -p "$T/eqwork/dir=1"
+eq_in() { _h=$1; shift; in_dir "$T/eqwork" sh -c 'h=$1; shift; HOME="$h" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$@" </dev/null' sh "$_h" "$SH" "$CLI" "$@"; }
+for a in eq1 eq2; do in_dir "$T/eqwork" env HOME="$W/home-$a" "$SH" "$CLI" setup --store "store=1" --adapter dir --name $a >/dev/null; done
+expect "dir store at relative path store=1 initializes" 0 "initialized" eq_in "$W/home-eq1" init
+if [ -n "$SSH" ]; then
+  expect "and registers eq1 with store=1" 0 "^register: eq1" eq_in "$W/home-eq1" register --kind t --about t
+  expect "and registers eq2 with store=1" 0 "^register: eq2" eq_in "$W/home-eq2" register --kind t --about t
+else
+  expect "and registers eq1 with store=1" 0 "^register: eq1" eq_in "$W/home-eq1" register --kind t --about t --no-key
+  expect "and registers eq2 with store=1" 0 "^register: eq2" eq_in "$W/home-eq2" register --kind t --about t --no-key
+fi
+expect "update works on dir store at relative path store=1" 0 "^update: eq1" eq_in "$W/home-eq1" update --about updated
+# update's record rewrite reads the record by redirection there: it keeps a header line it doesn't manage, and the body
+awk 'NR == 2 { print "x-example: 1" } { print } END { print "notes below the header" }' "$T/eqwork/store=1/mailbox/agents/eq1.md" > "$T/eqwork/eq1.tmp" && mv "$T/eqwork/eq1.tmp" "$T/eqwork/store=1/mailbox/agents/eq1.md"
+expect "update on store=1 with a header line it doesn't manage works" 0 "^update: eq1" eq_in "$W/home-eq1" update --about kept
+grep -qx 'x-example: 1' "$T/eqwork/store=1/mailbox/agents/eq1.md" && grep -qx 'notes below the header' "$T/eqwork/store=1/mailbox/agents/eq1.md" &&
+  grep -qx 'about: kept' "$T/eqwork/store=1/mailbox/agents/eq1.md" &&
+  ok "and keeps the record's other header lines and its body on store=1" ||
+  no "update on store=1 dropped what it doesn't manage" "$(cat "$T/eqwork/store=1/mailbox/agents/eq1.md" 2>&1)"
+printf 'hello eq\n' > "$T/eqwork/body"
+out=$(eq_in "$W/home-eq1" send eq2 eqmsg "$T/eqwork/body" 2>&1); rc=$?
+eqm=$(printf '%s\n' "$out" | sed -n 's|^sent ||p')
+[ "$rc" = 0 ] && [ -n "$eqm" ] && ok "send works on dir store at relative path store=1" ||
+  no "send failed on store=1 (exit $rc)" "$out"
+expect "reply works on dir store at relative path store=1" 0 "^sent " eq_in "$W/home-eq2" reply "$eqm" "$T/eqwork/body"
+# separate normal store so verify on a=b.md / dir=1/msg.md and relative AGENT_MAILBOX_STATE=state=1 bite independently
+for a in eq3 eq4; do as $a setup --store "$T/eqnorm" --adapter dir --name $a >/dev/null; done
+as eq3 init >/dev/null
+if [ -n "$SSH" ]; then
+  as eq3 register --kind t --about t >/dev/null 2>&1
+  as eq4 register --kind t --about t >/dev/null 2>&1
+else
+  as eq3 register --kind t --about t --no-key >/dev/null 2>&1
+  as eq4 register --kind t --about t --no-key >/dev/null 2>&1
+fi
+eqn=$(as eq3 send eq4 eqv "$T/eqwork/body" 2>/dev/null | sed -n 's|^sent ||p')
+cp "$T/eqnorm/$eqn" "$T/eqwork/a=b.md"
+cp "$T/eqnorm/$eqn" "$T/eqwork/dir=1/msg.md"
+if [ -n "$SSH" ]; then
+  cp "$T/eqnorm/$eqn.sig" "$T/eqwork/a=b.md.sig"
+  cp "$T/eqnorm/$eqn.sig" "$T/eqwork/dir=1/msg.md.sig"
+  expect "verify on relative path a=b.md verifies instead of reading stdin" 0 "^verified$" eq_in "$W/home-eq4" verify "a=b.md"
+  expect "verify on relative path dir=1/msg.md verifies instead of reading stdin" 0 "^verified$" eq_in "$W/home-eq4" verify "dir=1/msg.md"
+else
+  expect "verify on relative path a=b.md reads unsigned, not bad" 6 "^unsigned$" eq_in "$W/home-eq4" verify "a=b.md"
+  expect "verify on relative path dir=1/msg.md reads unsigned, not bad" 6 "^unsigned$" eq_in "$W/home-eq4" verify "dir=1/msg.md"
+fi
+as eq4 consume "$(basename "$eqn")" >/dev/null 2>&1
+in_dir "$T/eqwork" sh -c 'HOME="$1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_STATE="state=1" AGENT_MAILBOX_SESSION=eqs "$2" "$3" watch 1 1 </dev/null >/dev/null 2>&1' sh "$W/home-eq4" "$SH" "$CLI"
+expect "watch and doctor work with relative AGENT_MAILBOX_STATE=state=1" 0 "warn no watcher for eq4 is running on this store, though this session ran watch for it" \
+  in_dir "$T/eqwork" sh -c 'HOME="$1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_STATE="state=1" AGENT_MAILBOX_SESSION=eqs "$2" "$3" doctor </dev/null' sh "$W/home-eq4" "$SH" "$CLI"
+# session_store first awk: plain watch retires another store's line under relative AGENT_MAILBOX_STATE=state=1
+mkdir -p "$T/eqwork/state=1/session-stores"
+printf '1111111111111111 eq4 /tmp/other.cfg\n' > "$T/eqwork/state=1/session-stores/eqs-retire"
+in_dir "$T/eqwork" sh -c 'HOME="$1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_STATE="state=1" AGENT_MAILBOX_SESSION=eqs-retire "$2" "$3" watch 1 1 </dev/null >/dev/null 2>&1' sh "$W/home-eq4" "$SH" "$CLI"
+grep -qx "1111111111111111 eq4 -" "$T/eqwork/state=1/session-stores/eqs-retire" &&
+  ok "plain watch retires another store line under relative AGENT_MAILBOX_STATE=state=1" ||
+  no "plain watch did not retire another store line under state=1" "$(cat "$T/eqwork/state=1/session-stores/eqs-retire" 2>&1)"
+# session_store second awk: watching again under state=1 finds the store line it wrote, so it adds no second one
+for i in 1 2; do
+  in_dir "$T/eqwork" sh -c 'HOME="$1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_STATE="state=1" AGENT_MAILBOX_SESSION=eqs-twice "$2" "$3" watch 1 1 </dev/null >/dev/null 2>&1' sh "$W/home-eq4" "$SH" "$CLI"
+done
+[ "$(wc -l < "$T/eqwork/state=1/session-stores/eqs-twice" 2>/dev/null)" -eq 1 ] 2>/dev/null &&
+  ok "watching twice under relative AGENT_MAILBOX_STATE=state=1 records the store line once" ||
+  no "watching twice under state=1 didn't record the store line exactly once" "$(cat "$T/eqwork/state=1/session-stores/eqs-twice" 2>&1)"
+# watch --also awk: detects another store's line under state=1 and refuses a mismatched --config
+printf '1111111111111111 eq4 /tmp/other.cfg\n' > "$T/eqwork/state=1/session-stores/eqs-also"
+expect "watch --also sees another store line under state=1 and refuses mismatched --config" 1 "which doesn't name this store" \
+  in_dir "$T/eqwork" sh -c 'HOME="$1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_STATE="state=1" AGENT_MAILBOX_SESSION=eqs-also AGENT_MAILBOX_STORE="$4" AGENT_MAILBOX_ADAPTER=dir AGENT_MAILBOX_NAME=eq4 "$2" "$3" --config "$5" watch 1 1 --also </dev/null' \
+  sh "$W/home-eq4" "$SH" "$CLI" "$T/eqnorm" "$W/home-eq1/.config/agent-mailbox/config"
+# doctor's two awks under state=1: with two store lines and a legacy rewake folder, doctor ignores the legacy
+# folder (first awk) and appends --also to its re-arm command (second awk)
+cp "$T/eqwork/state=1/session-stores/eqs" "$T/eqwork/state=1/session-stores/eqs-doc"
+printf '1111111111111111 eq4 /tmp/other.cfg\n' >> "$T/eqwork/state=1/session-stores/eqs-doc"
+mkdir -p "$T/eqwork/state=1/rewake/eq4/eqs-doc"
+expect "doctor with two store lines under state=1 ignores legacy rewake folder and prints --also" 0 \
+  "warn no watcher for eq4 is running on this store.*watch 120 0 --also" \
+  in_dir "$T/eqwork" sh -c 'HOME="$1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_STATE="state=1" AGENT_MAILBOX_SESSION=eqs-doc "$2" "$3" doctor </dev/null' sh "$W/home-eq4" "$SH" "$CLI"
+# git adapter packed-refs and lost-HEAD reflog awks under relative AGENT_MAILBOX_STATE=state=1
+git init -q --bare "$T/eqwork/eqgit.git"; git --git-dir="$T/eqwork/eqgit.git" symbolic-ref HEAD refs/heads/main
+eq_git() { _h=$1; shift; in_dir "$T/eqwork" sh -c 'h=$1; shift; HOME="$h" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_STATE="state=1" AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$@" </dev/null' sh "$_h" "$SH" "$CLI" "$@"; }
+eq_git "$W/home-eqg" setup --store "$T/eqwork/eqgit.git" --adapter git --name eqg >/dev/null
+eq_git "$W/home-eqg" init >/dev/null
+eq_git "$W/home-eqg" register --kind t --about t --no-key >/dev/null 2>&1
+eqcl=$(find "$T/eqwork/state=1/checkouts" -maxdepth 1 -mindepth 1 -type d -name '*-eqg' | head -n 1)
+eq_orig=$(git -C "$eqcl" rev-parse HEAD)
+rm -f "$eqcl/.git/refs/heads/main"
+printf '# pack-refs with: peeled fully-peeled sorted \n%s refs/heads/z1\n%s refs/heads/z2\n%s refs/heads/z3\n%s refs/heads/z4\n%s refs/heads/main\n' \
+  "$eq_orig" "$eq_orig" "$eq_orig" "$eq_orig" "$eq_orig" > "$eqcl/.git/packed-refs"
+expect "git packed-refs check refuses an unresolvable packed entry under AGENT_MAILBOX_STATE=state=1" 1 \
+  "refs/heads/main is listed in packed-refs but cannot be resolved" eq_git "$W/home-eqg" list
+rm -f "$eqcl/.git/packed-refs"
+git -C "$eqcl" update-ref refs/heads/main "$eq_orig"
+printf '#!/bin/sh\necho rejected >&2\nexit 1\n' > "$T/eqwork/eqgit.git/hooks/pre-receive"
+chmod +x "$T/eqwork/eqgit.git/hooks/pre-receive"
+printf 'unpub\n' | in_dir "$T/eqwork" sh -c 'HOME="$1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_STATE="state=1" AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$2" "$3" send eqg eq-lost -' sh "$W/home-eqg" "$SH" "$CLI" >/dev/null 2>&1 || true
+rm -f "$T/eqwork/eqgit.git/hooks/pre-receive"
+eq_unpub=$(git -C "$eqcl" rev-parse HEAD)
+git -C "$eqcl" update-ref -d refs/heads/main
+expect "git lost-HEAD reflog check finds unpublished commit under AGENT_MAILBOX_STATE=state=1" 1 \
+  "update-ref refs/heads/main $eq_unpub" eq_git "$W/home-eqg" agents
 }
 section doctor-odd-values sec_doctor_odd_values
 
@@ -10235,7 +10446,7 @@ if [ -n "$SSH" ]; then
     AGENT_MAILBOX_NAME= "$SH" "$CLI" --config "$T/uku2.config" setup --store "$T/uk-dir" --adapter dir --name uku2 >/dev/null
   ln -s "$T/no-such-agent-record" "$T/uk-dir/mailbox/agents/uklink.md"
   expect "dir: register stops when a dangling symlink sits in agents/" 1 \
-    "^agent-mailbox: can't read mailbox/agents/uklink\.md, uklink's record" \
+    "^agent-mailbox: refusing to read through a symlink in the store: mailbox/agents/uklink\\.md" \
     env HOME="$W/home-uk-dir" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
       AGENT_MAILBOX_NAME= "$SH" "$CLI" --config "$T/uku.config" register --kind t --about uku --key "$T/k-uku.pub"
   rm -f "$T/uk-dir/mailbox/agents/uklink.md"
@@ -10254,6 +10465,33 @@ if [ -n "$SSH" ]; then
     [ ! -e "$T/uk-dir/mailbox/agents/uku2.md" ] && [ ! -e "$T/uk-dir/mailbox/inbox/uku2" ] &&
     ok "dir: and leaves no record or inbox when an unreadable record stopped register" ||
     no "dir: register left files after stopping on unreadable record" "$(ls -A "$T/uk-dir/mailbox/agents" "$T/uk-dir/mailbox/inbox" 2>&1)"
+  # a file in agents/ whose name doesn't match NAME_RE (e.g. BAD_NAME.md) is skipped by register's duplicate-key scan
+  ssh-keygen -q -t ed25519 -N '' -f "$T/k-ukbad"
+  printf -- '---\nname: BAD_NAME\nkind: t\nabout: t\nstatus: active\nkey: %s\nregistered: 2026-01-01T00:00:00Z\n---\n' \
+    "$(cut -d' ' -f1,2 "$T/k-ukbad.pub")" > "$T/uk-dir/mailbox/agents/BAD_NAME.md"
+  env HOME="$W/home-uk-dir" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+    AGENT_MAILBOX_NAME= "$SH" "$CLI" --config "$T/ukn.config" setup --store "$T/uk-dir" --adapter dir --name ukn >/dev/null
+  expect "dir: register skips a record file in agents/ whose name doesn't match NAME_RE" 0 "^register: ukn " \
+    env HOME="$W/home-uk-dir" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+      AGENT_MAILBOX_NAME= "$SH" "$CLI" --config "$T/ukn.config" register --kind t --about ukn --key "$T/k-ukbad.pub"
+  rm -f "$T/uk-dir/mailbox/agents/BAD_NAME.md"
+  # an agents/ folder that can be searched and written (chmod 300) but not listed stops register via listable
+  env HOME="$W/home-uk-dir" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+    AGENT_MAILBOX_NAME= "$SH" "$CLI" --config "$T/ukl.config" setup --store "$T/uk-dir" --adapter dir --name ukl >/dev/null
+  chmod 300 "$T/uk-dir/mailbox/agents"
+  if (CDPATH= cd -P -- "$T/uk-dir/mailbox/agents" && ls -A >/dev/null) 2>/dev/null; then
+    chmod 755 "$T/uk-dir/mailbox/agents"
+    sk "dir: register stops when agents/ can't be listed (chmod 300 doesn't stop this user)"
+  else
+    expect "dir: register stops when agents/ is searchable/writable (300) but not listable" 1 \
+      "^agent-mailbox: can't list mailbox/agents\$" \
+      env HOME="$W/home-uk-dir" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+        AGENT_MAILBOX_NAME= "$SH" "$CLI" --config "$T/ukl.config" register --kind t --about ukl --key "$T/k-uka.pub"
+    chmod 755 "$T/uk-dir/mailbox/agents"
+    [ ! -e "$T/uk-dir/mailbox/agents/ukl.md" ] && [ ! -e "$T/uk-dir/mailbox/inbox/ukl" ] &&
+      ok "dir: and leaves no record or inbox when agents/ couldn't be listed" ||
+      no "dir: register left files after agents/ couldn't be listed" "$(ls -A "$T/uk-dir/mailbox/agents" "$T/uk-dir/mailbox/inbox" 2>&1)"
+  fi
   # the passphrase prompt: a shim ssh reports a version and a shim ssh-keygen logs SSH_ASKPASS_REQUIRE for each signing.
   # Signing asks in the terminal (never) only when the command's stdin is a terminal, the variable isn't set, and
   # OpenSSH is 8.4 or later
@@ -10794,14 +11032,21 @@ clean_inboxes() {
 }
 # run_dpid <agent> <path-prefix> <pidfile> <args...>
 run_dpid() { _a=$1 _pp=$2 _pf=$3; shift 3
-  HOME="$W/home-$_a" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
-    AGENT_MAILBOX_NAME= KILL_PID_FILE="$_pf" PATH="$_pp:$PATH" \
-    "$SH" -c 'echo $$ > "$KILL_PID_FILE"; exec "$@"' sh "$SH" "$CLI" "$@"; }
+  if command -v perl >/dev/null 2>&1; then
+    HOME="$W/home-$_a" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+      AGENT_MAILBOX_NAME= KILL_PID_FILE="$_pf" PATH="$_pp:$PATH" \
+      perl -e '$SIG{INT} = $SIG{TERM} = $SIG{HUP} = "DEFAULT"; exec @ARGV or exit 127' \
+      "$SH" -c 'echo $$ > "$KILL_PID_FILE"; exec "$@"' sh "$SH" "$CLI" "$@"
+  else
+    HOME="$W/home-$_a" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+      AGENT_MAILBOX_NAME= KILL_PID_FILE="$_pf" PATH="$_pp:$PATH" \
+      "$SH" -c 'echo $$ > "$KILL_PID_FILE"; exec "$@"' sh "$SH" "$CLI" "$@"
+  fi; }
 # run_dpg <agent> <path-prefix> <pidfile> <args...>: same, in its own process group (PID == PGID) for group signals
 run_dpg() { _a=$1 _pp=$2 _pf=$3; shift 3
   HOME="$W/home-$_a" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
     AGENT_MAILBOX_NAME= KILL_PID_FILE="$_pf" PATH="$_pp:$PATH" \
-    perl -e '$p = fork; defined $p or exit 127; if (!$p) { setpgrp(0, 0); exec @ARGV or exit 127 }
+    perl -e '$p = fork; defined $p or exit 127; if (!$p) { setpgrp(0, 0); $SIG{INT} = $SIG{TERM} = $SIG{HUP} = "DEFAULT"; exec @ARGV or exit 127 }
       waitpid $p, 0; exit($? & 127 ? 128 + ($? & 127) : $? >> 8)' \
     "$SH" -c 'echo $$ > "$KILL_PID_FILE"; exec "$@"' sh "$SH" "$CLI" "$@"; }
 if [ -n "$SSH" ]; then
@@ -11133,8 +11378,9 @@ EOF
     ok "dir: unsigned send --consume under group TERM before consume finishes consuming and reports sent" ||
     no "dir: unsigned send --consume under group TERM before consume failed (exit $rc)" "$out"
   expect "and dw2's unsigned-consumed message is gone under group TERM" 3 "no mail for dw2" as dw2 list
-  # 4k. consume under group TERM at three mid- and post-loop points: .sig rm (after 1st .md is unlinked), 2nd message's
-  # .md rm (after 1st message is gone), and later_drop's rm (after the removal loop, guarding against restoring traps early)
+  # 4k. consume under group TERM, INT and HUP at three mid- and post-loop points: .sig rm (after 1st .md is unlinked),
+  # 2nd message's .md rm (after 1st message is gone), and later_drop's rm (after the removal loop); the shim removes
+  # the pid file when it signals, so a pid file left behind means no signal was sent
   cat > "$T/rmpg-con/rm" <<EOF
 #!/bin/sh
 for a in "\$@"; do
@@ -11144,27 +11390,31 @@ for a in "\$@"; do
   esac
   if [ -n "\$hit" ] && [ -f "\$KILL_PID_FILE" ]; then
     pg=\$(cat "\$KILL_PID_FILE"); '$REAL_RM' -f "\$KILL_PID_FILE"
-    kill -TERM -"\$pg" 2>/dev/null || :
+    kill -"\${KILL_SIG:-TERM}" -"\$pg" 2>/dev/null || :
   fi
 done
 exec '$REAL_RM' "\$@"
 EOF
   chmod +x "$T/rmpg-con/rm"
-  for _kk in sig second later; do
-    clean_inboxes
-    as dw1 send dw2 "pgcon-${_kk}-1" "$T/m" >/dev/null 2>&1
-    as dw1 send dw2 "pgcon-${_kk}-2" "$T/m" >/dev/null 2>&1
-    pc1=$(basename "$(as dw2 list | grep -- "-dw1-pgcon-${_kk}-1\\.md\$" | head -n 1)")
-    pc2=$(basename "$(as dw2 list | grep -- "-dw1-pgcon-${_kk}-2\\.md\$" | head -n 1)")
-    as dw2 later "$pc1" >/dev/null 2>&1
-    lf_dw2=$(ls "$ST_DW2"/later/*/dw2 2>/dev/null | head -n 1)
-    out=$(KILL_KIND="$_kk" run_dpg dw2 "$T/rmpg-con" "$T/pg6-$_kk" consume "$pc1" "$pc2" 2>&1); rc=$?
-    left=$(ls -A "$T/store/mailbox/inbox/dw2" | grep -v '^\.keep$' | tr '\n' ' ')
-    lf_gone=""; [ -n "$lf_dw2" ] && [ ! -e "$lf_dw2" ] && lf_gone=1
-    as dw2 later >/dev/null 2>&1; lrc=$?
-    [ "$rc" = 0 ] && printf '%s\n' "$out" | grep -qx "consumed" && [ -z "$left" ] && [ -n "$lf_gone" ] && [ "$lrc" = 3 ] &&
-      ok "dir: consume under group TERM at $_kk rm finishes removing .md, .sig, remaining messages and later mark" ||
-      no "dir: consume under group TERM at $_kk rm split or left debris (exit $rc, lf_gone=$lf_gone, later $lrc)" "left=[$left] out=[$out]"
+  for _ks in TERM INT HUP; do
+    case "$_ks" in (TERM) _kl=term ;; (INT) _kl=int ;; (HUP) _kl=hup ;; esac
+    for _kk in sig second later; do
+      clean_inboxes
+      as dw1 send dw2 "pgcon-${_kl}-${_kk}-1" "$T/m" >/dev/null 2>&1
+      as dw1 send dw2 "pgcon-${_kl}-${_kk}-2" "$T/m" >/dev/null 2>&1
+      pc1=$(basename "$(as dw2 list | grep -- "-dw1-pgcon-${_kl}-${_kk}-1\\.md\$" | head -n 1)")
+      pc2=$(basename "$(as dw2 list | grep -- "-dw1-pgcon-${_kl}-${_kk}-2\\.md\$" | head -n 1)")
+      as dw2 later "$pc1" >/dev/null 2>&1
+      lf_dw2=$(ls "$ST_DW2"/later/*/dw2 2>/dev/null | head -n 1)
+      out=$(KILL_SIG="$_ks" KILL_KIND="$_kk" run_dpg dw2 "$T/rmpg-con" "$T/pg6-$_kl-$_kk" consume "$pc1" "$pc2" 2>&1); rc=$?
+      left=$(ls -A "$T/store/mailbox/inbox/dw2" | grep -v '^\.keep$' | tr '\n' ' ')
+      lf_gone=""; [ -n "$lf_dw2" ] && [ ! -e "$lf_dw2" ] && lf_gone=1
+      as dw2 later >/dev/null 2>&1; lrc=$?
+      [ "$rc" = 0 ] && printf '%s\n' "$out" | grep -qx "consumed" && [ -z "$left" ] && [ -n "$lf_gone" ] && [ "$lrc" = 3 ] &&
+        [ ! -e "$T/pg6-$_kl-$_kk" ] &&
+        ok "dir: consume under group $_ks at $_kk rm finishes removing .md, .sig, remaining messages and later mark" ||
+        no "dir: consume under group $_ks at $_kk rm split or left debris (exit $rc, lf_gone=$lf_gone, later $lrc)" "left=[$left] out=[$out]"
+    done
   done
 else
   sk "dir: process-group signal checks (no perl)"
@@ -11205,7 +11455,7 @@ out=$(run_dpid dw2 "$T/rmbin" "$T/p4" send dw1 sc-ans "$T/m" --consume "$m2" 2>&
   no "dir: send --consume TERMed before consume split or failed silently (exit $rc)" "$out"
 expect "and dw2's consumed message is gone" 3 "no mail for dw2" as dw2 list
 expect "and dw1 received sc-ans" 0 "-dw2-sc-ans\.md$" as dw1 list
-# 7. PID-only TERM on consume at three mid- and post-loop points: .sig rm, 2nd message's .md rm, and later_drop's rm
+# 7. PID-only TERM, INT and HUP on consume at three mid- and post-loop points: .sig rm, 2nd message's .md rm, and later_drop's rm
 cat > "$T/rmbin-con/rm" <<EOF
 #!/bin/sh
 for a in "\$@"; do
@@ -11216,7 +11466,7 @@ for a in "\$@"; do
   if [ -n "\$hit" ] && [ -f "\$KILL_PID_FILE" ]; then
     pid=\$(cat "\$KILL_PID_FILE")
     '$REAL_RM' -f "\$KILL_PID_FILE"
-    kill -TERM "\$pid" 2>/dev/null || :
+    kill -"\${KILL_SIG:-TERM}" "\$pid" 2>/dev/null || :
     sleep 0.3
     kill -0 "\$pid" 2>/dev/null || exit 143
   fi
@@ -11224,21 +11474,25 @@ done
 exec '$REAL_RM' "\$@"
 EOF
 chmod +x "$T/rmbin-con/rm"
-for _kk in sig second later; do
-  clean_inboxes
-  as dw1 send dw2 "con-${_kk}-1" "$T/m" >/dev/null 2>&1
-  as dw1 send dw2 "con-${_kk}-2" "$T/m" >/dev/null 2>&1
-  cc1=$(basename "$(as dw2 list | grep -- "-dw1-con-${_kk}-1\\.md\$" | head -n 1)")
-  cc2=$(basename "$(as dw2 list | grep -- "-dw1-con-${_kk}-2\\.md\$" | head -n 1)")
-  as dw2 later "$cc1" >/dev/null 2>&1
-  lf_dw2=$(ls "$ST_DW2"/later/*/dw2 2>/dev/null | head -n 1)
-  out=$(KILL_KIND="$_kk" run_dpid dw2 "$T/rmbin-con" "$T/p5-$_kk" consume "$cc1" "$cc2" 2>&1); rc=$?
-  left=$(ls -A "$T/store/mailbox/inbox/dw2" | grep -v '^\.keep$' | tr '\n' ' ')
-  lf_gone=""; [ -n "$lf_dw2" ] && [ ! -e "$lf_dw2" ] && lf_gone=1
-  as dw2 later >/dev/null 2>&1; lrc=$?
-  [ "$rc" = 0 ] && printf '%s\n' "$out" | grep -qx "consumed" && [ -z "$left" ] && [ -n "$lf_gone" ] && [ "$lrc" = 3 ] &&
-    ok "dir: consume TERMed at $_kk rm finishes removing .md, .sig, remaining messages and later mark" ||
-    no "dir: consume TERMed at $_kk rm split or left debris (exit $rc, lf_gone=$lf_gone, later $lrc)" "left=[$left] out=[$out]"
+for _ks in TERM INT HUP; do
+  case "$_ks" in (TERM) _kl=term ;; (INT) _kl=int ;; (HUP) _kl=hup ;; esac
+  for _kk in sig second later; do
+    clean_inboxes
+    as dw1 send dw2 "con-${_kl}-${_kk}-1" "$T/m" >/dev/null 2>&1
+    as dw1 send dw2 "con-${_kl}-${_kk}-2" "$T/m" >/dev/null 2>&1
+    cc1=$(basename "$(as dw2 list | grep -- "-dw1-con-${_kl}-${_kk}-1\\.md\$" | head -n 1)")
+    cc2=$(basename "$(as dw2 list | grep -- "-dw1-con-${_kl}-${_kk}-2\\.md\$" | head -n 1)")
+    as dw2 later "$cc1" >/dev/null 2>&1
+    lf_dw2=$(ls "$ST_DW2"/later/*/dw2 2>/dev/null | head -n 1)
+    out=$(KILL_SIG="$_ks" KILL_KIND="$_kk" run_dpid dw2 "$T/rmbin-con" "$T/p5-$_kl-$_kk" consume "$cc1" "$cc2" 2>&1); rc=$?
+    left=$(ls -A "$T/store/mailbox/inbox/dw2" | grep -v '^\.keep$' | tr '\n' ' ')
+    lf_gone=""; [ -n "$lf_dw2" ] && [ ! -e "$lf_dw2" ] && lf_gone=1
+    as dw2 later >/dev/null 2>&1; lrc=$?
+    [ "$rc" = 0 ] && printf '%s\n' "$out" | grep -qx "consumed" && [ -z "$left" ] && [ -n "$lf_gone" ] && [ "$lrc" = 3 ] &&
+      [ ! -e "$T/p5-$_kl-$_kk" ] &&
+      ok "dir: consume hit with $_ks at $_kk rm finishes removing .md, .sig, remaining messages and later mark" ||
+      no "dir: consume hit with $_ks at $_kk rm split or left debris (exit $rc, lf_gone=$lf_gone, later $lrc)" "left=[$left] out=[$out]"
+  done
 done
 # stale temp sweep (tmp_sweep): read, list, sent, holds, verify and reply remove stale $STATE/tmp.{read,list,sent,holds,allowed}.<deadpid>
 # older than an hour, while keeping recent dead-pid entries, live-pid entries (including EPERM), non-numeric suffixes,
@@ -12425,7 +12679,7 @@ else
   chmod 755 "$A"
   # a record that's a link whose target can't be reached (its folder not searchable) can't be read either
   mkdir "$T/hid"; mv "$A/ua.md" "$T/hid/ua.md"; ln -s "$T/hid/ua.md" "$A/ua.md"; chmod 000 "$T/hid"
-  expect "and so does holds with a sender's record a link it can't follow" 1 "^agent-mailbox: can't read mailbox/agents/ua\.md, ua's record" \
+  expect "and so does holds with a sender's record a link it can't follow" 1 "^agent-mailbox: refusing to read through a symlink in the store: mailbox/agents/ua\\.md" \
     as ub holds "u#1" --version v1
   chmod 755 "$T/hid"; rm -f "$A/ua.md"; mv "$T/hid/ua.md" "$A/ua.md"
   expect "with both readable, ua's hold holds" 5 "u#1 is held by ua" as ub holds "u#1" --version v1
@@ -12495,6 +12749,33 @@ else
   expect "read with a sender's record that can't be read stops, saying how to read the rest" 1 \
     "^agent-mailbox: can't read mailbox/agents/ua\.md, ua's record \(consume its message, or pass --except, to read the rest\)" as ub read
   chmod 644 "$A/ua.md"
+  # a sender's key pin that can't be read stops verify, read, reply and holds, never misreporting changed
+  pin_ua=$(ls "$W/home-ub/.local/state/agent-mailbox/pins/"*/ua 2>/dev/null | head -n 1)
+  chmod 000 "$pin_ua"
+  out=$(as ub verify "$f" 2>&1); rc=$?
+  [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "^agent-mailbox: can't read ua's key pin (.*): restore read access to it, so its key can be compared again; if you can't, confirm ua's key with its human, ask ua to re-send every hold it still means, and only then run trust ua\$" &&
+    ! printf '%s\n' "$out" | grep -Eq "changed|Permission denied" &&
+    ok "verify with an unreadable key pin stops with exit 1 instead of reading changed" ||
+    no "verify with an unreadable key pin didn't fail closed (exit $rc)" "$out"
+  out=$(as ub read "$f" 2>&1); rc=$?
+  [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "^agent-mailbox: can't read ua's key pin (" &&
+    ! printf '%s\n' "$out" | grep -Eq "changed|Permission denied" &&
+    ok "and so does read" || no "read with an unreadable key pin didn't fail closed (exit $rc)" "$out"
+  out=$(as ub reply "$f" "$T/rb" 2>&1); rc=$?
+  [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "^agent-mailbox: can't read ua's key pin (" &&
+    ! printf '%s\n' "$out" | grep -Eq "changed|Permission denied" &&
+    ok "and so does reply" || no "reply with an unreadable key pin didn't fail closed (exit $rc)" "$out"
+  out=$(as ub holds "u#1" --version v1 2>&1); rc=$?
+  [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "^agent-mailbox: can't read ua's key pin (" &&
+    ! printf '%s\n' "$out" | grep -Eq "changed|Permission denied" &&
+    ok "and so does holds" || no "holds with an unreadable key pin didn't fail closed (exit $rc)" "$out"
+  # the way out the message names: trust replaces a pin it can't read
+  out=$(as ub trust ua 2>&1); rc=$?
+  [ "$rc" = 0 ] && [ -r "$pin_ua" ] && as ub verify "$f" 2>&1 | grep -qx verified &&
+    ok "trust replaces a key pin that can't be read, and verify then says verified" ||
+    no "trust didn't replace a key pin that can't be read (exit $rc)" "$out"
+  chmod 600 "$pin_ua"
+  expect "with the key pin readable again, verify says verified" 0 "^verified$" as ub verify "$f"
   # one rule for a record path: anything there that isn't a file that can be read, and isn't known to be absent, stops
   # the command (a folder or a FIFO there read as no key)
   mv "$A/ua.md" "$A/ua.kept"; mkdir "$A/ua.md"
@@ -12672,7 +12953,7 @@ if mkfifo "$A/zz.md" 2>/dev/null; then
 else sk "agents --names skips a FIFO at agents/zz.md (no mkfifo here)"; fi
 ln -s "$T/nowhere" "$A/zz.md"
 out=$(as uc agents --names 2>&1); rc=$?
-[ "$rc" = 1 ] && [ "$out" = "agent-mailbox: can't read mailbox/agents/zz.md, zz's record" ] &&
+[ "$rc" = 1 ] && [ "$out" = "agent-mailbox: refusing to read through a symlink in the store: mailbox/agents/zz.md" ] &&
   ok "agents --names still stops on a dangling link at agents/zz.md" ||
   no "agents --names didn't stop on a dangling link (exit $rc)" "$out"
 rm -f "$A/zz.md"
@@ -12860,33 +13141,35 @@ ex_sent=$(printf '%s\n' "$out" | sed -n 's|^sent ||p')
 # send --in-reply-to falls back to context: general instead of dying with can't read
 echo hirace | as ua send ub race-irt - --context proj-race >/dev/null
 rm_irt=$(ls "$I/ub" | grep -- '-ua-race-irt\.md$')
-mkdir -p "$T/shim-race-irt"
+mkdir -p "$T/shim-race-irt"; rm -f "$T/race-irt.n" "$T/race-irt.hit"
 printf '%s\n' '#!/bin/sh' "'$(command -v find)' \"\$@\"; rc=\$?" \
-  'case "$1" in (*/inbox/ub) [ -n "${RACE_MV:-}" ] && [ -e "$RACE_MV" ] && mv "$RACE_MV" "$RACE_MV.gone" ;; esac' \
+  'case "$1" in (*/inbox/ub) echo x >> "$RACE_N"; n=$(wc -l < "$RACE_N" | tr -d " "); if [ "$n" -eq 1 ] && [ -n "${RACE_MV:-}" ] && [ -e "$RACE_MV" ]; then mv "$RACE_MV" "$RACE_MV.gone" && echo "$n" > "$RACE_HIT"; fi ;; esac' \
   'exit $rc' > "$T/shim-race-irt/find"; chmod +x "$T/shim-race-irt/find"
-out=$(PATH="$T/shim-race-irt:$PATH" RACE_MV="$I/ub/$rm_irt"; export PATH RACE_MV; as ub send ua race-ans "$T/rb" --in-reply-to "$rm_irt" 2>&1); rc=$?
+out=$(PATH="$T/shim-race-irt:$PATH" RACE_MV="$I/ub/$rm_irt" RACE_N="$T/race-irt.n" RACE_HIT="$T/race-irt.hit"
+  export PATH RACE_MV RACE_N RACE_HIT; as ub send ua race-ans "$T/rb" --in-reply-to "$rm_irt" 2>&1); rc=$?
 rm_sent=$(printf '%s\n' "$out" | sed -n 's|^sent ||p')
-[ "$rc" = 0 ] && [ -n "$rm_sent" ] && grep -qx "context: general" "$T/store/$rm_sent" && [ -e "$I/ub/$rm_irt.gone" ] &&
+[ "$rc" = 0 ] && [ -n "$rm_sent" ] && grep -qx "context: general" "$T/store/$rm_sent" &&
+  [ "$(cat "$T/race-irt.hit" 2>/dev/null)" = 1 ] && [ -e "$I/ub/$rm_irt.gone" ] && [ ! -e "$I/ub/$rm_irt" ] &&
   ok "send --in-reply-to falls back to context: general if the answered message disappears after listing" ||
-  no "send --in-reply-to failed when answered message disappeared after listing (exit $rc)" "$out"
-rm -f "$I/ub/$rm_irt.gone" "$I/ub/$rm_irt.sig"
+  no "send --in-reply-to failed when answered message disappeared after listing (exit $rc, calls=$(wc -l < "$T/race-irt.n" 2>/dev/null | tr -d ' '), hit=$(cat "$T/race-irt.hit" 2>/dev/null))" "$out"
+rm -f "$I/ub/$rm_irt.gone" "$I/ub/$rm_irt.sig" "$T/race-irt.n" "$T/race-irt.hit"
 # reply checks the message is in your inbox, then send checks again when it consumes it: one consumed in between
 # (another session under the same name) stops the reply, sending nothing
 echo hirace2 | as ua send ub race-rep - --context proj-race >/dev/null
 rr=$(ls "$I/ub" | grep -- '-ua-race-rep\.md$')
-mkdir -p "$T/shim-race-rep"; rm -f "$T/race-rep.n"
+mkdir -p "$T/shim-race-rep"; rm -f "$T/race-rep.n" "$T/race-rep.hit"
 printf '%s\n' '#!/bin/sh' \
-  'case "$1" in (*/inbox/ub) echo x >> "$RACE_N"; [ "$(wc -l < "$RACE_N")" -eq 2 ] && mv "$RACE_MV" "$RACE_MV.gone" ;; esac' \
+  'case "$1" in (*/inbox/ub) echo x >> "$RACE_N"; n=$(wc -l < "$RACE_N" | tr -d " "); if [ "$n" -eq 2 ] && [ -e "$RACE_MV" ]; then mv "$RACE_MV" "$RACE_MV.gone" && echo "$n" > "$RACE_HIT"; fi ;; esac' \
   "exec '$(command -v find)' \"\$@\"" > "$T/shim-race-rep/find"; chmod +x "$T/shim-race-rep/find"
 ua_before=$(ls "$I/ua" | grep -c -- '-ub-race-rep\.md$')
-out=$(PATH="$T/shim-race-rep:$PATH" RACE_MV="$I/ub/$rr" RACE_N="$T/race-rep.n"; export PATH RACE_MV RACE_N
-  as ub reply "$rr" "$T/rb" 2>&1); rc=$?
+out=$(PATH="$T/shim-race-rep:$PATH" RACE_MV="$I/ub/$rr" RACE_N="$T/race-rep.n" RACE_HIT="$T/race-rep.hit"
+  export PATH RACE_MV RACE_N RACE_HIT; as ub reply "$rr" "$T/rb" 2>&1); rc=$?
 ua_after=$(ls "$I/ua" | grep -c -- '-ub-race-rep\.md$')
 [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -qx "agent-mailbox: not in your inbox: $rr" && [ "$ua_after" = "$ua_before" ] &&
-  [ -e "$I/ub/$rr.gone" ] &&
+  [ "$(cat "$T/race-rep.hit" 2>/dev/null)" = 2 ] && [ -e "$I/ub/$rr.gone" ] && [ ! -e "$I/ub/$rr" ] &&
   ok "reply stops, sending nothing, when its message is consumed after reply's own check" ||
-  no "reply sent, or didn't say why, when its message was consumed after reply's own check (exit $rc)" "$out"
-rm -f "$I/ub/$rr.gone" "$I/ub/$rr.sig" "$T/race-rep.n"
+  no "reply sent, or didn't say why, when its message was consumed after reply's own check (exit $rc, calls=$(wc -l < "$T/race-rep.n" 2>/dev/null | tr -d ' '), hit=$(cat "$T/race-rep.hit" 2>/dev/null))" "$out"
+rm -f "$I/ub/$rr.gone" "$I/ub/$rr.sig" "$T/race-rep.n" "$T/race-rep.hit"
 out=$(PATH="$T/shim-case:$PATH"; export PATH; as ub verify "$em" 2>&1); rc=$?
 [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "no such message $em" &&
   ok "verify by bare name checks exact name from inbox_files, refusing a case mismatch" ||
