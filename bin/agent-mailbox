@@ -1199,27 +1199,23 @@ register|update)
     # drop them, the key and the body)
     record_ok "$ME" || die "'$ME' isn't registered yet (use 'register')"
     hdr_closed "$rec" || die "can't read the header of $(rel "$rec") (CRLF line endings, a NUL byte, or a missing opening or closing '---'): fix it in the store (LF line endings, no NUL byte, a header that opens and closes with '---'; on a git store, commit and push the fix), or restore it from the store's history, then run update again"
-    [ -n "$kind" ] || { kind=$(field kind "$rec") || die "can't read $(rel "$rec"), so it was not updated"; }
-    [ -n "$about" ] || { about=$(field about "$rec") || die "can't read $(rel "$rec"), so it was not updated"; }
-    [ -n "$runs" ] || { runs=$(field runs_on "$rec") || die "can't read $(rel "$rec"), so it was not updated"; }
-    [ -n "$watchv" ] || { watchv=$(field watch "$rec") || die "can't read $(rel "$rec"), so it was not updated"; }
-    [ -n "$sset" ] || { status=$(field status "$rec") || die "can't read $(rel "$rec"), so it was not updated"; }
+    # (a value that can't be read isn't an empty one: writing it would sign the record without it)
+    kept() { field "$1" "$rec" || die "can't read $(rel "$rec"), so it was not updated"; }
+    [ -n "$kind" ] || kind=$(kept kind) || exit 1; [ -n "$about" ] || about=$(kept about) || exit 1
+    [ -n "$runs" ] || runs=$(kept runs_on) || exit 1; [ -n "$watchv" ] || watchv=$(kept watch) || exit 1
+    was=$(kept status) || exit 1; [ -n "$sset" ] || status=$was
     # (one not passed keeps its value, as it is; an empty one passed clears it)
-    [ -n "$hset" ] || { human=$(field human "$rec") || die "can't read $(rel "$rec"), so it was not updated"; }
-    [ -n "$eset" ] || { envw=$(field env "$rec") || die "can't read $(rel "$rec"), so it was not updated"; }
-    [ -n "$gset" ] || { groups=$(field groups "$rec") || die "can't read $(rel "$rec"), so it was not updated"; }
+    [ -n "$hset" ] || human=$(kept human) || exit 1; [ -n "$eset" ] || envw=$(kept env) || exit 1
+    [ -n "$gset" ] || groups=$(kept groups) || exit 1
   fi
   [ -z "$sset" ] || case "$status" in active|retired) ;; *) die "status is active or retired" ;; esac
   # an agent retires once its inbox is empty (PROTOCOL.md section 4): mail still waiting would no longer wake it.
   # --force retires anyway, leaving that mail unread
-  if [ "$cmd" = update ] && [ "$status" = retired ] && [ -z "$force" ]; then
-    cur_status=$(field status "$rec") || die "can't read $(rel "$rec"), so it was not updated"
-    if [ "$cur_status" != retired ]; then
-      il=$(inbox_files "$ME") || exit 1; left=$(printf '%s\n' "$il" | sed -n 's#.*/##p')
-      if [ -n "$left" ]; then nl=$(printf '%s\n' "$left" | grep -c .)
-        shown=$(printf '%s\n' "$left" | head -n 5 | tr '\n' ' '); [ "$nl" -le 5 ] || shown="$shown(and $((nl - 5)) more) "
-        die "your inbox still holds $nl message(s): $shown- read and consume them first (sending on to another agent, as new mail, any that are its job), or pass --force to retire with them unread"
-      fi
+  if [ "$cmd" = update ] && [ "$status" = retired ] && [ "$was" != retired ] && [ -z "$force" ]; then
+    il=$(inbox_files "$ME") || exit 1; left=$(printf '%s\n' "$il" | sed -n 's#.*/##p')
+    if [ -n "$left" ]; then nl=$(printf '%s\n' "$left" | grep -c .)
+      shown=$(printf '%s\n' "$left" | head -n 5 | tr '\n' ' '); [ "$nl" -le 5 ] || shown="$shown(and $((nl - 5)) more) "
+      die "your inbox still holds $nl message(s): $shown- read and consume them first (sending on to another agent, as new mail, any that are its job), or pass --force to retire with them unread"
     fi
   fi
   for v in kind:"$kind" about:"$about" runs_on:"$runs" watch:"$watchv" human:"$human" env:"$envw" groups:"$groups"; do
@@ -1228,7 +1224,7 @@ register|update)
   if [ "$cmd" = update ]; then
     # an agent holding its key never re-signs a record whose key someone else changed; without it (a machine that
     # lost its key) the record is republished as it is, and nothing is pinned below
-    pub=$(field key "$rec") || die "can't read $(rel "$rec"), so it was not updated"
+    pub=$(kept key) || exit 1
     if [ -f "$KEY" ]; then
       own=$(own_pub)
       [ -n "$own" ] || [ -z "$pub" ] || die "can't read the public half of $KEY: restore it with 'ssh-keygen -y -f $KEY > $KEY.pub', then run update again"
@@ -1291,11 +1287,7 @@ register|update)
       fi
     done
   fi
-  if [ "$cmd" = update ]; then
-    when=$(field registered "$rec") || die "can't read $(rel "$rec"), so it was not updated"
-  else
-    when=""
-  fi
+  when=""; [ "$cmd" != update ] || when=$(kept registered) || exit 1
   [ -n "$when" ] || when=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   no_link "$rec"; no_link "$M/inbox/$ME/.keep"
   mkdir -p "$M/agents" || die "can't create $(rel "$M/agents")"
