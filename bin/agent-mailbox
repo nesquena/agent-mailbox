@@ -225,7 +225,7 @@ case "${1:-help}" in
   help|-h|--help) sed -n '2,/^set -u$/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; exit 0 ;;
 esac
 [ -n "$STATE" ] || die "no state folder (set AGENT_MAILBOX_STATE, XDG_STATE_HOME or HOME)"
-cfg() { [ -f "$CONFIG" ] && { sed -n "s/^$1[[:space:]]*=[[:space:]]*//p" < "$CONFIG"; } 2>/dev/null | tail -n 1; }
+cfg() { [ -f "$CONFIG" ] && sed -n "s/^$1[[:space:]]*=[[:space:]]*//p" < "$CONFIG" | tail -n 1; }
 # cfg_matches_store: $CONFIG's own store, root, branch and adapter (with the same defaults) name the store in use
 cfg_matches_store() { cs=$(cfg store); cr=$(cfg root); cb=$(cfg branch); ca=$(cfg adapter)
   [ -n "$cs" ] && [ "$(printf '%s' "$cs|${cr:-mailbox}|${cb:-main}" | sha)" = "$STORE_ID" ] && [ "${ca:-git}" = "$ADAPTER" ]; }
