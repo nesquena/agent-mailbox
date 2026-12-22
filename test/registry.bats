@@ -202,6 +202,21 @@ setup_file() {
     cmp -s "$d/m9.md.sig.orig" "$s/mailbox/agents/m9.md.sig" || fails "retire status read: .sig changed" ""
   fi
 
+  # a tr that fails at any one of its calls stops update too, or changes nothing in what it writes
+  local n=0 trbin="$T/upd-tr"
+  mkdir "$trbin"
+  printf '#!/bin/sh\n[ "$*" = "%s" ] || exec "%s" "$@"\necho x >> "$TR_LOG"\n[ "$(grep -c x "$TR_LOG")" != "$TR_FAIL" ] || exit 1\nexec "%s" "$@"\n' \
+    '\000 \015' "$(command -v tr)" "$(command -v tr)" > "$trbin/tr"
+  chmod +x "$trbin/tr"
+  while n=$((n + 1)); do
+    : > "$d/tr.log"
+    run env TR_LOG="$d/tr.log" TR_FAIL="$n" PATH="$trbin:$PATH" HOME="$d/home-m9" "$SH" "$CLI" update --status active
+    [ "$(grep -c x "$d/tr.log")" -ge "$n" ] || break
+    cmp -s "$d/m9.md.orig" "$s/mailbox/agents/m9.md" || fails "tr call $n failed: exit $status, record changed" "$(cat "$s/mailbox/agents/m9.md")"
+  done
+  # (at least one call for each of the ten fields)
+  [ "$n" -gt 10 ] || fails "tr ran only $((n - 1)) times" "$output"
+
   # ordinary update and a record with absent optional fields still work as before
   run env HOME="$d/home-m9" "$SH" "$CLI" update --runs-on box
   [ "$status" -eq 0 ] || fails "normal update failed ($status)" "$output"
