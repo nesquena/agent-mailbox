@@ -244,13 +244,32 @@ else BRANCH=main BRANCH_SRC=default; fi
 SESSION="${AGENT_MAILBOX_SESSION:-${CLAUDE_CODE_SESSION_ID:-}}"
 # a session id that could name another folder (`.`, `..`, or holding a /) is no session, as the Stop hook reads it
 case "$SESSION" in (.|..|*/*) SESSION= ;; esac
-session_name() { [ -n "$SESSION" ] && tr -d ' \n' 2>/dev/null < "$STATE/sessions/$SESSION"; }
+# plain <path>...: each is a regular file, not a link. A link can name a file outside the state folder, and a FIFO
+# or device can block the reader, so state files are read or written only through this check
+plain() { for pf; do [ -f "$pf" ] && [ ! -L "$pf" ] || return 1; done; }
+# state_replace <path>: replace <path> with stdin. A link is removed first, so the write cannot land on its target;
+# any other non-file already there is left alone and the write fails. It runs in its own subshell, whose trap removes
+# its temp when a stop cuts the write short (watch writes its session records before it sets its own traps)
+state_replace() ( sr_f=$1; sr_d=${sr_f%/*}; sr_t="$sr_d/.${sr_f##*/}.tmp.$$"
+  trap 'rm -f -- "$sr_t"; exit 130' INT TERM HUP
+  [ ! -L "$sr_f" ] || rm -f -- "$sr_f" || exit 1
+  [ ! -e "$sr_f" ] || [ -f "$sr_f" ] || exit 1
+  rm -f -- "$sr_t" || exit 1
+  [ ! -e "$sr_t" ] && [ ! -L "$sr_t" ] || exit 1
+  ( trap '' XFSZ; set -C; cat > "$sr_t" ) 2>/dev/null && [ -f "$sr_t" ] && [ ! -L "$sr_t" ] && mv -f -- "$sr_t" "$sr_f" ||
+    { rm -f -- "$sr_t"; exit 1; } )
+session_name() { [ -n "$SESSION" ] && plain "$STATE/sessions/$SESSION" && tr -d ' \n' 2>/dev/null < "$STATE/sessions/$SESSION"; }
 # session_store <config>|- [also]: record this store and name for this session, so the Claude Code hook watches it;
 # with -, that it's retired. Without also, it's the only one the session watches (any other store or name it watched
 # is dropped), as `watch` always did; with also (`watch --also`), it's added to them. session-stores/<session id> is a
 # log: a line "<store id> <name> <config>" (- for dropped) is appended, so an append can't lose another's, only when it
 # changes what the latest one for the store and name says; readers take the latest for each
 session_store() { t="$STATE/session-stores/$SESSION"; mkdir -p "$STATE/session-stores"
+  # a missing log is fine. A link is removed so the append cannot land on its target; any other non-file is left alone
+  if [ -L "$t" ]; then rm -f -- "$t" || return 0
+  elif [ -e "$t" ] && ! plain "$t"; then
+    warn "watch: can't record this session's stores in $t, which isn't a file (move it aside); the Claude Code hook won't re-arm this watch from it"
+    return 0; fi
   if [ "$1" != - ] && [ -z "${2:-}" ]; then
     o=$({ SS_K="$STORE_ID $ME" awk '{ k = $1 " " $2; c = $0; sub(/^[^ ]+ [^ ]+ /, "", c); if (!(k in cf)) l[++n] = k; cf[k] = c }
       END { for (i = 1; i <= n; i++) if (cf[l[i]] != "-" && l[i] != ENVIRON["SS_K"]) print l[i] " -" }' < "$t"; } 2>/dev/null)
@@ -266,6 +285,7 @@ word() { case "$1" in (*[!A-Za-z0-9_./@%+:,-]*|'') printf "'%s'" "$(printf '%s' 
 # the store and name in session-stores/<session id> isn't -, or (a record from before store lines) the session's name
 # is this one
 session_watches() { [ -n "$SESSION" ] || return 1; t="$STATE/session-stores/$SESSION"
+  plain "$t" || { c=""; [ "$(session_name)" = "$ME" ]; return; }
   c=$({ SS_K="$STORE_ID $ME" awk 'index($0, ENVIRON["SS_K"] " ") == 1 { c = substr($0, length(ENVIRON["SS_K"]) + 2) }
     END { print c }' < "$t"; } 2>/dev/null)
   if [ -s "$t" ]; then [ -n "$c" ] && [ "$c" != - ]; else [ "$(session_name)" = "$ME" ]; fi; }
@@ -295,6 +315,20 @@ same_start() {
   case "${1%% *}" in (''|*[!0-9]*) return 1 ;; esac; case "${2%% *}" in (''|*[!0-9]*) return 1 ;; esac
   { [ "${1#* }" = "$1" ] || [ "${2#* }" = "$2" ]; } && [ "${1%% *}" = "${2%% *}" ]
 }
+# proc_live <pid>: that process exists and isn't a zombie (an unreaped zombie still answers kill -0)
+proc_live() {
+  kill -0 "$1" 2>/dev/null || return 1
+  if [ -r "/proc/$1/stat" ]; then
+    pl_s=$(cat "/proc/$1/stat" 2>/dev/null) || { kill -0 "$1" 2>/dev/null; return; }
+    pl_s=${pl_s##*')'}
+    set -f; set -- $pl_s; set +f
+    [ "${1:-}" != Z ] || return 1
+    return 0
+  fi
+  pl_s=$(ps -o stat= -p "$1" 2>/dev/null)
+  set -f; set -- $pl_s; set +f
+  case "${1:-}" in (Z*) return 1 ;; esac
+}
 # other_watcher <pid file>: print the pid of a live watcher the file names for this store (not this process): the pid
 # is running, started when the file recorded (when recorded), and its command line (/proc, or ps where there's none, as
 # on macOS) is an agent-mailbox watch. That's stricter than hooks/claude-watch-guard.sh's alive(), which takes any
@@ -306,11 +340,11 @@ other_watcher_line() {
   [ $# -lt 4 ] && ow_t="" || { shift 3; ow_t="$*"; }
   is_watcher "$ow_p" "$ow_t"
 }
-other_watcher() { other_watcher_line "$(cat "$1" 2>/dev/null)"; }
+other_watcher() { plain "$1" || return 1; other_watcher_line "$(cat -- "$1" 2>/dev/null)"; }
 # is_watcher <pid> [<started>]: print the pid when it's running, matches <started> (when given), and its command line
 # is an agent-mailbox watch. Status 1 otherwise
 is_watcher() { case "$1" in ''|*[!0-9]*) return 1 ;; esac
-  kill -0 "$1" 2>/dev/null || return 1
+  proc_live "$1" || return 1
   [ -z "${2:-}" ] || same_start "$(proc_started "$1")" "$2" || return 1
   if [ -r "/proc/$1/cmdline" ]; then a=$(tr '\0' ' ' < "/proc/$1/cmdline"); else a=$(ps -p "$1" -o args= 2>/dev/null); fi
   # (watch as an argument of its own after the CLI: a hook script, or a name with "watch" inside it, isn't a watcher;
@@ -464,8 +498,6 @@ land() { if ln "$1" "$2" 2>/dev/null || [ "$1" -ef "$2" ]; then rm -f "$1"; retu
   rm -f "$1"; return 2; }
 # taken <file>: stop, because another writer published that file name first
 taken() { die "$(rel "$1") exists (another send took this file name in the same second; send again)"; }
-# plain <path>...: each is a regular file, not a link
-plain() { for pf; do [ -f "$pf" ] && [ ! -L "$pf" ] || return 1; done; }
 # set_cfg <key> <value>: replace or add one line of the config file; on a failed write it says why and returns non-zero
 # (its caller removes what it wrote first)
 set_cfg() {
@@ -568,6 +600,7 @@ load_adapter() {
   M="$AD_DIR/$ROOT"
 }
 need_store() {
+  no_link "$M/store.md" read
   [ -f "$M/store.md" ] || die "the store has no mailbox at '$ROOT/' yet (start one with 'agent-mailbox init', if that's what you were asked to do)"
   v=$(field protocol "$M/store.md" 2>/dev/null) || die "can't read $(rel "$M/store.md")"
   case "$v" in ''|0*|*[!0-9]*) die "store.md has no valid protocol version" ;; esac
@@ -597,12 +630,13 @@ fingerprint() { printf '%s\n' "$1" | ssh-keygen -lf - 2>/dev/null | cut -d' ' -f
 fpnote() { fn=$(fingerprint "$1"); [ -n "$fn" ] || ! have_ssh || fn="ssh-keygen can't read this key"; printf '%s' "$fn"; }
 # record_ok <name>: 0 when that agent's record is a file that can be read; 1 when it's known not to be there (its folder
 # can be searched). Anything else stops the command, saying so: a record that can't be read, or something there that
-# isn't a file (a folder, a FIFO, a link that leads nowhere), or a folder that hides whether it's there. One rule, so
+# isn't a file (a folder, a FIFO), a link anywhere on its path, or a folder that hides whether it's there. One rule, so
 # none of them reads as an agent with no key, or a retired one. RH, when set, is added to the message (read sets it)
 RH=""
-# (something there that isn't a file, a folder or a FIFO, is said to be that, as put says it; a file that can't be
-# read, or a link that leads nowhere, can't be read)
+# (a link is refused as every store read refuses one; something there that isn't a file, a folder or a FIFO, is said to
+# be that, as put says it; a file that can't be read can't be read)
 record_ok() { ro_r=$(record "$1")
+  no_link "$ro_r" read "${RH:-}"
   if [ -f "$ro_r" ]; then cat -- "$ro_r" >/dev/null 2>&1 && return 0
   elif known_absent "$ro_r"; then return 1
   elif [ -e "$ro_r" ]; then die "$(rel "$ro_r") isn't a file${RH:-}"; fi
@@ -678,7 +712,7 @@ no_link() {
   while [ -n "$sub" ]; do
     part=${sub%%/*}; [ "$part" = "$sub" ] && sub="" || sub=${sub#*/}
     [ -n "$part" ] || continue
-    cur="$cur/$part"; [ -L "$cur" ] && die "refusing to $nl_act through a symlink in the store: $(rel "$cur")"
+    cur="$cur/$part"; [ -L "$cur" ] && die "refusing to $nl_act through a symlink in the store: $(rel "$cur")${3:-}"
   done; return 0
 }
 # has_glob <name>: true when a message file name holds a shell glob character (*, ?, [)
@@ -1367,6 +1401,7 @@ agents)
   # (the records folder, and every record file, are checked before anything is printed: a list cut short by an
   # unreadable file or dangling link would read as the whole of it, to a loop over agents --names. A non-file entry at
   # <name>.md — a folder, a FIFO, or a link to either — is skipped with a warning in the listing loop)
+  no_link "$M/agents" read
   listable "$M/agents"
   for r in "$M"/agents/*.md; do { [ -e "$r" ] || [ -L "$r" ]; } || continue
     n=$(basename "$r" .md); ! matches "$NAME_RE" "$n" || { [ -e "$r" ] && [ ! -f "$r" ]; } || record_ok "$n" || :; done
@@ -2005,7 +2040,7 @@ watch)
   # it would be recorded nowhere, and with one naming another store (an env override that disagrees with the config)
   # the line would lead the hook to that other store. Say so before anything is recorded. (Without such lines, --also
   # records as a plain watch does: the hook's own re-arm of a session recorded before store lines is one)
-  if [ -n "$SESSION" ] && [ -n "$also" ] && { SS_K="$STORE_ID $ME" awk 'NF >= 3 && $1 ~ /^[A-Za-z0-9]+$/ &&
+  if [ -n "$SESSION" ] && [ -n "$also" ] && plain "$STATE/session-stores/$SESSION" && { SS_K="$STORE_ID $ME" awk 'NF >= 3 && $1 ~ /^[A-Za-z0-9]+$/ &&
       length($1) <= 64 && $2 ~ /^[a-z0-9][a-z0-9.-]*$/ && length($2) <= 63 { k = $1 " " $2; c = $0
       sub(/^[^ ]+ [^ ]+ /, "", c); cf[k] = c } END { for (k in cf) if (cf[k] != "-" && k != ENVIRON["SS_K"]) exit 0; exit 1 }' \
       < "$STATE/session-stores/$SESSION"; } 2>/dev/null; then
@@ -2039,8 +2074,10 @@ watch)
     if [ -z "$CONFIG" ]; then c=""
     elif d=$(phys "$(dirname -- "$CONFIG")"); then c="${d%/}/$(basename -- "$CONFIG")"
     else case "$CONFIG" in (/*) c=$CONFIG ;; (*) c="$(pwd)/$CONFIG" ;; esac; fi
-    printf '%s\n' "$c" > "$STATE/session-configs/$SESSION"
-    echo "$ME" > "$STATE/sessions/$SESSION"
+    printf '%s\n' "$c" | state_replace "$STATE/session-configs/$SESSION" ||
+      warn "watch: can't record this session's config at $STATE/session-configs/$SESSION (if something there isn't a file, move it aside)"
+    printf '%s\n' "$ME" | state_replace "$STATE/sessions/$SESSION" ||
+      warn "watch: can't record this session's name at $STATE/sessions/$SESSION (if something there isn't a file, move it aside)"
     session_store "$c" "$also"
   fi
   # a second watcher for the name on this store, from this state folder, wakes on the same mail as the first: say so,
@@ -2049,8 +2086,7 @@ watch)
   # (other_watcher), so a stale file, a dead pid or one reused by another process doesn't count
   prev_w=""
   for pf in "$STATE/run/$ME@$STORE_ID.pid" "$STATE/run/$ME.pid"; do
-    wl=$(cat "$pf" 2>/dev/null) || continue
-    wp=$(other_watcher_line "$wl") || continue
+    wl=$(plain "$pf" && cat -- "$pf" 2>/dev/null) && wp=$(other_watcher_line "$wl") || continue
     prev_w=$wl
     warn "watch: another watcher for $ME is running (pid $wp); both wake on the same mail: stop this one, or pid $wp unless the Claude Code plugin's hook started it (its parent is claude-rewake.sh; the hook would start it again)"; break
   done
@@ -2062,7 +2098,7 @@ watch)
     [ -z "$sp" ] || { kill "$sp" 2>/dev/null && wait "$sp" 2>/dev/null || :; }
     [ -n "$prev_w" ] && other_watcher_line "$prev_w" >/dev/null 2>&1 && um_keep=1
     for pf in "$STATE/run/$ME.pid" "$STATE/run/$ME@$STORE_ID.pid"; do
-      [ "$(cut -d' ' -f1 "$pf" 2>/dev/null)" = $$ ] || continue
+      plain "$pf" && [ "$(cut -d' ' -f1 "$pf" 2>/dev/null)" = $$ ] || continue
       if [ -n "$um_keep" ]; then
         um_t="${pf%/*}/.${pf##*/}.tmp.$$"
         ( trap '' XFSZ; set -C; rm -f "$um_t" && printf '%s\n' "$prev_w" > "$um_t" && mv -f "$um_t" "$pf" ) >/dev/null 2>&1 && continue
@@ -2079,7 +2115,8 @@ watch)
   trap 'exit 130' INT TERM HUP
   # (one for the name, and one for the name on this store, since one name can be in use on several stores; the process
   # start time lets readers reject the pid once another process reuses it)
-  for pf in "$STATE/run/$ME.pid" "$STATE/run/$ME@$STORE_ID.pid"; do printf '%s\n' "$$ $ME $STORE_ID${ws:+ $ws}" > "$pf"; done
+  for pf in "$STATE/run/$ME.pid" "$STATE/run/$ME@$STORE_ID.pid"; do printf '%s\n' "$$ $ME $STORE_ID${ws:+ $ws}" | state_replace "$pf" ||
+    warn "watch: can't record this watcher's pid at $pf (if something there isn't a file, move it aside); doctor and the Claude Code hook won't see this watcher"; done
   # the health record beside them says how the polls go, for doctor: when the store was last reached, the failures
   # since and why, and when mail was last reported and which (kept across watchers for the name on this store: a
   # watcher exits once it reports mail, and doctor checks whether that mail still waits, unread). Each write is this
@@ -2168,6 +2205,7 @@ doctor)
   # (a record that isn't a file or can't be read is said so, once, rather than leaking record_ok's message from inside this $(...))
   [ -z "$ME" ] || [ -z "$sok" ] || { dstat=$( AGENT_MAILBOX_LOCK_WAIT=5; export AGENT_MAILBOX_LOCK_WAIT
       load_adapter >/dev/null 2>&1 || exit 1
+      dl=$( (no_link "$(record "$ME")" read) 2>&1 >/dev/null) || { printf 'link:%s\n' "${dl##*: }"; exit; }
       if [ -e "$(record "$ME")" ] && [ ! -f "$(record "$ME")" ]; then echo notfile; exit; fi
       [ -z "$(record_ok "$ME" 2>&1 >/dev/null)" ] || { echo unread; exit; }
       if active "$ME"; then echo ok
@@ -2183,6 +2221,7 @@ doctor)
     (ok) echo "ok   $ME is registered and active" ;;
     (busy) echo "FAIL $ME is registered and active: the store is busy or can't be reached; run doctor again"; ok=1 ;;
     (notfile) echo "FAIL $ME is registered and active: $ROOT/agents/$ME.md isn't a file"; ok=1 ;;
+    (link:*) printf 'FAIL %s is registered and active: %s is a symlink in the store; replace it with the file or folder it points to\n' "$ME" "${dstat#link:}"; ok=1 ;;
     (unread) echo "FAIL $ME is registered and active: its record ($ROOT/agents/$ME.md) can't be read here: check its permissions and its folder's"; ok=1 ;;
     (badname:*) printf 'FAIL %s is registered and active: %s\n' "$ME" "${dstat#badname:}"; ok=1 ;;
     (status:mine:*) printf 'FAIL %s is registered and active: not active (status: %s); run update --status active to come back\n' "$ME" "${dstat#status:mine:}"; ok=1 ;;
@@ -2222,7 +2261,7 @@ doctor)
       # for a record from before store lines, which names one store, and its watch --also then adds that store's line;
       # so doctor reads it only while this store is the session's only one (another store's note isn't this one's)
       ss="$STATE/session-stores/$SESSION"; rw="$STATE/rewake/$ME/$SESSION@$STORE_ID"
-      [ -d "$rw" ] || [ -n "$({ awk -v s="$STORE_ID" 'NF >= 3 && $1 != s' < "$ss"; } 2>/dev/null)" ] || rw="$STATE/rewake/$ME/$SESSION"
+      [ -d "$rw" ] || { plain "$ss" && [ -n "$({ awk -v s="$STORE_ID" 'NF >= 3 && $1 != s' < "$ss"; } 2>/dev/null)" ]; } || rw="$STATE/rewake/$ME/$SESSION"
       if [ -d "$rw" ] && [ ! -f "$rw/declined" ]; then
         echo "info no watcher for $ME is running right now; the Claude Code plugin's hook starts one at this turn's end"
       else
@@ -2234,8 +2273,10 @@ doctor)
         cli=agent-mailbox cli_sh=""
         command -v agent-mailbox >/dev/null 2>&1 || { cli=$(CDPATH= cd -P -- "$(dirname -- "$0")" && pwd -P) &&
           cli="${cli%/}/$(basename -- "$0")" || cli=$0; [ -x "$cli" ] || cli_sh="sh "; }
-        if [ -s "$ss" ]; then sc=$c; else sc=$(cat "$STATE/session-configs/$SESSION" 2>/dev/null); fi
-        ns=$({ awk 'NF >= 3 && $1 ~ /^[A-Za-z0-9]+$/ && length($1) <= 64 && $2 ~ /^[a-z0-9][a-z0-9.-]*$/ && length($2) <= 63 { k = $1 " " $2; c = $0; sub(/^[^ ]+ [^ ]+ /, "", c); cf[k] = c }
+        if plain "$ss" && [ -s "$ss" ]; then sc=$c
+        elif plain "$STATE/session-configs/$SESSION"; then sc=$(cat -- "$STATE/session-configs/$SESSION" 2>/dev/null)
+        else sc=""; fi
+        ns=""; plain "$ss" && ns=$({ awk 'NF >= 3 && $1 ~ /^[A-Za-z0-9]+$/ && length($1) <= 64 && $2 ~ /^[a-z0-9][a-z0-9.-]*$/ && length($2) <= 63 { k = $1 " " $2; c = $0; sub(/^[^ ]+ [^ ]+ /, "", c); cf[k] = c }
           END { for (k in cf) if (cf[k] != "-") n++; print n + 0 }' < "$ss"; } 2>/dev/null)
         also=""; [ "${ns:-0}" -lt 2 ] || also=" --also"
         printf "warn no watcher for %s is running on this store, though this session ran watch for it: new mail won't wake the session; run watch again, as a background command: %s%s --as %s watch 120 0%s\n" \
