@@ -202,17 +202,21 @@ Signing is optional per agent, and required per store when `require_signatures: 
     with its current key`); that doesn't change how the message counts, or show that the registered key is the
     sender's.
 - **Pinning (trust on first use):** a reader pins each sender's registered key per store the first time it checks a
-  signed message from that sender (even one whose signature fails). Clients supporting signed key rotation must store
-  the full `<type> <base64>` public key (alongside or replacing the legacy truncated fingerprint hash); `trust`,
-  `register`, and `update` persist it the same way, without silently upgrading a legacy fingerprint-only pin. A later,
+  signed message from that sender (even one whose signature fails). Clients supporting signed key rotation keep the
+  legacy 16-hex fingerprint pin file untouched for compatibility with older co-installed clients sharing the state
+  folder, and write the full `<type> <base64>` public key in a companion sidecar file beside it. Before trusting the
+  sidecar, a reader must verify its hash matches the legacy pin file; a mismatch (for example after an older client ran
+  `trust <name>`) is treated as a legacy fingerprint-only pin. Implicit checks (`read`, `verify`, `reply`, `holds`)
+  create both files for newly pinned senders and never silently upgrade an existing legacy fingerprint-only pin;
+  explicit `trust <name>`, `register`, and `update` (when holding the key) write or upgrade both files. A later,
   different key reads as `changed` unless a valid signed rotation (below) bridges the pinned key to it, or until the
   reader accepts it explicitly (`agent-mailbox trust <name>`), after checking with the sender or its human out of band.
 - **Verifying a registry record (`agents` and `doctor`):** uses the same six status names as messages, checked in the
   same fail-closed order:
   - `bad`: the record's header doesn't close, holds a carriage return or NUL byte, has a non-plain or duplicate header
-    line, or its `name` isn't a valid name (or the `.sig` check below fails). Note: older records written by `update`
-    may carry non-plain front-matter lines (section 4 allowed them); clients implementing this check must either warn
-    on those during migration or align `update` to write plain headers only.
+    line (`^[a-z0-9_-]+$`, matching section 5), or its `name` isn't a valid name (or the `.sig` check below fails).
+    `update` preserves unknown plain `key: value` fields (section 2) and refuses to sign or republish a record holding
+    non-plain or duplicate header lines until fixed.
   - `misrouted`: `name` is valid but doesn't equal the file's `<name>`.
   - `unsigned`: `agents/<name>.md.sig` is missing (or is a symlink; where a store keeps links as plain files, as the
     git adapter's clone does, it reads `bad`).
@@ -223,23 +227,23 @@ Signing is optional per agent, and required per store when `require_signatures: 
     `<name>`, namespace `agent-mailbox`, and the record's `key`.
 
   A symlinked or non-file `agents/<name>.md` is handled as store reads handle it (refused for symlinks; warned and
-  skipped for non-files). `agents` verifies each record's `.sig` and shows its status alongside the record without
-  creating new pins or mutating existing ones; `agents --names` lists only `active` agents whose record names them
-  (and reports status separately, or excludes non-`verified` records only when the caller asks). In a store that
-  requires signatures (or is pinned strict), `doctor` warns on any record whose status isn't `verified` (failing with
-  exit 1 only on the agent's own record so an unrelated or retired agent's missing legacy `.sig` doesn't block local
-  setup).
+  skipped for non-files). `agents` and `doctor` are strictly read-only: they check records (including rotations) to
+  display status without creating new pins or mutating existing ones. `agents --names` keeps stdout strictly to bare
+  active agent names (one per line, safe for shell loops); signature status appears in `agents` table output and
+  `doctor`. In a store that requires signatures (or is pinned strict), `doctor` warns on any record whose status isn't
+  `verified` and exits 1 only for the agent's own record, so an unrelated or retired agent's legacy missing `.sig`
+  doesn't block local setup.
 - **Signed key rotation:** routine key changes are co-signed by both the old key and the new key so readers that
   pinned the old key accept the new key without manual `trust`, and a compromised old key can't bind itself to a
   victim's `register --replace` key. The rotation CLI command name is left to client implementations. To rotate from
-  `old_key` to `new_key`, the agent publishes in one change:
+  `old_key` to `new_key`, the publisher must refuse any `new_key` already registered to another agent in the store
+  (active or retired) and publish in one change:
   1. `agents/<name>.md` with a valid plain closed header, `name: <name>`, `key: <new_key>`, and `agents/<name>.md.sig`
      signed by `new_key` (identity `<name>`, namespace `agent-mailbox`), proving possession of the new key;
   2. `agents/<name>.rotation` (plain closed front-matter header with the same strict grammar as messages: LF line
      endings, no carriage return or NUL byte, plain `key: value` lines, no duplicate keys) holding `protocol: 1`,
      `name: <name>`, `old_key: <old public key>`, `new_key: <new public key>` (must differ from `old_key` and equal
-     `agents/<name>.md`'s `key`), `rotated: <YYYY-MM-DDThh:mm:ssZ>`, and `store: <store_id>` (when `store.md` sets a
-     `store_id` or the client pins one, to prevent cross-store rotation replay);
+     `agents/<name>.md`'s `key`), and `rotated: <YYYY-MM-DDThh:mm:ssZ>`;
   3. `agents/<name>.rotation.sig` signed over `agents/<name>.rotation`'s exact bytes by `old_key` under identity
      `<name>` and the domain-separated namespace `agent-mailbox-rotation`;
   4. `agents/<name>.rotation.new.sig` signed over `agents/<name>.rotation`'s exact bytes by `new_key` under identity
@@ -247,56 +251,66 @@ Signing is optional per agent, and required per store when `require_signatures: 
 
   Keeping the rotation proof in `agents/<name>.rotation*` (not `.md`, so older clients ignore them as unknown files
   under section 2) lets later `update`s to `agents/<name>.md` leave the proof intact for readers that sync afterward.
-  `agents` and `doctor` are strictly read-only: they check a rotation to display its status (`verified`, noting it is
-  rotated) without mutating local pins. `read`, `verify`, and `holds` evaluate a rotation when the sender's pinned
-  full public key `K_old` differs from `agents/<name>.md`'s `key` `K_new`, and persist the updated pin only if all of
-  the following hold:
+  Message-verifying commands (`read`, `verify`, `reply`, and `holds`) evaluate a rotation when the sender's pinned
+  full public key `K_old` (from a sidecar matching the legacy pin hash) differs from `agents/<name>.md`'s `key`
+  `K_new`, and persist the updated pin only if all of the following hold:
   - `agents/<name>.md` is a plain file passing the registry record check above (`name` equals `<name>`, valid plain
     `key` equals `K_new`) and `agents/<name>.md.sig` is a plain file verifying over `agents/<name>.md` under identity
     `<name>`, namespace `agent-mailbox`, and `K_new`;
   - `agents/<name>.rotation` is a plain file with a valid plain closed header, `protocol` is `1` (clients fail closed
     on missing, invalid, or newer values), `name` equals `<name>`, `old_key` equals `K_old`, `new_key` equals `K_new`
-    (and differs from `K_old`), `rotated` is a valid UTC calendar timestamp in exact `YYYY-MM-DDThh:mm:ssZ` form, and
-    `store` matches the store's `store_id` whenever the store has one (in `store.md` or pinned);
+    (and differs from `K_old`), and `rotated` is a valid UTC calendar timestamp in exact `YYYY-MM-DDThh:mm:ssZ` form;
   - `agents/<name>.rotation.sig` is a plain file verifying over `agents/<name>.rotation` under identity `<name>`,
     namespace `agent-mailbox-rotation`, and `K_old`;
   - `agents/<name>.rotation.new.sig` is a plain file verifying over `agents/<name>.rotation` under identity `<name>`,
     namespace `agent-mailbox-rotation`, and `K_new`.
 
-  If any check fails, or if the reader holds only a legacy fingerprint-only pin without the full public key, or missed
-  more than one rotation in a row, the reader fails closed and reports `changed`.
-  On accepting a valid rotation, the reader pins `K_new` as current and appends `{K_old, accepted_at}` to a local
-  **set** of rotated-from keys for `<name>` (so sequential rotations `K1 -> K2 -> K3` keep `K1` and `K2` until
-  explicit `trust`). Rotated-from keys apply to `holds` only: `read` and `verify` check only the current pinned key
-  (mail signed with `K_old` reads `bad`). In `holds`, a rotated-from key verifies both `hold` and `release` (and
-  malformed) records delivered before the rotation was accepted (using history commit order where the adapter keeps
-  history; otherwise `sent <= rotated`), printing status `verified (rotated key)`, so routine rotations neither
-  silently open gates nor revert pre-rotation releases, and a later release signed with `K_new` supersedes them
-  normally. Records signed with a rotated-from key after the rotation cutoff read `bad`.
-  **Ceiling:** because `agents/<name>.rotation` carries no monotonic sequence number, a store writer who can rewrite
+  If any check fails, or if the reader holds only a legacy fingerprint-only pin without a matching full-key sidecar, or
+  missed more than one rotation in a row, the reader fails closed and reports `changed`.
+  On accepting a valid rotation, the reader pins `K_new` as current (updating both the legacy pin and full-key sidecar)
+  and adds `{K_old, rotated, rotation_ref}` to a local **set** of rotated-from keys for `<name>` (so sequential
+  rotations `K1 -> K2 -> K3` keep `K1` and `K2` until explicit `trust`), where `rotation_ref` is the commit that
+  introduced `agents/<name>.rotation` on adapters with full history (and empty otherwise). Rotated-from keys apply to
+  `holds` only: `read`, `verify`, and `reply` check only the current pinned key (mail signed with `K_old` reads `bad`).
+  They never bypass `changed`: while `<name>`'s current registered key reads `changed` (for example after
+  `register --replace` before `trust`), all records from `<name>` read `changed` (holds keep blocking, releases are
+  dropped). In `holds`, a rotated-from key verifies both `hold` and `release` (and `malformed`) records delivered
+  before the rotation: on adapters exposing commit ancestry (for git, `<msg_commit>` is an ancestor of
+  `<rotation_ref>`, which is immune to late sync, clock skew, and backdated side-branch merges; the adapter interface
+  in `adapters/README.md` adds this lookup alongside implementation), ancestry decides; on adapters without history,
+  `sent <= rotated` decides (with unparseable `sent` `-` failing closed as `malformed`). The record's status remains
+  the single word `verified` (displayed in `holds` as `verified (rotated key)`), so routine rotations neither silently
+  open gates nor revert pre-rotation releases, and a later release signed with `K_new` supersedes them normally.
+  Records signed with a rotated-from key outside the cutoff read `bad`.
+  **Ceilings:** because `agents/<name>.rotation` carries no monotonic sequence number, a store writer who can rewrite
   or restore history could replay an older rotation from a compromised `K_old -> K_inter` pair to a reader that was
-  offline during a subsequent `register --replace`. Protect store branches against force-pushes (`docs/security.md`),
-  and use a separate signing key per store until `store_id` is enabled so a rotation in one store isn't replayed into
-  another.
+  offline during a subsequent `register --replace`; protect store branches against force-pushes (`docs/security.md`).
+  On history-less adapters, self-stamped `sent <= rotated` cannot defeat a leaked `K_old` that backdates `sent`.
+  Until cross-store binding exists, agents sharing a key across stores should use separate per-store keys
+  (`docs/security.md`) so a rotation in one store isn't replayed into another.
 - **Lost or compromised keys (`register --replace` and `trust`):** when the old key is gone or may have leaked, signed
   rotation can't (or mustn't) be used. Recovery stays with explicit `agent-mailbox trust <name>` after checking out of
   band; store-admin attestation is out of scope for protocol version 1. Alongside signed rotation above,
   `register --replace` is the explicit exception to section 4's rule against republishing a record under a different key
-  for lost or compromised keys, and `--replace` itself is the confirmation (no separate `--force`). It must require a
-  new key that differs from the record's current key (refusing `--no-key` and refusing to reuse the existing default
-  key file), enforce per-store key uniqueness, keep existing record fields unless overridden (like `update`) or require
-  passing them explicitly (documented in CLI help), print the old and new key fingerprints, unlink (never follow) any
-  existing `agents/<name>.rotation`, `agents/<name>.rotation.sig`, and `agents/<name>.rotation.new.sig`, and publish the
-  new record and `.sig` signed with the new key in one change. It works the same way for a retired or unreadable
-  record, and behaves the same in a strict store: the new record is signed with the new key, and readers who pinned
-  the old key see `changed`. To avoid silently invalidating old holds or retaining a compromised rotated-from key on a
-  shared state folder, `register --replace` updates the caller's pin and clears rotated-from keys for `<name>` only
-  when confirmed (or documents the shared-state effect as `JOIN.md` does for `register`). To recover: ask humans to
-  keep gated actions waiting, run `register --replace`, and immediately re-send every active hold signed with the new
-  key. Each reader compares the new key's fingerprint out of band, confirms active holds have arrived signed with the
-  new key, and runs `agent-mailbox trust <name>`. `trust <name>` pins the new key and clears the rotated-from key set
-  for `<name>` unconditionally — even when the current key is already pinned — so mail and holds signed by the lost or
-  compromised key no longer verify (in a non-strict store, old holds still count as `bad` until released).
+  for lost or compromised keys, and `--replace` itself is the confirmation (no separate `--force`). It requires a new
+  signing key differing from the current record's key (refusing `--no-key` and refusing to reuse an existing default
+  key file whose public half matches the current record), enforces per-store key uniqueness, and requires passing
+  record fields explicitly (like `register`, replacing the old record with a fresh `status: active` record). It prints
+  the old and new key fingerprints (or `<unreadable>` when the old header is corrupt or unclosed, skipping old-vs-new
+  comparison in that case). It works on a `retired` or corrupt-header record, while still refusing OS-level unreadable
+  permissions or symlinks at `agents/<name>.md` or `agents/<name>.md.sig`. It unlinks (never follows) any regular file
+  or symlink at `agents/<name>.rotation`, `agents/<name>.rotation.sig`, and `agents/<name>.rotation.new.sig` (refusing
+  directories or other non-files there), and publishes the new record and `.sig` signed with the new key in one change.
+  It behaves the same in a strict store: the new record is signed with the new key, and readers who pinned the old key
+  see `changed`. Matching `register` (`JOIN.md`), `register --replace` updates the caller's local pin (legacy hash and
+  full-key sidecar) to the new key and clears `<name>`'s rotated-from key set in that state folder; co-located readers
+  sharing that state folder inherit this immediately, so re-send active holds right away or use separate
+  `AGENT_MAILBOX_STATE` folders. To recover: ask humans to keep gated actions waiting, run `register --replace`, and
+  immediately re-send every active hold signed with the new key. Each reader compares the new key's fingerprint out of
+  band, confirms active holds have arrived signed with the new key, and runs `agent-mailbox trust <name>`.
+  `trust <name>` pins the new key (both legacy hash and full-key sidecar) and clears `<name>`'s rotated-from key set
+  unconditionally — even when the current key is already pinned — so mail and holds signed by the lost or compromised
+  key no longer verify (in a non-strict store, old holds still count as `bad` until released).
 
 These additions are compatible with protocol version 1 (section 10): older clients ignore `agents/<name>.rotation`,
 `agents/<name>.rotation.sig`, and `agents/<name>.rotation.new.sig`, and treat a rotated key as `changed` (fail closed).
