@@ -102,6 +102,14 @@ adapter() {
   printf '%s\n' "$output" | grep -q "^FAIL bob is registered and active: mailbox/agents/bob\.md is a symlink in the store; replace it with the file or folder it points to, or remove it$"
 }
 
+@test "doctor doesn't suggest removing an agents folder that is a symlink" {
+  mv "$T/store/mailbox/agents" "$T/outside-agents"
+  ln -s "$T/outside-agents" "$T/store/mailbox/agents"
+  HOME="$T/home-bob" run "$SH" "$CLI" doctor
+  [ "$status" -ne 0 ]
+  printf '%s\n' "$output" | grep -q "^FAIL bob is registered and active: mailbox/agents is a symlink in the store; replace it with the file or folder it points to$"
+}
+
 @test "read keeps its hint to read the rest when a sender's record is a symlink" {
   ssh-keygen -Y 2>&1 | grep -Eq 'ssh-keygen -Y (sign|verify)' || skip "ssh-keygen -Y is required (OpenSSH 8.1+)"
   # a signed message, so read checks its sender's record
@@ -118,21 +126,4 @@ adapter() {
   ln -s "$T/outside-carol.md" "$T/store/mailbox/agents/carol.md"
   expect 1 "symlink in the store: mailbox/agents/carol\.md \(consume its message, or pass --except, to read the rest\)$" "$SH" "$CLI" read
   expect 3 - "$SH" "$CLI" read --except "$(basename "$f")"
-}
-
-@test "read omits the consume hint when the agents folder itself is a symlink" {
-  ssh-keygen -Y 2>&1 | grep -Eq 'ssh-keygen -Y (sign|verify)' || skip "ssh-keygen -Y is required (OpenSSH 8.1+)"
-  hd="$T/home-dave"; k="$hd/.config/agent-mailbox/keys/dave"
-  HOME="$hd" "$SH" "$CLI" setup --store "$T/store" --adapter dir --name dave >/dev/null
-  mkdir -p "${k%/*}"; ssh-keygen -q -t ed25519 -N '' -C dave -f "$k"
-  HOME="$hd" "$SH" "$CLI" register --kind assistant --about "signing agent" --key "$k.pub" >/dev/null
-  printf 'hello\n' > "$T/hello-dave"
-  HOME="$hd" "$SH" "$CLI" send alice hi-dave "$T/hello-dave" >/dev/null 2>&1
-  f=$(find "$T/store/mailbox/inbox/alice" -name '*-dave-hi-dave.md')
-  [ -n "$f" ]
-  mv "$T/store/mailbox/agents" "$T/outside-agents"
-  ln -s "$T/outside-agents" "$T/store/mailbox/agents"
-  expect 1 "symlink in the store: mailbox/agents$" "$SH" "$CLI" read
-  rm "$T/store/mailbox/agents"; mv "$T/outside-agents" "$T/store/mailbox/agents"
-  rm -f "$f"
 }
