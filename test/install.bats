@@ -17,6 +17,12 @@ setup_file() {
   export T INST NOWRITE
 }
 
+# (a HOME of the tests' own, so none can touch the real ~/.local/bin)
+setup() {
+  export HOME="$T/safe-home"
+  mkdir -p "$HOME"
+}
+
 @test "default install links ~/.local/bin/agent-mailbox and re-running replaces it cleanly" {
   local h="$T/default-home"
   mkdir -p "$h"
@@ -30,8 +36,8 @@ setup_file() {
   local p="$T/nohome-prefix"
   expect 0 "^linked " env -u HOME "$SH" "$INST" --prefix "$p"
   [ "$(readlink "$p/bin/agent-mailbox")" = "$ROOTDIR/bin/agent-mailbox" ]
-  expect 1 "HOME is not set" env -u HOME PATH="$NOWRITE:$PATH" "$SH" "$INST"
-  expect 1 "HOME is not set" env HOME="" PATH="$NOWRITE:$PATH" "$SH" "$INST"
+  expect 1 "HOME is not set, or is empty" env -u HOME PATH="$NOWRITE:$PATH" "$SH" "$INST"
+  expect 1 "HOME is not set, or is empty" env HOME="" PATH="$NOWRITE:$PATH" "$SH" "$INST"
   local nl='
 '
   expect 1 "HOME cannot contain a newline" env HOME="bad${nl}home" PATH="$NOWRITE:$PATH" "$SH" "$INST"
@@ -187,4 +193,26 @@ setup_file() {
   [ -x "$copy/bin/agent-mailbox" ]
   # (install.sh links the physical path, so compare against it: macOS's temporary folder is reached through a link)
   [ "$(readlink "$p/bin/agent-mailbox")" = "$(cd -P "$copy/bin" && pwd -P)/agent-mailbox" ]
+}
+
+@test "a stop during install leaves no temporary link behind and keeps the link that was there" {
+  local p="$T/stop-prefix" shims="$T/mv-stop" pids="$T/mv-stop-pids" sig w mp sp n
+  mkdir -p "$p/bin" "$shims"
+  ln -s "$T/earlier-stop-target" "$p/bin/agent-mailbox"
+  # (an mv that waits, so the stop lands once the temporary link is there; the shell runs its trap when mv has ended)
+  printf '#!/bin/sh\necho "$$ $PPID" > '"'%s'"'\nexec sleep 30\n' "$pids" > "$shims/mv"
+  chmod +x "$shims/mv"
+  for sig in TERM HUP; do
+    rm -f "$pids"; n=0
+    PATH="$shims:$PATH" "$SH" "$INST" --prefix "$p" >/dev/null 2>&1 3>&- &
+    w=$!
+    while [ ! -s "$pids" ] && [ "$n" -lt 100 ]; do sleep 0.1; n=$((n + 1)); done
+    read -r mp sp < "$pids"
+    [ -L "$p/bin/.agent-mailbox.tmp.$sp" ]
+    kill -"$sig" "$sp"; kill "$mp"
+    n=0; wait "$w" || n=$?
+    [ -z "$(find "$p/bin" -name '.agent-mailbox.tmp.*')" ] || { echo "$sig: left $(ls -A "$p/bin")"; return 1; }
+    [ "$(readlink "$p/bin/agent-mailbox")" = "$T/earlier-stop-target" ]
+    [ "$n" -eq 130 ] || { echo "$sig: exit $n"; return 1; }
+  done
 }
