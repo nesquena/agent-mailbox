@@ -333,19 +333,21 @@ unreadable() { local f=$1; shift
   printf 'from a pin sender\n' > "$T/pb"
   as ps1 send pr1 t1 "$T/pb" --hold "item#1 v1" >/dev/null 2>&1; as ps2 send pr1 t2 "$T/pb" >/dev/null 2>&1
   m1=$(as pr1 list --from ps1); as pr1 verify "$m1" >/dev/null
+  steps="confirm ps1's key with its human, ask ps1 to re-send every hold it still means, on any item, and to say which, wait until list shows them all, then "
+  then="run trust ps1 (it counts for every agent that shares this state folder), and check that holds shows each one before you act"
   pin=$(find "$T/home-pr1/.local/state/agent-mailbox/pins" -name ps1); [ -f "$pin" ]
   for k in unreadable folder; do
     if [ $k = unreadable ]; then
       [ "$(id -u)" -ne 0 ] || continue # (root reads it all the same)
-      chmod 000 "$pin"; want="can't read ps1's key pin .* re-send every hold it still means, on any item, .* run trust ps1 (it counts .*)"
-    else rm -f "$pin"; mkdir "$pin"; want="can't check ps1's key: its pin .* isn't a plain file (move it aside)"; fi
+      chmod 000 "$pin"; want="can't read ps1's key pin ($pin): restore read access to it, so its key can be compared again; if you can't, $steps$then"
+    else rm -f "$pin"; mkdir "$pin"; want="can't check ps1's key: its pin $pin isn't a plain file, so there's nothing to compare the key with: ${steps}move that aside, $then"; fi
     run as pr1 read
-    [ "$status" -eq 1 ] && printf '%s\n' "$output" | grep -q "$want$hint\$" || { printf '%s, read: %s\n' $k "$output" >&2; return 1; }
+    [ "$status" -eq 1 ] && printf '%s\n' "$output" | grep -qxF "agent-mailbox: $want$hint" || { printf '%s, read: %s\n' $k "$output" >&2; return 1; }
     run as pr1 read --except "${m1##*/}"
     [ "$status" -eq 0 ] && printf '%s\n' "$output" | grep -q '^from: ps2' || { printf '%s, --except: %s\n' $k "$output" >&2; return 1; }
     for c in verify reply holds; do
       case $c in (verify) run as pr1 verify "$m1" ;; (reply) run as pr1 reply "$m1" "$T/pb" ;; (holds) run as pr1 holds "item#1" --version v1 ;; esac
-      [ "$status" -eq 1 ] && printf '%s\n' "$output" | grep -q "$want\$" || { printf '%s, %s: %s\n' $k $c "$output" >&2; return 1; }
+      [ "$status" -eq 1 ] && printf '%s\n' "$output" | grep -qxF "agent-mailbox: $want" || { printf '%s, %s: %s\n' $k $c "$output" >&2; return 1; }
     done
   done
 }

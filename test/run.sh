@@ -12841,7 +12841,7 @@ else
   pin_ua=$(ls "$W/home-ub/.local/state/agent-mailbox/pins/"*/ua 2>/dev/null | head -n 1)
   chmod 000 "$pin_ua"
   out=$(as ub verify "$f" 2>&1); rc=$?
-  [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "^agent-mailbox: can't read ua's key pin (.*): restore read access to it, so its key can be compared again; if you can't, confirm ua's key with its human, ask ua to re-send every hold it still means, on any item, wait until each arrives signed with ua's current key, and only then run trust ua (it counts for every agent that shares this state folder)\$" &&
+  [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "^agent-mailbox: can't read ua's key pin (.*): restore read access to it, so its key can be compared again; if you can't, confirm ua's key with its human, ask ua to re-send every hold it still means, on any item, and to say which, wait until list shows them all, then run trust ua (it counts for every agent that shares this state folder), and check that holds shows each one before you act\$" &&
     ! printf '%s\n' "$out" | grep -Eq "changed|Permission denied" &&
     ok "verify with an unreadable key pin stops with exit 1 instead of reading changed" ||
     no "verify with an unreadable key pin didn't fail closed (exit $rc)" "$out"
@@ -13041,12 +13041,21 @@ no_ud2 "signing failed with ./-p" && ok "a leading-dash key with a passphrase, n
   no "a leading-dash key with a passphrase, named by AGENT_MAILBOX_KEY, wasn't read (exit $rc)" "$out"
 : > "$T/dashkey/-p.pub"
 out=$(ud2_reg "$SH" "$CLI" register --kind t --about t --key ./-p.pub); rc=$?
-no_ud2 "isn't the public half of" && ok "register --key refuses an empty .pub" ||
+no_ud2 "can't read the public half of ./-p: restore it with: ssh-keygen -y -f ./-p > ./-p.pub (then run register again)" &&
+  ok "register --key refuses an empty .pub, saying how to restore it" ||
   no "register --key with an empty .pub registered the agent, or said something else (exit $rc)" "$out"
 rm -f "$T/dashkey/-p.pub"
 out=$(ud2_reg AGENT_MAILBOX_KEY="$T/dashkey/-p" "$SH" "$CLI" register --kind t --about t); rc=$?
 no_ud2 "can't read the public half of" && ok "register refuses a key whose public half it can't read" ||
   no "register with a key whose public half it can't read recorded the agent, or said something else (exit $rc)" "$out"
+# the command it prints works as it is, in a folder with a space in its name (the run's own)
+c=$(printf '%s\n' "$out" | sed -n 's/.*restore it with: \(.*\) (then run register again)$/\1/p')
+ssh-keygen -p -q -P 'a passphrase' -N '' -f "$T/dashkey/-p" >/dev/null 2>&1; [ -z "$c" ] || (eval "$c") >/dev/null 2>&1
+[ -n "$c" ] && grep -q '^ssh-ed25519 ' "$T/dashkey/-p.pub" 2>/dev/null && ok "and the command it gives restores the .pub" ||
+  no "the command register gives didn't restore the .pub" "$out"
+out=$(ud2_reg AGENT_MAILBOX_KEY="$T/dashkey/-p.pub" "$SH" "$CLI" register --kind t --about t); rc=$?
+no_ud2 "since it's a public key: give the private key's path, without .pub, then run register again" &&
+  ok "register says so when the key it's given is a .pub" || no "register given a .pub as its key said something else (exit $rc)" "$out"
 rm -rf "$T/dashkey" "$T/dashstore"
 chmod -R u+rwX "$T/store" 2>/dev/null
 # in agents / agents --names only, a non-file entry at <name>.md (folder, FIFO, or link to either) is skipped with a

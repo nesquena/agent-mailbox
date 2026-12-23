@@ -681,7 +681,7 @@ bad_record_hint() { bh_r=$(record "$1")
     else printf "run 'update' to fix it\n"; fi
   elif [ -n "$bh_m" ] && [ "$bh_k" = "$bh_m" ]; then printf "run 'update' to fix it\n"
   elif [ -z "$bh_m" ] && [ -f "$KEY" ]; then
-    printf "the record names a key this machine can't confirm as yours (can't read the public half of %s): if it's yours, restore it with 'ssh-keygen -y -f %s > %s.pub', then run 'update'; if not, check with the store's owner\n" "$KEY" "$KEY" "$KEY"
+    printf "the record names a key this machine can't confirm as yours (can't read the public half of %s): if it's yours, restore it with: %s (then run 'update'); if not, check with the store's owner\n" "$KEY" "$(pub_cmd)"
   else printf "the record names a key this machine can't confirm as yours; check with the store's owner, and if the record is yours, restore your key, or remove the record and register again\n"; fi; }
 active() { record_ok "$1" && [ "$(field name "$(record "$1")")" = "$1" ] && [ "$(field status "$(record "$1")")" = active ]; }
 # you must be active to send or watch; a retired agent is told how to come back
@@ -918,8 +918,12 @@ verify_sig() {
   # (an empty fingerprint, without sha256sum or shasum, would match an empty pin older versions left)
   pins="$STATE/pins/$STORE_ID"
   fp=$(printf '%s\n' "$pub" | sha); [ -n "$fp" ] || die "can't work out the fingerprint of $from's key (is sha256sum or shasum installed?)"
-  if there "$pins/$from"; then plain "$pins/$from" || die "can't check $from's key: its pin $pins/$from isn't a plain file (move it aside)${RH:-}"
-    pin_v=$(cat -- "$pins/$from" 2>/dev/null) || die "can't read $from's key pin ($pins/$from): restore read access to it, so its key can be compared again; if you can't, confirm $from's key with its human, ask $from to re-send every hold it still means, on any item, wait until each arrives signed with $from's current key, and only then run trust $from (it counts for every agent that shares this state folder)${RH:-}"
+  if there "$pins/$from"; then
+    # (with no pin to compare, trust drops what an earlier key signed, holds included, as for a changed key)
+    vs_1="confirm $from's key with its human, ask $from to re-send every hold it still means, on any item, and to say which, wait until list shows them all, then"
+    vs_2="run trust $from (it counts for every agent that shares this state folder), and check that holds shows each one before you act${RH:-}"
+    plain "$pins/$from" || die "can't check $from's key: its pin $pins/$from isn't a plain file, so there's nothing to compare the key with: $vs_1 move that aside, $vs_2"
+    pin_v=$(cat -- "$pins/$from" 2>/dev/null) || die "can't read $from's key pin ($pins/$from): restore read access to it, so its key can be compared again; if you can't, $vs_1 $vs_2"
     [ "$pin_v" = "$fp" ] || { echo changed; return; }
   else keep_pin "$pins/$from" "$fp" "$from's key"; fi
   sig_check "$f" "$from" "$pub"
@@ -1033,6 +1037,11 @@ can_sign() { [ -f "$KEY" ] && have_ssh; }
 # link to a device or FIFO swapped in by a writer racing a live run can still be opened
 new_keep() { (set -C; : > "$1") 2>/dev/null || plain "$1" || die "can't create $(rel "$1")"; }
 # own_pub: the public half of $KEY as "<type> <base64>", derived from the key, or from $KEY.pub for one with a passphrase
+# pub_cmd: the command that restores $KEY's .pub. pub_lost <what then>: why $KEY's public half is needed and can't be read
+pub_cmd() { printf 'ssh-keygen -y -f %s > %s' "$(word "$KEY")" "$(word "$KEY.pub")"; }
+pub_lost() { case "$KEY" in
+  (*.pub) printf "can't use %s as the signing key, since it's a public key: give the private key's path, without .pub, then %s\n" "$KEY" "$1" ;;
+  (*) printf "can't read the public half of %s: restore it with: %s (then %s)\n" "$KEY" "$(pub_cmd)" "$1" ;; esac; }
 own_pub() { op=$(ssh-keygen -y -P '' -f "$KEY" 2>/dev/null | cut -d' ' -f1,2); matches "$KEY_RE" "$op" || op=$(cut -d' ' -f1,2 "$KEY.pub" 2>/dev/null)
   printf '%s\n' "$op"; }
 
@@ -1240,7 +1249,7 @@ register|update)
     pub=$(kept key) || exit 1
     if [ -f "$KEY" ]; then
       own=$(own_pub)
-      [ -n "$own" ] || [ -z "$pub" ] || die "can't read the public half of $KEY: restore it with 'ssh-keygen -y -f $KEY > $KEY.pub', then run update again"
+      [ -n "$own" ] || [ -z "$pub" ] || die "$(pub_lost "run update again")"
     fi
     if [ -n "$own" ] && [ -n "$pub" ] && [ "$pub" != "$own" ]; then
       die "your registry record's key isn't yours ($KEY.pub), so update won't republish it: if someone else changed it, check with your human, then remove $ROOT/agents/$ME.md and its .sig from the store and run register again"
@@ -1259,7 +1268,8 @@ register|update)
       [ -f "$keyfile" ] || die "no such key file $keyfile"
       pub=$(cut -d' ' -f1,2 "$keyfile"); KEY="${keyfile%.pub}"
       [ -f "$KEY" ] || die "the private key ${KEY} (beside $keyfile) is missing"
-      { [ -n "$pub" ] && [ "$(own_pub)" = "$pub" ]; } || die "$keyfile isn't the public half of $KEY"
+      [ -n "$pub" ] || die "$(pub_lost "run register again")"
+      [ "$(own_pub)" = "$pub" ] || die "$keyfile isn't the public half of $KEY"
       # written to the config below, once the record is signed with it (a key whose passphrase isn't given leaves
       # the config as it was)
       kd=$(phys "$(dirname "$KEY")") || die "can't read back the path of $(dirname "$KEY"), the key's folder, to record it: move the key to a folder whose path can be read"
@@ -1277,7 +1287,7 @@ register|update)
       fi
       pub=$(own_pub)
       # (with none, the record would say the agent has no key)
-      [ -n "$pub" ] || die "can't read the public half of $KEY: restore it with 'ssh-keygen -y -f $KEY > $KEY.pub', then run register again"
+      [ -n "$pub" ] || die "$(pub_lost "run register again")"
     else
       require_sigs && die "this store requires signatures, and ssh-keygen (OpenSSH 8.1+) isn't available here"
       warn "ssh-keygen -Y (OpenSSH 8.1+) isn't available: registering without a signing key (mail from you will be unsigned)"
@@ -1539,7 +1549,7 @@ send)
   [ -n "$cs" ] && [ -n "$rk" ] && [ "$rk" = "$mine" ] && signer=1
   if require_sigs && [ -z "$signer" ]; then [ -n "$cs" ] || die "this store requires signatures, and no usable key is at ${KEY:-<no key path>}"
     [ -n "$rk" ] || die "this store requires signatures, and your registry record ($ROOT/agents/$ME.md) names no usable key"
-    matches "$KEY_RE" "$mine" || die "can't read the public half of $KEY: restore it with 'ssh-keygen -y -f $KEY > $KEY.pub', then send again"
+    matches "$KEY_RE" "$mine" || die "$(pub_lost "send again")"
     die "this store requires signatures, and your registry record's key isn't the one at $KEY"; fi
   # removals go through your own inbox folder, never a link to elsewhere (a .sig link inside it is removed as a link)
   # (an inbox that can't be read or written stops it before anything is sent, as for consume: one it could search or
@@ -2258,12 +2268,12 @@ doctor)
     (badname:*) printf 'FAIL %s is registered and active: %s\n' "$ME" "${dstat#badname:}"; ok=1 ;;
     (status:mine:*) printf 'FAIL %s is registered and active: not active (status: %s); run update --status active to come back\n' "$ME" "${dstat#status:mine:}"; ok=1 ;;
     (status:other:*) printf "FAIL %s is registered and active: not active (status: %s); it's another agent's name here (its key isn't yours); pick another name\n" "$ME" "${dstat#status:other:}"; ok=1 ;;
-    (status:nopub:*) printf "FAIL %s is registered and active: not active (status: %s): if it's yours, restore your key's public half ('ssh-keygen -y -f %s > %s.pub'), then run update --status active; if not, pick another name\n" "$ME" "${dstat#status:nopub:}" "$KEY" "$KEY"; ok=1 ;;
+    (status:nopub:*) printf "FAIL %s is registered and active: not active (status: %s): if it's yours, restore your key's public half with: %s (then run update --status active); if not, pick another name\n" "$ME" "${dstat#status:nopub:}" "$(pub_cmd)"; ok=1 ;;
     (status:*) printf "FAIL %s is registered and active: not active (status: %s): if it's yours, run update --status active to come back; if not, pick another name\n" "$ME" "${dstat#status:retired:}"; ok=1 ;;
     (mine) echo "FAIL $ME is registered and active: it's retired here; run update --status active to come back"; ok=1 ;;
     (other) echo "FAIL $ME is registered and active: it's another agent's retired name here (its key isn't yours); pick another name"; ok=1 ;;
     (retired) echo "FAIL $ME is registered and active: it's retired here: if it's yours, run update --status active to come back; if not, pick another name"; ok=1 ;;
-    (nopub) echo "FAIL $ME is registered and active: it's retired here: if it's yours, restore your key's public half ('ssh-keygen -y -f $KEY > $KEY.pub'), then run update --status active; if not, pick another name"; ok=1 ;;
+    (nopub) echo "FAIL $ME is registered and active: it's retired here: if it's yours, restore your key's public half with: $(pub_cmd) (then run update --status active); if not, pick another name"; ok=1 ;;
     (*) echo "FAIL $ME is registered and active: run register"; ok=1 ;;
   esac; }
   # (with its fingerprint, read from this machine: the side an agent's human compares with what others see)
