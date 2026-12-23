@@ -2367,11 +2367,12 @@ doctor)
   # information, unless this session ran watch for the name on this store and none runs now, so new mail won't wake it.
   # Then, if the plugin's watcher hook declined at the last turn end (it leaves a `declined` note), say why it didn't
   # start one
+  STORE_ID=""
   if [ -n "$ME" ] && [ -n "$STORE" ] && matches "$NAME_RE" "$ME"; then
-    if ! STORE_ID=$(printf '%s' "$STORE|$ROOT|$BRANCH" | sha); then
-      echo "FAIL can't work out this store's id (is sha256sum or shasum installed?); skipping watcher and health checks"
-      ok=1
-    else
+    STORE_ID=$(printf '%s' "$STORE|$ROOT|$BRANCH" | sha) || {
+      echo "FAIL can't work out this store's id (is sha256sum or shasum installed?), so its watcher wasn't checked"; ok=1; }
+  fi
+  if [ -n "$STORE_ID" ]; then
     wp=""
     for pf in "$STATE/run/$ME@$STORE_ID.pid" "$STATE/run/$ME.pid"; do wp=$(other_watcher "$pf") && break; done
     if [ -n "$wp" ]; then echo "info a watcher for $ME is running on this store (pid $wp)"
@@ -2461,7 +2462,6 @@ doctor)
           else echo "warn mail for $ME was reported $(ago "$lm") ago and is still waiting, but whether it was read can't be told here: read, consume, send and later can't record when they ran ($af can't be written)"; fi
         fi
       fi
-    fi
     fi
   fi
   # report the CLI version each configured Claude Code wake hook runs, plus the CLI the wake hook last ran for this
