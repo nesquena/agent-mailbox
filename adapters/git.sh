@@ -748,7 +748,7 @@ ad_push() {
 # ad_lock: take this clone's lock, held until the command exits (or ad_unlock), so commands under one name take turns
 # in its clone instead of working in it at once. The lock is a file in the state folder's locks/<clone id>/ (where no
 # clone name can reach it), created with noclobber, naming its holder: "<pid> <epoch it took the lock> <host> <the
-# holder's start, from ad_started>". A holder on this host that's gone, or a pid now another process's (its start
+# holder's start, from ad_started>". A holder on this host that's gone (or a zombie), or a pid now another process's (its start
 # differs), is broken at once; a lock that can't be read is broken once it's a minute old; a holder on another host (a
 # state folder shared between machines, or this one's name since changed) can't be checked, so it's waited for, and the
 # message says which file to delete if nothing is running there. Breaking a lock takes a guard file first, so two
@@ -774,6 +774,21 @@ ad_same_start() {
   [ "$1" = "$2" ] && return 0
   case "${1%% *}" in (''|*[!0-9]*) return 1 ;; esac; case "${2%% *}" in (''|*[!0-9]*) return 1 ;; esac
   { [ "${1#* }" = "$1" ] || [ "${2#* }" = "$2" ]; } && [ "${1%% *}" = "${2%% *}" ]
+}
+# ad_live <pid>: that process exists and isn't a zombie (an unreaped zombie still answers kill -0 and keeps its
+# start time in /proc/<pid>/stat, which would otherwise wedge the lock until its parent reaps it)
+ad_live() {
+  kill -0 "$1" 2>/dev/null || return 1
+  if [ -r "/proc/$1/stat" ]; then
+    al_s=$(cat "/proc/$1/stat" 2>/dev/null) || { kill -0 "$1" 2>/dev/null; return; }
+    al_s=${al_s##*')'}
+    set -f; set -- $al_s; set +f
+    [ "${1:-}" != Z ] || return 1
+    return 0
+  fi
+  al_s=$(ps -o stat= -p "$1" 2>/dev/null)
+  set -f; set -- $al_s; set +f
+  case "${1:-}" in (Z*) return 1 ;; esac
 }
 AD_LOCK="" AD_LOCKED=""
 # ad_lock_there: a lock file (or a link where it goes) is there
@@ -816,7 +831,7 @@ ad_lock() {
     set -f; set -- $held; set +f; hp=${1:-} he=${2:-} hh=${3:-}; [ $# -lt 3 ] || { shift 3; hs="$*"; }
     case "$hp$he" in
       (''|*[!0-9]*) [ -z "$(find "$lk" -prune -mmin +1 2>/dev/null)" ] || stale=1 ;;
-      (*) [ "$hh" != "$host" ] || { kill -0 "$hp" 2>/dev/null && ad_same_start "$(ad_started "$hp")" "$hs"; } || stale=1 ;;
+      (*) [ "$hh" != "$host" ] || { ad_live "$hp" && ad_same_start "$(ad_started "$hp")" "$hs"; } || stale=1 ;;
     esac
     if [ -n "$stale" ]; then
       # (a guard just released by another waiter is tried once more)

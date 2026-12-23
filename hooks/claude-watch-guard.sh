@@ -39,10 +39,24 @@ state="${AGENT_MAILBOX_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/agent-mailbo
 # what to check, as claude-rewake.sh reads it: each of the session's stores (session-stores/<id>, a log `watch`
 # appends to: a line per store and name, its latest config or -, retired, counting) or, before store lines, the name
 # and config `watch` recorded; as "<store id or -> <name> <config>"
-list=$({ awk 'NF >= 3 && $1 ~ /^[A-Za-z0-9]+$/ && length($1) <= 64 && $2 ~ /^[a-z0-9][a-z0-9.-]*$/ && length($2) <= 63 {
+# a state file is read only when it is a regular file and not a link: a link can name a file outside the state
+# folder, and a FIFO can block the hook
+plain() { [ -f "$1" ] && [ ! -L "$1" ]; }
+# clear_way <path>: as in claude-rewake.sh, remove what is at <path> unless it's a regular file; a folder stays, and it fails
+clear_way() { if [ -L "$1" ] || { [ -e "$1" ] && [ ! -f "$1" ]; }; then rm -f -- "$1" 2>/dev/null; fi; }
+# state_replace <path>: replace <path> with stdin, unless a folder is there
+state_replace() ( sr_f=$1; sr_d=${sr_f%/*}; sr_t="$sr_d/.${sr_f##*/}.tmp.$$"
+  trap 'rm -f -- "$sr_t" 2>/dev/null; exit 130' INT TERM HUP
+  clear_way "$sr_f" || exit 1
+  rm -f -- "$sr_t" 2>/dev/null || exit 1
+  [ ! -e "$sr_t" ] && [ ! -L "$sr_t" ] || exit 1
+  ( trap '' XFSZ; set -C; cat > "$sr_t" ) 2>/dev/null && [ -f "$sr_t" ] && [ ! -L "$sr_t" ] && mv -f -- "$sr_t" "$sr_f" 2>/dev/null ||
+    { rm -f -- "$sr_t" 2>/dev/null; exit 1; } )
+list=""
+plain "$state/session-stores/$sid" && list=$({ awk 'NF >= 3 && $1 ~ /^[A-Za-z0-9]+$/ && length($1) <= 64 && $2 ~ /^[a-z0-9][a-z0-9.-]*$/ && length($2) <= 63 {
     k = $1 " " $2; c = $0; sub(/^[^ ]+ [^ ]+ /, "", c); if (!(k in cf)) o[++n] = k; cf[k] = c }
   END { for (i = 1; i <= n; i++) if (cf[o[i]] != "-") print o[i] " " cf[o[i]] }' < "$state/session-stores/$sid"; } 2>/dev/null)
-[ -n "$list" ] || list="- $(tr -d ' \n' 2>/dev/null < "$state/sessions/$sid") $(cat "$state/session-configs/$sid" 2>/dev/null)"
+[ -n "$list" ] || list="- $(plain "$state/sessions/$sid" && tr -d ' \n' 2>/dev/null < "$state/sessions/$sid") $(plain "$state/session-configs/$sid" && cat -- "$state/session-configs/$sid" 2>/dev/null)"
 # pick <line>: set store, name, conf and the folder claude-rewake.sh keeps for it
 pick() { store=${1%% *}; r=${1#* }; name=${r%% *}; conf=${r#"$name" }
   [ "$store" != - ] || store=""; dir="$state/rewake/$name/$sid${store:+@$store}"; }
@@ -64,15 +78,29 @@ same_start() {
   case "${1%% *}" in (''|*[!0-9]*) return 1 ;; esac; case "${2%% *}" in (''|*[!0-9]*) return 1 ;; esac
   { [ "${1#* }" = "$1" ] || [ "${2#* }" = "$2" ]; } && [ "${1%% *}" = "${2%% *}" ]
 }
+# live <pid>: that process exists and isn't a zombie (an unreaped zombie still answers kill -0)
+live() {
+  kill -0 "$1" 2>/dev/null || return 1
+  if [ -r "/proc/$1/stat" ]; then
+    lv_s=$(cat "/proc/$1/stat" 2>/dev/null) || { kill -0 "$1" 2>/dev/null; return; }
+    lv_s=${lv_s##*')'}
+    set -f; set -- $lv_s; set +f
+    [ "${1:-}" != Z ] || return 1
+    return 0
+  fi
+  lv_s=$(ps -o stat= -p "$1" 2>/dev/null)
+  set -f; set -- $lv_s; set +f
+  case "${1:-}" in (Z*) return 1 ;; esac
+}
 # (for a store, only a watcher on that store counts: its own pid file, or the name's when it names the store, as an
 # older CLI's watcher writes only that; the recorded start time, when present, rejects a reused pid)
 alive() {
-  set -f; set -- $(cat "$state/run/$name@$store.pid" 2>/dev/null || cat "$state/run/$name.pid" 2>/dev/null); set +f
+  set -f; set -- $({ plain "$state/run/$name@$store.pid" && cat -- "$state/run/$name@$store.pid"; } 2>/dev/null || { plain "$state/run/$name.pid" && cat -- "$state/run/$name.pid"; } 2>/dev/null); set +f
   pid=${1:-}
   [ -z "$store" ] || [ "${3:-}" = "$store" ] || return 1
   [ $# -lt 4 ] && pst="" || { shift 3; pst="$*"; }
   case "$pid" in ''|*[!0-9]*) return 1 ;; esac
-  kill -0 "$pid" 2>/dev/null || return 1
+  live "$pid" || return 1
   [ -z "$pst" ] || same_start "$(proc_started "$pid")" "$pst" || return 1
   if [ -r "/proc/$pid/cmdline" ]; then args=$(tr '\0' ' ' < "/proc/$pid/cmdline"); else args=$(ps -p "$pid" -o args= 2>/dev/null); fi
   case "$args" in *agent-mailbox*watch*) return 0 ;; *) return 1 ;; esac
@@ -80,12 +108,8 @@ alive() {
 # claude-rewake.sh, the watcher as an asyncRewake hook, starts at this same turn end: give it a moment (it, for this
 # session, or the watcher it starts, counts) before asking for a re-arm. Where it has declined (a Claude Code too old
 # for it or headless, or one whose version it can't find) it leaves a `declined` note, and this blocks at once
-# live <pid>: that process exists and isn't a zombie (as claude-rewake.sh reads its lock)
-live() { kill -0 "$1" 2>/dev/null || return 1
-  st=$(sed -n 's/.*) \([A-Za-z]\) .*/\1/p' "/proc/$1/stat" 2>/dev/null); [ -n "$st" ] || st=$(ps -o stat= -p "$1" 2>/dev/null)
-  case "$st" in (Z*|' Z'*) return 1 ;; esac; }
 rewaking() {
-  set -f; set -- $(cat "$dir/pid" 2>/dev/null); set +f
+  set -f; set -- $({ plain "$dir/pid" && cat -- "$dir/pid"; } 2>/dev/null); set +f
   rp=${1:-} rs=${2:-} rc=${3:-}; [ $# -lt 4 ] && rt="" || { shift 3; rt="$*"; }
   case "$rp" in ''|*[!0-9]*) return 1 ;; esac
   [ "$rs" = "$sid" ] || return 1
@@ -99,7 +123,7 @@ rewaking() {
 # naming this stop's prompt id (or, from a Claude Code that sends none, the time); a `declined` note for this stop means
 # it isn't coming
 key=$(printf '%s' "$input" | jq -r '.prompt_id // empty' 2>/dev/null); t0=$(date +%s)
-this() { n1=$(cat "$dir/$1" 2>/dev/null)
+this() { n1=$({ plain "$dir/$1" && cat -- "$dir/$1"; } 2>/dev/null)
   if [ -n "$key" ]; then [ "$n1" = "$key" ]; else case "$n1" in (@*[!0-9]*|@) return 1 ;; (@*) [ "${n1#@}" -ge $((t0 - 2)) ] ;; (*) return 1 ;; esac; fi; }
 # A store is covered when its watcher runs, or its hook does or has woken the session at this stop; and once any
 # store's hook has woken it at this stop, every store is (that wake stopped the others' runs, and the next turn's end
@@ -114,7 +138,7 @@ LIST
   [ -n "$dec" ] || [ -z "$woke" ] || exit 0
   [ -n "$miss" ] || exit 0; [ -z "$dec" ] && [ $n -lt $lim ] || break; sleep 1; n=$((n+1)); done
 # (noted in each store's folder, so claude-rewake.sh can tell a stop this kept going from one Claude Code waited on it at)
-[ -z "$key" ] || while IFS= read -r l; do pick "$l"; mkdir -p "$dir" 2>/dev/null && printf '%s\n' "$key" > "$dir/blocked"; done <<LIST
+[ -z "$key" ] || while IFS= read -r l; do pick "$l"; mkdir -p "$dir" 2>/dev/null && printf '%s\n' "$key" | state_replace "$dir/blocked"; done <<LIST
 $list
 LIST
 pick "$miss"

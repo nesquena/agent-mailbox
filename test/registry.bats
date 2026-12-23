@@ -117,6 +117,25 @@ setup_file() {
   expect 1 "unknown option bogus" as m1 agents bogus
 }
 
+@test "a config that can't be read stops the command, and setup leaves it as it is" {
+  local c="$T/unread.config" d; mkdir -p "$T/unread-home" "$T/bin-unread"
+  printf 'store = %s/unread-store\nadapter = dir\nroot = custom\nname = alice\nhuman = jo\nkey = %s/k\n' "$T" "$T" > "$c"
+  cp "$c" "$c.before"
+  # (a cat that gives half the config, then fails: root reads any file, so it's the only case there)
+  printf '#!/bin/sh\ncase "$*" in (*unread.config*) printf "store = %%s\\n" "$HOME"; exit 1 ;; esac\nexec "%s" "$@"\n' "$(command -v cat)" > "$T/bin-unread/cat"
+  chmod +x "$T/bin-unread/cat"
+  for d in "$PATH" "$T/bin-unread:$PATH"; do
+    if [ "$d" = "$PATH" ]; then [ "$(id -u)" -ne 0 ] || continue; chmod 000 "$c"; fi
+    expect 1 "can't read the config .*unread.config: check its permissions" \
+      env PATH="$d" HOME="$T/unread-home" "$SH" "$CLI" --config "$c" setup --store "$T/unread-store"
+    expect 1 "can't read the config .*unread.config: check its permissions" \
+      env PATH="$d" HOME="$T/unread-home" AGENT_MAILBOX_STORE="$T/unread-store" "$SH" "$CLI" --config "$c" whoami
+    chmod 600 "$c"; cmp "$c" "$c.before"
+  done
+  expect 0 "wrote .*unread.config" env HOME="$T/unread-home" "$SH" "$CLI" --config "$c" setup --store "$T/unread-store"
+  sort "$c.before" > "$c.want"; grep -v '^#' "$c" | grep -v '^branch = main$' | sort | diff "$c.want" -
+}
+
 @test "setup drops a config's human that isn't a name, with a warning, rather than refusing a flag not given" {
   as m7 setup --store "$T/store" --adapter dir --name m7 >/dev/null
   printf 'human = Nathan Q\n' >> "$T/home-m7/.config/agent-mailbox/config"
@@ -154,4 +173,97 @@ setup_file() {
   expect 1 "unknown option --bogus" as m1 update --bogus
   expect 1 "unknown option extra" as m1 update extra
   expect 1 "goes before the command" as m1 update --as m2
+}
+
+@test "update stops with exit 1 and leaves record and .sig unchanged when reading any kept field fails" {
+  local s="$T/upd-store" d="$T/upd-fail" awkbin="$T/upd-awk" real_awk f
+  mkdir -p "$d" "$awkbin"
+  real_awk=$(command -v awk)
+  printf '#!/bin/sh\n[ -z "${FAIL_FIELD:-}" ] || case "$*" in ("-v k=${FAIL_FIELD} "*) exit 2 ;; esac\nexec '"'%s'"' "$@"\n' "$real_awk" > "$awkbin/awk"
+  chmod +x "$awkbin/awk"
+
+  HOME="$d/home-m9" "$SH" "$CLI" setup --store "$s" --adapter dir --name m9 --human nesq >/dev/null
+  HOME="$d/home-m9" "$SH" "$CLI" init >/dev/null
+  if ssh-keygen -Y 2>&1 | grep -Eq 'ssh-keygen -Y (sign|verify)'; then
+    local k="$d/home-m9/.config/agent-mailbox/keys/m9"
+    mkdir -p "${k%/*}"
+    ssh-keygen -q -t ed25519 -N '' -C m9 -f "$k"
+    HOME="$d/home-m9" "$SH" "$CLI" register --kind assistant --about "keep me" --runs-on mac --watch "poll 1m" \
+      --env local --groups "ops dev" --key "$k.pub" >/dev/null
+  else
+    HOME="$d/home-m9" "$SH" "$CLI" register --kind assistant --about "keep me" --runs-on mac --watch "poll 1m" \
+      --env local --groups "ops dev" --no-key >/dev/null
+  fi
+
+  cp "$s/mailbox/agents/m9.md" "$d/m9.md.orig"
+  [ ! -f "$s/mailbox/agents/m9.md.sig" ] || cp "$s/mailbox/agents/m9.md.sig" "$d/m9.md.sig.orig"
+
+  for f in kind about runs_on watch status human env groups key registered; do
+    if [ "$f" = runs_on ]; then
+      run env FAIL_FIELD="$f" PATH="$awkbin:$PATH" HOME="$d/home-m9" "$SH" "$CLI" update --about changed
+    else
+      run env FAIL_FIELD="$f" PATH="$awkbin:$PATH" HOME="$d/home-m9" "$SH" "$CLI" update --runs-on box
+    fi
+    [ "$status" -eq 1 ] || fails "field $f: expected exit 1, got $status" "$output"
+    printf '%s\n' "$output" | grep -q "can't read mailbox/agents/m9\\.md, so it was not updated" ||
+      fails "field $f: unexpected error" "$output"
+    cmp -s "$d/m9.md.orig" "$s/mailbox/agents/m9.md" || fails "field $f: record changed" "$(cat "$s/mailbox/agents/m9.md")"
+    if [ -f "$d/m9.md.sig.orig" ]; then
+      cmp -s "$d/m9.md.sig.orig" "$s/mailbox/agents/m9.md.sig" || fails "field $f: .sig changed" ""
+    fi
+  done
+
+  # retiring also reads the current status to check the inbox; a failed read must stop without rewriting
+  run env FAIL_FIELD=status PATH="$awkbin:$PATH" HOME="$d/home-m9" "$SH" "$CLI" update --status retired
+  [ "$status" -eq 1 ] || fails "retire status read: expected exit 1, got $status" "$output"
+  cmp -s "$d/m9.md.orig" "$s/mailbox/agents/m9.md" || fails "retire status read: record changed" "$(cat "$s/mailbox/agents/m9.md")"
+  if [ -f "$d/m9.md.sig.orig" ]; then
+    cmp -s "$d/m9.md.sig.orig" "$s/mailbox/agents/m9.md.sig" || fails "retire status read: .sig changed" ""
+  fi
+
+  # a tr that fails at any one of its calls stops update too, or changes nothing in what it writes
+  local n=0 trbin="$T/upd-tr"
+  mkdir "$trbin"
+  printf '#!/bin/sh\n[ "$*" = "%s" ] || exec "%s" "$@"\necho x >> "$TR_LOG"\n[ "$(grep -c x "$TR_LOG")" != "$TR_FAIL" ] || exit 1\nexec "%s" "$@"\n' \
+    '\000 \015' "$(command -v tr)" "$(command -v tr)" > "$trbin/tr"
+  chmod +x "$trbin/tr"
+  while n=$((n + 1)); do
+    : > "$d/tr.log"
+    run env TR_LOG="$d/tr.log" TR_FAIL="$n" PATH="$trbin:$PATH" HOME="$d/home-m9" "$SH" "$CLI" update --status active
+    [ "$(grep -c x "$d/tr.log")" -ge "$n" ] || break
+    cmp -s "$d/m9.md.orig" "$s/mailbox/agents/m9.md" || fails "tr call $n failed: exit $status, record changed" "$(cat "$s/mailbox/agents/m9.md")"
+  done
+  # (at least one call for each of the ten fields)
+  [ "$n" -gt 10 ] || fails "tr ran only $((n - 1)) times" "$output"
+
+  # ordinary update and a record with absent optional fields still work as before
+  run env HOME="$d/home-m9" "$SH" "$CLI" update --runs-on box
+  [ "$status" -eq 0 ] || fails "normal update failed ($status)" "$output"
+  grep -qx 'runs_on: box' "$s/mailbox/agents/m9.md"
+  grep -qx 'about: keep me' "$s/mailbox/agents/m9.md"
+
+  HOME="$d/home-m10" "$SH" "$CLI" setup --store "$s" --adapter dir --name m10 >/dev/null
+  HOME="$d/home-m10" "$SH" "$CLI" register --kind assistant --about minimal --no-key >/dev/null
+  run env HOME="$d/home-m10" "$SH" "$CLI" update --runs-on mini-box
+  [ "$status" -eq 0 ] || fails "minimal record update failed ($status)" "$output"
+  grep -qx 'runs_on: mini-box' "$s/mailbox/agents/m10.md"
+  grep -qx 'about: minimal' "$s/mailbox/agents/m10.md"
+}
+
+@test "register --no-key never gets into a store that requires signatures when a read of store.md fails partway" {
+  local s="$T/req-store" h="$T/req-home" bin="$T/req-tr" log="$T/req-tr.log" n=0 real; real=$(command -v tr)
+  mkdir -p "$h" "$bin"
+  HOME="$h" "$SH" "$CLI" setup --store "$s" --adapter dir --name rq1 >/dev/null
+  HOME="$h" "$SH" "$CLI" init --require-signatures >/dev/null
+  # a tr that fails at one of the calls that read a header, each in turn; the state is cleared each time, since a store
+  # seen as requiring signatures is remembered as one
+  printf '#!/bin/sh\n[ "$*" = "%s" ] || exec "%s" "$@"\necho x >> "$TR_LOG"\n[ "$(grep -c x "$TR_LOG")" != "$TR_FAIL" ] || exit 1\nexec "%s" "$@"\n' \
+    '\000 \015' "$real" "$real" > "$bin/tr"; chmod +x "$bin/tr"
+  while n=$((n + 1)); do
+    : > "$log"; rm -rf "$h/.local/state/agent-mailbox"
+    run env TR_LOG="$log" TR_FAIL="$n" PATH="$bin:$PATH" HOME="$h" "$SH" "$CLI" register --kind test --about t --no-key
+    [ "$status" -eq 1 ] && [ ! -e "$s/mailbox/agents/rq1.md" ] || { printf 'call %s failed: exit %s\n%s\n' "$n" "$status" "$output" >&2; return 1; }
+    [ "$(grep -c x "$log")" -ge "$n" ] || break
+  done
+  [ "$n" -gt 2 ]
 }
