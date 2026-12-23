@@ -1820,7 +1820,8 @@ read)
     # printable ASCII: tabs, other controls and non-ASCII bytes all count, so no invisible character can hide what comes
     # first) is indented; a last line without its newline gets one, and each message ends with its own marker
     # (clean's two halves one at a time, so a failure of either stops read, not only of the last)
-    LC_ALL=C tr '\000' '\377' < "$rt/m" > "$rt/t" && clean_sed 's/^[^ -~]*=/ &/' < "$rt/t" || die "can't show $(rel "$p")"
+    LC_ALL=C tr '\000' '\377' < "$rt/m" > "$rt/t" && clean_sed 's/^[^ -~]*=/ &/' < "$rt/t" ||
+      die "can't show $(rel "$p"): check that the state folder has room for a copy, or pass --except to read the rest"
     [ -z "$(tail -c 1 < "$rt/m" | tr '\000' x)" ] || echo; printf '===== end %s\n\n' "$(rel "$p")"
   done) || { rm -rf "$rt"; exit 1; }
   # (the loop's own status: each message ends with a printf, or a continue, so only a stop in it is a failure)
@@ -2420,7 +2421,7 @@ doctor)
             case "$mf" in (*" ${p##*/} "*) echo x ;; esac
           done | { di_c=$(grep -c .); di_r=$?; [ "$di_r" -le 1 ] || exit 3; printf '%s\n' "$di_c"; } ); di_r=$?
         if [ "$di_r" = 3 ]; then
-          echo "warn mail for $ME was reported $(ago "$lm") ago and nothing has read, consumed, sent or deferred mail here since, but $ROOT/inbox/$ME couldn't be listed to check whether it's still waiting"
+          echo "warn mail for $ME was reported $(ago "$lm") ago, but $ROOT/inbox/$ME couldn't be listed to check whether it's still waiting"
         elif [ "$di_r" = 0 ] && matches '^[0-9]+$' "$n" && [ "$n" -gt 0 ]; then
           if [ ! -d "$af" ] && [ -w "$STATE/run" ] && { [ ! -e "$af" ] || [ -w "$af" ]; }; then
             echo "warn mail for $ME was reported $(ago "$lm") ago and nothing has read, consumed, sent or deferred mail here since; $n of those messages $([ "$n" = 1 ] && echo is || echo are) still waiting: the agent may not have woken (check that its harness wakes it when watch reports mail; see docs/listening.md)"

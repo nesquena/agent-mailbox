@@ -366,6 +366,8 @@ EOF
 
   # harmless grep -c exit 1 (0 reported messages still waiting after consume): stays quiet
   as alice consume "$m1" >/dev/null
+  # (as if it was consumed elsewhere: with no activity recorded here, doctor counts what's left of the reported mail)
+  rm -f "$T/home-alice/.local/state/agent-mailbox/run"/alice@*.activity
   run as alice doctor
   [ "$status" -eq 0 ] || { printf 'doctor exit %s\n%s\n' "$status" "$output" >&2; return 1; }
   ! printf '%s\n' "$output" | grep -q "was reported" || { printf 'unexpected wake warning after consume:\n%s\n' "$output" >&2; return 1; }
