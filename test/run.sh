@@ -870,6 +870,14 @@ notes.md"'
   else no "a refused send writes no message (exit $rc)" "$out"; fi
   expect "holds refuses a second item" 1 "^agent-mailbox: holds takes one item, not 'proj#12' and 'proj#13'$" as alice holds "proj#12" "proj#13"
   expect "and a second --version" 1 "^agent-mailbox: --version was given twice" as alice holds "proj#12" --version abc1234 --version def5678
+  # (an empty version would list and exit 0, and an item that can't be recorded would read as one with no holds)
+  expect "holds refuses an empty --version" 1 "^agent-mailbox: --version takes a version (.*), not ''$" as alice holds "proj#12" --version ""
+  for i in "" "proj#12 abc1234"; do
+    expect "holds refuses the item '$i'" 1 "^agent-mailbox: holds takes an item (.*), not '$i'; its version goes after --version$" as alice holds "$i"
+  done
+  for o in --hold --release; do
+    expect "send refuses an empty $o" 1 "^agent-mailbox: a hold or release is \"<item> <version>\", not ''$" as bob send alice gate-4 "$T/body" $o ""
+  done
   expect "setup refuses an option given twice" 1 "^agent-mailbox: --name was given twice" as dups setup --store "$STORE" --adapter "$AD" --name dups --name dupz
   [ ! -e "$W/home-dups/.config/agent-mailbox/config" ] && ok "and writes no config" || no "and writes no config" "$(cat "$W/home-dups/.config/agent-mailbox/config")"
   expect "init refuses a second --title" 1 "^agent-mailbox: --title was given twice" as alice init --title a --title b
@@ -8904,7 +8912,7 @@ if [ -n "$SSH" ]; then
       [ -f "$T/sig-sgn/mailbox/agents/sgk.md" ] && [ -f "$T/sig-sgn/mailbox/agents/sgk.md.sig" ] && [ -f "$T/sig-sgn/mailbox/inbox/sgk/.keep" ] &&
       ok "dir register --key stopped by TERM during set_cfg finishes record and config together with exit 0" ||
       no "dir register --key stopped during set_cfg split config and store (exit $rc)" "$out; cfg=$(cat "$cfg_sgk"); agents=$(ls -A "$T/sig-sgn/mailbox/agents" 2>&1)"
-    # set_cfg refuses an unreadable config (non-root) without wiping its lines, and registers nothing
+    # an unreadable config (non-root) stops register --key without wiping its lines, and registers nothing
     # (use a distinct unused key $T/k-sgk2 for the set_cfg-failure checks below, since $T/k-sgk belongs to sgk)
     ssh-keygen -q -t ed25519 -N '' -f "$T/k-sgk2"
     if [ "$(id -u)" != 0 ]; then
@@ -8915,8 +8923,7 @@ if [ -n "$SSH" ]; then
         AGENT_MAILBOX_STORE="$T/sig-sgn" AGENT_MAILBOX_ADAPTER=dir AGENT_MAILBOX_NAME=sgu0 \
         AGENT_MAILBOX_LIB="$ROOTDIR/adapters" "$SH" "$CLI" register --kind t --about t --key "$T/k-sgk2.pub" 2>&1); rc=$?
       chmod 600 "$cfg_u0"
-      [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "can't read " &&
-        printf '%s\n' "$out" | grep -q "couldn't be updated with the key, so nothing was registered" &&
+      [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -qF "agent-mailbox: can't read the config $cfg_u0: " &&
         grep -q '^store = ' "$cfg_u0" && grep -q '^name = sgu0$' "$cfg_u0" && ! grep -q '^key[[:space:]]*=' "$cfg_u0" &&
         [ -z "$(ls -A "$T/sig-sgn/mailbox/agents" | grep '^sgu0\.')" ] && [ ! -e "$T/sig-sgn/mailbox/inbox/sgu0" ] &&
         ok "register --key refuses an unreadable config without overwriting it, and registers nothing" ||
@@ -12971,12 +12978,12 @@ else
     ok "keep_pin with an unsearchable pins folder (0600) prints only its own error, no raw rm noise" ||
     no "keep_pin with 0600 pins folder leaked raw rm output or wrong message/exit (exit $rc)" "$out"
   as ub verify "$f" >/dev/null 2>&1
-  # a config that can't be read says so, naming the file, rather than reading as one with nothing set
+  # a config that can't be read stops the command, naming the file, rather than reading as one with nothing set
   chmod 000 "$W/home-ub/.config/agent-mailbox/config"
-  out=$(as ub whoami 2>&1)
+  out=$(as ub whoami 2>&1); rc=$?
   chmod 600 "$W/home-ub/.config/agent-mailbox/config"
-  printf '%s\n' "$out" | grep "Permission denied" | grep -qF "$W/home-ub/.config/agent-mailbox/config" &&
-    ok "an unreadable config is reported, naming the file" || no "an unreadable config read as one with nothing set" "$out"
+  [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -qF "agent-mailbox: can't read the config $W/home-ub/.config/agent-mailbox/config: " &&
+    ok "an unreadable config stops the command, naming the file" || no "an unreadable config read as one with nothing set" "$out"
   # verify - on an unreadable literal file named '-' stops with can't read instead of reading stdin
   mkdir -p "$T/dashmsg"
   cp "$I/ub/$f" "$T/dashmsg/-"; cp "$I/ub/$f.sig" "$T/dashmsg/-.sig"

@@ -91,7 +91,8 @@ AD_DIR= AD_PUBLISHED= AD_UNCHANGED= AD_HISTORY= AD_IN_PLACE=
 NAME_RE='^[a-z0-9][a-z0-9.-]{0,62}$'
 # a record's groups: up to 16 names, one space between each (PROTOCOL.md section 4)
 GROUPS_RE='^[a-z0-9][a-z0-9.-]{0,62}( [a-z0-9][a-z0-9.-]{0,62}){0,15}$'
-ITEM_RE='^[A-Za-z0-9._/#:@-]{1,200} [A-Za-z0-9._-]{1,64}$'
+# a hold's or release's item, its version, and the two together (PROTOCOL.md section 5)
+IT_RE='[A-Za-z0-9._/#:@-]{1,200}' VER_RE='[A-Za-z0-9._-]{1,64}'; ITEM_RE="^$IT_RE $VER_RE\$"
 # a message file name (PROTOCOL.md section 5); any other file in an inbox isn't a message, and is ignored
 MSG_RE='^[A-Za-z0-9._-]+\.md$'
 # a message's sent time, as send writes it
@@ -227,7 +228,11 @@ esac
 # (a config path that starts with - gets a ./, so no command reads it as an option or as standard input)
 case "$CONFIG" in (-*) CONFIG=./$CONFIG ;; esac
 [ -n "$STATE" ] || die "no state folder (set AGENT_MAILBOX_STATE, XDG_STATE_HOME or HOME)"
-cfg() { [ -f "$CONFIG" ] && sed -n "s/^$1[[:space:]]*=[[:space:]]*//p" "$CONFIG" | tail -n 1; }
+# (a config that can't be read stops the command: read as an empty one, setup would write the defaults over it)
+CFG=""
+[ ! -f "$CONFIG" ] || CFG=$(cat -- "$CONFIG") ||
+  die "can't read the config $CONFIG: check its permissions, or name another with --config or AGENT_MAILBOX_CONFIG"
+cfg() { [ -n "$CFG" ] && printf '%s\n' "$CFG" | sed -n "s/^$1[[:space:]]*=[[:space:]]*//p" | tail -n 1; }
 # cfg_matches_store: $CONFIG's own store, root, branch and adapter (with the same defaults) name the store in use
 cfg_matches_store() { cs=$(cfg store); cr=$(cfg root); cb=$(cfg branch); ca=$(cfg adapter)
   [ -n "$cs" ] && [ "$(printf '%s' "$cs|${cr:-mailbox}|${cb:-main}" | sha)" = "$STORE_ID" ] && [ "${ca:-git}" = "$ADAPTER" ]; }
@@ -625,7 +630,7 @@ need_store() {
 # turn signatures off; `trust --relax` lifts the pin after checking with the store's owner
 require_sigs() {
   pin="$STATE/pins/$STORE_ID/.strict"
-  rs_v=$(field require_signatures "$M/store.md" 2>/dev/null) || die "can't read $(rel "$M/store.md")"
+  rs_v=$(field require_signatures "$M/store.md" all 2>/dev/null) || die "can't read $(rel "$M/store.md")"
   if [ "$rs_v" = true ]; then
     # (made in a subshell: a failed redirection on : ends dash, where it should say why)
     [ -f "$pin" ] || { mkdir -p "$STATE/pins/$STORE_ID" 2>/dev/null && ( : > "$pin" ) 2>/dev/null; } ||
@@ -930,9 +935,9 @@ verify_sig() {
   sig_check "$f" "$from" "$pub"
 }
 # tmp_sweep: remove stale $STATE/tmp.{read,list,sent,holds,allowed}.<pid> entries left by earlier dead runs.
-# Keeps anything whose suffix isn't a plain pid, matches $$, names a live process (treating EPERM as alive), or is
-# younger than an hour (shared state folders / pid namespaces). Unlinks a symlink itself, never its target; ignores
-# errors and prints nothing.
+# Keeps anything whose suffix isn't a plain pid, matches $$, names a live process (not an unreaped zombie, treating
+# EPERM as alive), or is younger than an hour (shared state folders / pid namespaces). Unlinks a symlink itself, never
+# its target; ignores errors and prints nothing.
 tmp_sweep() {
   [ -n "${STATE:-}" ] && [ -d "$STATE" ] || return 0
   for ts_k in read list sent holds allowed; do
@@ -941,8 +946,11 @@ tmp_sweep() {
       ts_p=${ts_f#"$STATE/tmp.$ts_k."}
       case "$ts_p" in (''|0*|*[!0-9]*) continue ;; esac
       [ "$ts_p" != "$$" ] || continue
-      ts_err=$(kill -0 "$ts_p" 2>&1) && continue
-      case "$ts_err" in (*"No such process"*) ;; (*) continue ;; esac
+      if ts_err=$(kill -0 "$ts_p" 2>&1); then
+        proc_live "$ts_p" && continue
+      else
+        case "$ts_err" in (*"No such process"*) ;; (*) continue ;; esac
+      fi
       ts_fp=$ts_f; case "$ts_fp" in (/*) ;; (*) ts_fp="./$ts_fp" ;; esac
       [ -n "$(find "$ts_fp" -prune -mmin +60 2>/dev/null)" ] || continue
       if [ -L "$ts_f" ]; then rm -f -- "$ts_f" 2>/dev/null || :
@@ -1498,7 +1506,8 @@ send)
         [ $# -ge 2 ] || die "$1 needs a value" ;;
       *) unknown "$1" ;;
     esac
-    case "$1" in (--consume) ;; (--hold|--release) once "$1" "a message carries one hold or release; send one message per item" ;;
+    case "$1" in (--consume) ;; (--hold|--release) once "$1" "a message carries one hold or release; send one message per item"
+        matches "$ITEM_RE" "$2" || die "a hold or release is \"<item> <version>\", not '$2'" ;;
       (*) once "$1" ;; esac
     case "$1" in
       --context) context=$2; ctx_set=1 ;; --in-reply-to) reply_raw=$2; rset=1 ;; --needs) needs=$2 ;;
@@ -1513,7 +1522,6 @@ send)
   fi
   [ -n "$reply" ] || reply=${consume%% *}; [ -n "$reply" ] || reply=none
   [ -n "$hold" ] && [ -n "$release" ] && die "a message records a hold or a release, not both"
-  for h in "$hold" "$release"; do [ -z "$h" ] || matches "$ITEM_RE" "$h" || die "a hold or release is \"<item> <version>\", not '$h'"; done
   for v in context:"$context" topic:"$topic" in_reply_to:"$reply" needs:"$needs" hold:"$hold" release:"$release"; do one_line "${v%%:*}" "${v#*:}"; done
   case "$needs" in (*[!" $TAB"]*) ;; (*) die "--needs can't be empty (use '--needs none' or omit it)" ;; esac
   matches "$NAME_RE" "$topic" || die "topic must be a valid name (lowercase a-z, 0-9, '.', '-'; starting with a-z or 0-9, up to 63), not '$topic'"
@@ -1942,8 +1950,12 @@ verify)
 holds)
   item="" version="" seen=""
   while [ $# -gt 0 ]; do
-    case "$1" in --version) [ $# -ge 2 ] || die "--version needs a value"; once "$1"; version=$2; shift 2 ;;
-                 -*) unknown "$1" ;; *) [ -z "$item" ] || die "holds takes one item, not '$item' and '$1'"; item=$1; shift ;; esac
+    case "$1" in --version) [ $# -ge 2 ] || die "--version needs a value"; once "$1"
+                   matches "^$VER_RE\$" "$2" || die "--version takes a version (letters, digits, '.', '_', '-'; up to 64), not '$2'"
+                   version=$2; shift 2 ;;
+                 -*) unknown "$1" ;; *) [ -z "$item" ] || die "holds takes one item, not '$item' and '$1'"
+                   matches "^$IT_RE\$" "$1" || die "holds takes an item (letters, digits, '.', '_', '/', '#', ':', '@', '-'; up to 200), not '$1'; its version goes after --version"
+                   item=$1; shift ;; esac
   done
   need_me; [ -z "$version" ] || [ -n "$item" ] || die "--version needs an item"
   load_adapter; ad_sync; need_store; tmp_sweep
@@ -1981,7 +1993,7 @@ holds)
       # neither counts. An item with more after its first word is read under that word, and a sent in another form
       # (-) in delivery order (below); either is read like a header that isn't plain
       matches "$NAME_RE" "$from" || continue
-      odd=""; matches "$ITEM_RE" "$rec" || { i=${rec%% *}; matches '^[A-Za-z0-9._/#:@-]{1,200}$' "$i" || continue; rec="$i ?" odd=1; }
+      odd=""; matches "$ITEM_RE" "$rec" || { i=${rec%% *}; matches "^$IT_RE\$" "$i" || continue; rec="$i ?" odd=1; }
       sent_ok "$sent" || { sent=- odd=1; }
       # a record whose header isn't plain, or that doesn't parse, blocks the gate (as a conflict does) when its signature
       # checks out (verified, or a pinned sender's changed or missing key): what it means can't be read for sure. One
