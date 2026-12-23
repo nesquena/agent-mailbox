@@ -344,3 +344,106 @@ EOF
   [ "$(cat "$out/data.js")" = "$prev_d" ]
   [ "$(cat "$out/status.js")" = "$prev_s" ]
 }
+
+# dirstore <tag>: a new dir store with one signed agent, al, whose HOME is H
+dirstore() {
+  H="$T/home-$1" D="$T/$1-store"; mkdir -p "$H"
+  HOME="$H" "$SH" "$CLI" setup --store "$D" --adapter dir --name al >/dev/null
+  HOME="$H" "$SH" "$CLI" init >/dev/null
+  HOME="$H" "$SH" "$CLI" register --kind t --about x >/dev/null
+}
+as_al() { HOME="$H" "$SH" "$CLI" "$@"; }
+
+@test "an agent named export keeps the mail it hasn't published yet" {
+  local h="$T/home-named"; mkdir -p "$h"
+  HOME="$h" "$SH" "$CLI" setup --store "$T/bare.git" --adapter git --name export >/dev/null
+  HOME="$h" "$SH" "$CLI" register --kind t --about x --no-key >/dev/null
+  printf '#!/bin/sh\nexit 1\n' > "$T/bare.git/hooks/pre-receive"; chmod +x "$T/bare.git/hooks/pre-receive"
+  run env HOME="$h" "$SH" "$CLI" send alice unpub "$T/body.md"
+  rm -f "$T/bare.git/hooks/pre-receive"
+  [ "$status" -eq 4 ]
+  expect 0 "^$" env HOME="$h" "$SH" "$CLI" export "$T/exp-named"
+  HOME="$h" "$SH" "$CLI" agents >/dev/null 2>&1
+  [ -n "$(git -C "$T/bare.git" ls-tree -r --name-only main | grep 'alice/.*-export-unpub\.md$')" ]
+}
+
+@test "a message that was changed and changed back is exported as it is now" {
+  HOME="$HOME_A" "$SH" "$CLI" send bob restored "$T/body.md" >/dev/null
+  git clone -q "$T/bare.git" "$T/back-wt"
+  local f; f=$(cd "$T/back-wt" && ls mailbox/inbox/bob/*-restored.md)
+  cp "$T/back-wt/$f" "$T/back-orig"
+  printf 'changed\n' >> "$T/back-wt/$f"
+  git -C "$T/back-wt" -c user.name=t -c user.email=t@example.com commit -q -a -m change
+  cp "$T/back-orig" "$T/back-wt/$f"
+  git -C "$T/back-wt" -c user.name=t -c user.email=t@example.com commit -q -a -m back
+  git -C "$T/back-wt" push -q origin main
+  local want=verified; ssh-keygen -Y 2>&1 | grep -q 'ssh-keygen -Y verify' || want=unsigned
+  expect 0 "^$" env HOME="$HOME_V" "$SH" "$CLI" export "$T/exp-back"
+  load_export "$T/exp-back/data.js" "$T/exp-back/status.js" "
+    const m = data.messages.filter(m => m.topic === 'restored');
+    if (m.length !== 1 || m[0].state !== 'unread' || m[0].status !== '$want' || m[0].body.includes('changed'))
+      throw new Error(JSON.stringify(m));
+  "
+}
+
+@test "an inbox folder that can't be read stops the export, and the last good one stays" {
+  [ "$(id -u)" -ne 0 ] || skip "root can read anything"
+  dirstore unread; as_al send al m1 "$T/body.md" >/dev/null
+  expect 0 "^$" as_al export "$T/exp-unread"
+  local before; before=$(cat "$T/exp-unread/data.js")
+  chmod 311 "$D/mailbox/inbox"
+  run as_al export "$T/exp-unread"
+  chmod 755 "$D/mailbox/inbox"
+  [ "$status" -eq 1 ]
+  [ "$(cat "$T/exp-unread/data.js")" = "$before" ]
+}
+
+@test "a message consumed while it's being read is passed over, never shown as unsigned" {
+  dirstore gone; as_al send al m1 "$T/body.md" >/dev/null
+  mkdir -p "$T/gone-bin"
+  printf '#!/bin/sh\n%s "$@"; r=$?\nfor f; do case "$f" in (*/inbox/al/*-m1.md) rm -f "$f" "$f.sig" ;; esac; done\nexit $r\n' "$(command -v cat)" > "$T/gone-bin/cat"
+  chmod +x "$T/gone-bin/cat"
+  expect 0 "^$" env HOME="$H" PATH="$T/gone-bin:$PATH" "$SH" "$CLI" export "$T/exp-gone"
+  load_export "$T/exp-gone/data.js" "$T/exp-gone/status.js" "if (data.messages.length) throw new Error(JSON.stringify(data.messages))"
+}
+
+@test "seq goes on from the folder's last export" {
+  dirstore seq
+  expect 0 "^$" as_al export "$T/exp-seq"
+  grep -q '"seq":1,' "$T/exp-seq/status.js"
+  expect 0 "^$" as_al export "$T/exp-seq/"
+  grep -q '"seq":2,' "$T/exp-seq/status.js"
+  head -c 80 "$T/exp-seq/data.js" | grep -q '"seq":2,'
+}
+
+@test "--watch lists a hold again when its message changes in place on a dir store" {
+  dirstore place; as_al send al h1 "$T/body.md" --hold "x v1" >/dev/null
+  as_al export "$T/exp-place" --watch 1 >/dev/null 2>&1 3>&- &
+  local wp=$!; BG_PIDS="$BG_PIDS $wp"
+  within 60 test -f "$T/exp-place/status.js"
+  local f; f=$(ls "$D"/mailbox/inbox/al/*-h1.md)
+  sed 's/^hold: x v1$/hold: x v2/' "$f" > "$T/place-new"
+  cat "$T/place-new" > "$f"
+  within 60 grep -q '"version":"v2"' "$T/exp-place/data.js"
+}
+
+@test "stopping --watch on a git store leaves no copy of the mail behind" {
+  HOME="$HOME_V" "$SH" "$CLI" export "$T/exp-stop" --watch 1 >/dev/null 2>&1 3>&- &
+  local wp=$! c; BG_PIDS="$BG_PIDS $wp"
+  within 60 test -f "$T/exp-stop/status.js"
+  c=$(cat "$T/exp-stop/status.js")
+  within 60 sh -c "[ \"\$(cat '$T/exp-stop/status.js')\" != '$c' ]"
+  kill -TERM "$wp"
+  local rc=0; wait "$wp" || rc=$?
+  [ "$rc" -eq 130 ]
+  [ -z "$(ls -d "$HOME_V/.local/state/agent-mailbox"/tmp.export.* 2>/dev/null)" ]
+}
+
+@test "holds says once that a store stopped requiring signatures" {
+  dirstore once
+  sed 's/^require_signatures: .*/require_signatures: true/' "$D/mailbox/store.md" > "$T/once-md"; cat "$T/once-md" > "$D/mailbox/store.md"
+  as_al holds >/dev/null 2>&1 || true
+  sed 's/^require_signatures: .*/require_signatures: false/' "$D/mailbox/store.md" > "$T/once-md"; cat "$T/once-md" > "$D/mailbox/store.md"
+  run as_al holds
+  [ "$(printf '%s\n' "$output" | grep -c 'no longer requires signatures')" -eq 1 ]
+}

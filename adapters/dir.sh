@@ -88,7 +88,7 @@ ad_history() {
     [ ! -L "$AD_DIR/$1" ] || { echo '! !'; return 0; }
     if [ -d "$AD_DIR/$1" ]; then
       ah_ds=$(CDPATH= cd -P -- "$AD_DIR" 2>/dev/null && find "$1" -mindepth 1 -maxdepth 1 -type d ! -name "*${NL:-
-}*" 2>/dev/null | LC_ALL=C sort) || { echo '! !'; return 0; }
+}*" 2>/dev/null) && ah_ds=$(printf '%s\n' "$ah_ds" | LC_ALL=C sort) || { echo '! !'; return 0; }
       printf '%s\n' "$ah_ds" | while IFS= read -r ah_d; do [ -n "$ah_d" ] || continue; ah_list "$ah_d" || exit 0; done
     elif ! ad_known_absent "$AD_DIR/$1"; then echo '! !'; fi; return 0
   fi; ah_list "$1" || :; }

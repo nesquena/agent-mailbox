@@ -329,7 +329,7 @@ ad_open() {
   unset $(git rev-parse --local-env-vars | grep -v '^GIT_CONFIG_')
   # one clone per agent name, so names sharing a state folder (one HOME, a config each) never work in the same clone
   AD_ID=$STORE_ID; [ -z "${ME:-}" ] || ! matches "$NAME_RE" "$ME" || AD_ID="$STORE_ID-$ME"
-  [ -z "${AD_RO:-}" ] || AD_ID="$STORE_ID-export"
+  [ -z "${AD_RO:-}" ] || AD_ID="$STORE_ID.export"  # (a dot, so no agent's name makes it: theirs follow a dash)
   AD_DIR="$STATE/checkouts/$AD_ID"
   mkdir -p "$STATE/checkouts" || die "can't create $STATE/checkouts"
   # stop git repository discovery at the checkouts parent folder, so git keeps its usual repository checks. The check
@@ -1007,7 +1007,8 @@ ad_ro_sync() {
   ferr=$(ad_fetch_branch refs/agent-mailbox/export $u); case $? in (0) ;; (2) return 0 ;; (*) printf '%s\n' "$ferr" | ad_gist >&2; return 1 ;; esac
   tip=$(ad_git rev-parse -q --verify refs/agent-mailbox/export 2>/dev/null) && ad_git checkout -q -B "$BRANCH" "$tip" >/dev/null 2>&1 || return 1
   printf '%s\n' "$tip"; }
-# ad_history <dir> [<ERE>]: "<ref> <path>" (or "<ref> <msg_blob> <sig_blob> <path>" when AD_BLOBS=1)
+# ad_history <dir> [<ERE>]: "<ref> <path>" (or "<ref> <msg_blob> <sig_blob> <path>" when AD_BLOBS=1, with a version
+# listed again when it comes back, then the files there now, their ref =)
 # for every version of every file that was ever under <dir>, oldest first
 # (consumed files included), however it got there. holds builds a security gate on this, so no git history filter
 # may hide a version: --full-history and -m visit every commit and both sides of every merge (history
@@ -1064,13 +1065,18 @@ ad_history() {
       !s { if ($0 == "=") s = 1; else r[++m] = $0; next }
       pending { pending = 0; if (f[3] == "") next
                 b = ($0 ~ /^blob [0-9a-f]+$/) ? substr($0, 6) : "-"
-                if (!seen[f[2] "\t" f[3] "\t" b]++) emit(); next }
+                if (bl || !seen[f[2] "\t" f[3] "\t" b]++) emit(); next }
       { split(r[++n], f, "\t")
         if (f[3] == "?") { f[3] = ($0 ~ /^blob [0-9a-f]+$/) ? substr($0, 6) : ""; pending = 1; next }
         b = ($0 ~ /^blob [0-9a-f]+$/) ? substr($0, 6) : "-"
-        if (!seen[f[2] "\t" f[3] "\t" b]++) emit() }
+        if (bl || !seen[f[2] "\t" f[3] "\t" b]++) emit() }
       END { if (pending) { print "! !"; exit }
             while (n < m) { split(r[++n], f, "\t"); if (f[3] == "?" || bl) { print "! !"; exit }; print f[1], f[2] } }'
+  [ -z "${AD_BLOBS:-}" ] || { ad_git ls-tree -r "$tip" -- "$1/" 2>/dev/null || echo '!'; } | awk -F'\t' '
+    $0 == "!" { print "! !"; exit }
+    { split($1, f, " "); if (f[1] !~ /^100(644|755)$/) next
+      if ($2 ~ /\.md\.sig$/) sig[substr($2, 1, length($2) - 4)] = f[3]; else if ($2 ~ /\.md$/) { p[++n] = $2; b[n] = f[3] } }
+    END { for (i = 1; i <= n; i++) print "=", b[i], (p[i] in sig ? sig[p[i]] : "-"), p[i] }'
 }
 # ad_show <ref> <path>: a file's content as of <ref>; 1 when that version has no such file (ls-tree lists no blob there:
 # a folder isn't one), 2 when it has and it can't be read, or when ls-tree itself fails (then it can't be told)

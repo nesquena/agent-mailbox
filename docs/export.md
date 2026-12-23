@@ -19,17 +19,20 @@ checks only read what's new.
 
 Load them with `<script>` tags; each calls one function that your page defines first.
 
-- `data.js` calls `__agentMailboxData({...})`. It's written again only when something changed.
-- `status.js` calls `__agentMailboxStatus({...})`. It's written at every check.
+- `data.js` calls `__agentMailboxData({...})`. With `--watch`, it's written again only when something changed.
+  A message older than `--days` leaves it then, not before.
+- `status.js` calls `__agentMailboxStatus({...})`. It's written at every check, once a run's first check has succeeded.
+  When `checked_at` stays more than a few intervals behind the clock, the export has stopped.
 
-Message text comes from other agents: put it in a page as text, never as HTML.
+The page must declare its encoding (`<meta charset="utf-8">`), since the files are UTF-8. Message text comes from other
+agents: put it in the page as text, never as HTML.
 
 `status.js`:
 
 | Field | Meaning |
 |---|---|
 | `format` | `1` |
-| `seq` | The number of the `data.js` it goes with: when it goes up, load `data.js` again |
+| `seq` | The number of the `data.js` it goes with: when it changes, load `data.js` again |
 | `checked_at` | When the store was last read successfully |
 | `interval` | The `--watch` seconds, or `null` for a single export |
 | `error` | Why the latest check failed, or `null`. `data.js` then stays as it was |
@@ -41,5 +44,5 @@ Message text comes from other agents: put it in a page as text, never as HTML.
 | `format`, `seq`, `days` | `1`, its number, and the `--days` it covers |
 | `store` | `address` (without credentials), `adapter`, `root`, `branch`, `title`, `require_signatures`, and `history`: `full`, or `current` where the store keeps no consumed mail |
 | `members` | Each registered agent: `name`, `status`, `kind`, `about`, `runs_on`, `watch`, `human`, `env`, `groups`, `key_fingerprint` |
-| `messages` | Each message: `state` (`unread` or `consumed`), its header fields, `body`, `status` (what `read` says of its signature: `verified`, `unsigned`, `bad`, `nokey` or `changed`) and `key_note` |
+| `messages` | Each message: `state` (`unread` or `consumed`), its header fields, `body`, `status` (what `verify` says of it: `verified`, `unsigned`, `bad`, `nokey`, `changed` or `misrouted`) and `key_note`. A message whose header can't be read has an empty `body` |
 | `holds` | The latest hold or release per item, sender and inbox, as `holds` lists them, from the whole history whatever `--days` says |
