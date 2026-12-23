@@ -238,8 +238,9 @@ EOF
   as bob consume "$m1" >/dev/null
 }
 
-@test "read stops when clean's sed is killed, rather than printing an empty body" {
-  local shims="$T/s-read" hit="$T/s-read.hit" m1
+@test "read stops when clean's sed or tr is killed, rather than printing an empty body" {
+  local shims="$T/s-read" hit="$T/s-read.hit" m1 real_tr tool
+  real_tr=$(command -v tr)
   mkdir -p "$shims"
   as bob send alice rd1 "$T/body.md" >/dev/null
   m1=$(as alice list | head -n 1)
@@ -250,13 +251,21 @@ for a in "\$@"; do
 done
 exec "$REAL_SED" "\$@"
 EOF
-  chmod +x "$shims/sed"
-  rm -f "$hit"
-  run env PATH="$shims:$PATH" HOME="$T/home-alice" AGENT_MAILBOX_NAME= "$SH" "$CLI" read
-  [ "$status" -eq 1 ] || { printf 'exit %s, wanted 1\n%s\n' "$status" "$output" >&2; return 1; }
-  printf '%s\n' "$output" | grep -q "can't show" || { printf 'missing error:\n%s\n' "$output" >&2; return 1; }
-  ! printf '%s\n' "$output" | grep -q '^===== end ' || { printf 'printed message with empty body:\n%s\n' "$output" >&2; return 1; }
-  [ -s "$hit" ] || { echo "stand-in sed was not reached" >&2; return 1; }
+  mkdir -p "$shims-tr"
+  cat > "$shims-tr/tr" <<EOF
+#!/bin/sh
+case "\${1:-} \${2:-}" in ('\\000 \\377') echo hit >> "$hit"; kill -KILL \$\$ ;; esac
+exec "$real_tr" "\$@"
+EOF
+  chmod +x "$shims/sed" "$shims-tr/tr"
+  for tool in "$shims" "$shims-tr"; do
+    rm -f "$hit"
+    run env PATH="$tool:$PATH" HOME="$T/home-alice" AGENT_MAILBOX_NAME= "$SH" "$CLI" read
+    [ "$status" -eq 1 ] || { printf 'exit %s, wanted 1\n%s\n' "$status" "$output" >&2; return 1; }
+    printf '%s\n' "$output" | grep -q "can't show" || { printf 'missing error:\n%s\n' "$output" >&2; return 1; }
+    ! printf '%s\n' "$output" | grep -q '^===== end ' || { printf 'printed message with empty body:\n%s\n' "$output" >&2; return 1; }
+    [ -s "$hit" ] || { echo "the stand-in in $tool was not reached" >&2; return 1; }
+  done
   as alice consume "$m1" >/dev/null
 }
 
@@ -312,6 +321,17 @@ EOF
   expect 0 "couldn't be listed to check whether it's still waiting" \
     env PATH="$shims:$PATH" HOME="$T/home-alice" AGENT_MAILBOX_NAME= "$SH" "$CLI" doctor
   [ -s "$hit" ] || { echo "stand-in find was not reached in doctor" >&2; return 1; }
+
+  # a store that can't be opened just then (another command holds it, say) isn't an inbox that couldn't be listed
+  local lib="$T/doc-lib" opens="$T/doc-opens" i
+  cp -R "$ROOTDIR/adapters" "$lib"
+  printf '%s\n' "echo x >> '$opens'; [ \"\$(wc -l < '$opens' | tr -d ' ')\" != \"\$DOC_FAIL\" ] || die busy" >> "$lib/dir.sh"
+  for i in 1 2 3 4; do
+    rm -f "$opens"
+    run env DOC_FAIL=$i AGENT_MAILBOX_LIB="$lib" HOME="$T/home-alice" AGENT_MAILBOX_NAME= "$SH" "$CLI" doctor
+    ! printf '%s\n' "$output" | grep -q "couldn't be listed to check" || { printf 'open %s: %s\n' $i "$output" >&2; return 1; }
+  done
+  [ -s "$opens" ] || { echo "the stand-in adapter was not used" >&2; return 1; }
 
   # harmless grep -c exit 1 (0 reported messages still waiting after consume): stays quiet
   as alice consume "$m1" >/dev/null
