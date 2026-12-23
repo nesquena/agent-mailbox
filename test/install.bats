@@ -196,14 +196,19 @@ setup() {
 }
 
 @test "a stop during install leaves no temporary link behind and keeps the link that was there" {
-  local p="$T/stop-prefix" shims="$T/mv-stop" pids="$T/mv-stop-pids" sig w mp sp n
+  local p="$T/stop-prefix" shims="$T/mv-stop" pids="$T/mv-stop-pids" sig w mp sp n tried=""
   mkdir -p "$p/bin" "$shims"
   ln -s "$T/earlier-stop-target" "$p/bin/agent-mailbox"
   # (an mv that waits, so the stop lands once the temporary link is there; the shell runs its trap when mv has ended)
   printf '#!/bin/sh\necho "$$ $PPID" > '"'%s'"'\nexec sleep 30\n' "$pids" > "$shims/mv"
   chmod +x "$shims/mv"
+  # (an rm that is stopped again, as by a second stop of the whole group: first install.sh, then rm itself)
+  printf '#!/bin/sh\ncase "$*" in (*.agent-mailbox.tmp.*) [ ! -s "%s" ] || { kill -TERM "$PPID"; kill -TERM $$; } ;; esac\nexec "%s" "$@"\n' "$pids" "$(command -v rm)" > "$shims/rm"
+  chmod +x "$shims/rm"
   for sig in TERM HUP; do
-    rm -f "$pids"; n=0
+    # (a signal ignored when the suite began can't be trapped by any shell it starts)
+    "$SH" -c "trap 'exit 0' $sig; kill -$sig \$\$; sleep 1; exit 1" 2>/dev/null || continue
+    tried=1; rm -f "$pids"; n=0
     PATH="$shims:$PATH" "$SH" "$INST" --prefix "$p" >/dev/null 2>&1 3>&- &
     w=$!
     while [ ! -s "$pids" ] && [ "$n" -lt 100 ]; do sleep 0.1; n=$((n + 1)); done
@@ -215,4 +220,5 @@ setup() {
     [ "$(readlink "$p/bin/agent-mailbox")" = "$T/earlier-stop-target" ]
     [ "$n" -eq 130 ] || { echo "$sig: exit $n"; return 1; }
   done
+  [ -n "$tried" ] || skip "TERM and HUP are ignored here, so no shell can trap them"
 }

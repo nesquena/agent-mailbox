@@ -55,8 +55,8 @@ rm -f -- "$tmp" || exit 1
 { [ ! -e "$tmp" ] && [ ! -L "$tmp" ]; } || { printf "install.sh: can't clear temporary path %s\n" "$tmp" >&2; exit 1; }
 # (no `--` here: a POSIX getopt, as on macOS, stops at the mode and would take `--` as a file; src is absolute)
 [ -x "$src" ] || chmod +x "$src" || { printf "install.sh: can't make %s executable\n" "$src" >&2; exit 1; }
-# (a failure or a stop before the rename is done leaves no temporary link behind)
-trap 'rm -f -- "$tmp" 2>/dev/null' EXIT; trap 'exit 130' INT TERM HUP
+# (a failure or a stop before the rename is done leaves no temporary link behind, nor does a second stop during that)
+trap 'trap "" INT TERM HUP; rm -f -- "$tmp" 2>/dev/null' EXIT; trap 'exit 130' INT TERM HUP
 ln -s -- "$src" "$tmp" && mv -f -- "$tmp" "$dest" || exit 1
 trap - EXIT INT TERM HUP
 printf 'linked %s -> %s\n' "$dest" "$src"
