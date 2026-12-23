@@ -5435,9 +5435,9 @@ if [ -n "$PP" ] && [ -n "$fh" ] && [ ! -f "$PP/pm1" ]; then chmod a-w "$PP"
     ok "holds passes over a record whose name isn't plain before naming it" || no "holds named a record whose name holds escapes (exit $rc)" "$(printf '%s' "$out" | od -c | head -4)"
   rm -f "$T/store/mailbox/inbox/pm2/$en"
   [ -z "$(ls -d "$SP"/tmp.* 2>/dev/null)" ] && ok "and none of them leaves its copies behind" || no "a stopped copy left a folder" "$(ls -d "$SP"/tmp.*)"
-  # a folder at the key's pin path is refused: before, the pin's temp was moved into it and verify said verified
+  # a folder at the key's pin path can't say it's the same key: it reads changed (and no pin's temp is moved into it)
   mkdir "$PP/pm1"
-  expect "verify with a folder at the sender's pin path stops, saying so" 1 "^agent-mailbox: can't check pm1's key: its pin .* isn't a plain file" \
+  expect "verify with a folder at the sender's pin path says changed, and why" 6 "^agent-mailbox: pm1's key reads changed because its pin, .*/pm1, isn't a plain file: restore it, or " \
     as pm2 verify "$f"
   [ -z "$(ls -A "$PP/pm1")" ] && ok "and moves nothing into it" || no "verify moved a file into a folder at the pin path" "$(ls -A "$PP/pm1")"
   expect "and so does trust" 1 "^agent-mailbox: can't record pm1's key: .* isn't a plain file" as pm2 trust pm1
