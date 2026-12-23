@@ -926,9 +926,9 @@ verify_sig() {
   sig_check "$f" "$from" "$pub"
 }
 # tmp_sweep: remove stale $STATE/tmp.{read,list,sent,holds,allowed}.<pid> entries left by earlier dead runs.
-# Keeps anything whose suffix isn't a plain pid, matches $$, names a live process (treating EPERM as alive), or is
-# younger than an hour (shared state folders / pid namespaces). Unlinks a symlink itself, never its target; ignores
-# errors and prints nothing.
+# Keeps anything whose suffix isn't a plain pid, matches $$, names a live process (not an unreaped zombie, treating
+# EPERM as alive), or is younger than an hour (shared state folders / pid namespaces). Unlinks a symlink itself, never
+# its target; ignores errors and prints nothing.
 tmp_sweep() {
   [ -n "${STATE:-}" ] && [ -d "$STATE" ] || return 0
   for ts_k in read list sent holds allowed; do
@@ -937,8 +937,11 @@ tmp_sweep() {
       ts_p=${ts_f#"$STATE/tmp.$ts_k."}
       case "$ts_p" in (''|0*|*[!0-9]*) continue ;; esac
       [ "$ts_p" != "$$" ] || continue
-      ts_err=$(kill -0 "$ts_p" 2>&1) && continue
-      case "$ts_err" in (*"No such process"*) ;; (*) continue ;; esac
+      if ts_err=$(kill -0 "$ts_p" 2>&1); then
+        proc_live "$ts_p" && continue
+      else
+        case "$ts_err" in (*"No such process"*) ;; (*) continue ;; esac
+      fi
       ts_fp=$ts_f; case "$ts_fp" in (/*) ;; (*) ts_fp="./$ts_fp" ;; esac
       [ -n "$(find "$ts_fp" -prune -mmin +60 2>/dev/null)" ] || continue
       if [ -L "$ts_f" ]; then rm -f -- "$ts_f" 2>/dev/null || :
