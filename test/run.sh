@@ -13063,6 +13063,12 @@ out=$(ud2_reg "$SH" "$CLI" register --kind t --about t --key ./-p.pub); rc=$?
 no_ud2 "can't read the public half of ./-p: restore your key's .pub with: ssh-keygen -y -f ./-p > ./-p.pub (then run register again)" &&
   ok "register --key refuses an empty .pub, saying how to restore it" ||
   no "register --key with an empty .pub registered the agent, or said something else (exit $rc)" "$out"
+# (a private key given as the .pub isn't told to restore the .pub beside it, which may be fine)
+: > "$T/dashkey/none"; echo kept > "$T/dashkey/none.pub"
+out=$(ud2_reg "$SH" "$CLI" register --kind t --about t --key none); rc=$?
+no_ud2 "none isn't the public half of" && ! printf '%s\n' "$out" | grep -q "ssh-keygen" &&
+  ok "register --key given an empty private key doesn't say to rewrite its .pub" ||
+  no "register --key given an empty private key said something else (exit $rc)" "$out"
 rm -f "$T/dashkey/-p.pub"
 out=$(ud2_reg AGENT_MAILBOX_KEY="$T/dashkey/-p" "$SH" "$CLI" register --kind t --about t); rc=$?
 no_ud2 "can't read the public half of" && ok "register refuses a key whose public half it can't read" ||

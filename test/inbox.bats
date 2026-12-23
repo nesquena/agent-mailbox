@@ -336,12 +336,13 @@ unreadable() { local f=$1; shift
   m1=$(as pr1 list --from ps1 | head -n 1); as pr1 verify "$m1" >/dev/null
   pin=$(find "$T/home-pr1/.local/state/agent-mailbox/pins" -name ps1); [ -f "$pin" ]
   fp=$(cat "$pin")
-  for k in unreadable empty text folder; do
+  for k in unreadable empty text link folder; do
     if [ $k = unreadable ]; then
       [ "$(id -u)" -ne 0 ] || continue # (root reads it all the same)
       chmod 000 "$pin"; want="can't be read: restore read access to it"
     elif [ $k = empty ]; then : > "$pin"; want="doesn't hold a key's fingerprint: restore it"
     elif [ $k = text ]; then echo "$fp extra" > "$pin"; want="doesn't hold a key's fingerprint: restore it"
+    elif [ $k = link ]; then echo "$fp" > "$T/pinned-fp"; ln -sf "$T/pinned-fp" "$pin"; want="isn't a plain file: restore it"
     else rm -f "$pin"; mkdir "$pin"; want="isn't a plain file: restore it"; fi
     want="agent-mailbox: ps1's key reads changed because its pin, $pin, $want, or check ps1's key as for any changed key before you trust it"
     for c in read verify reply holds; do
@@ -356,10 +357,11 @@ unreadable() { local f=$1; shift
     done
     # the pin is left as it was, not replaced by the current key unseen
     case $k in
-      (unreadable) chmod 600 "$pin" ;;
+      (unreadable) [ ! -r "$pin" ] && chmod 600 "$pin" ;;
+      (link) [ -L "$pin" ] && rm "$pin" ;;
       (folder) rmdir "$pin" ;;
-    esac
-    [ $k = folder ] || [ "$(cat "$pin")" != "$fp" ] || [ $k = unreadable ] || { echo "$k: the pin was replaced" >&2; return 1; }
+      (*) [ "$(cat "$pin")" != "$fp" ] ;;
+    esac || { echo "$k: the pin was replaced" >&2; return 1; }
     echo "$fp" > "$pin"; [ "$(as pr1 verify "$m1" 2>&1)" = verified ] || { echo "$k, pin restored: not verified" >&2; return 1; }
   done
   # a key that did change says nothing about the pin

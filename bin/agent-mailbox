@@ -653,6 +653,8 @@ fpnote() { fn=$(fingerprint "$1"); [ -n "$fn" ] || ! have_ssh || fn="ssh-keygen 
 # isn't a file (a folder, a FIFO), a link anywhere on its path, or a folder that hides whether it's there. One rule, so
 # none of them reads as an agent with no key, or a retired one. RH, when set, is added to the message (read sets it)
 RH=""
+# the senders pin_warn has named in this run
+PINS_SAID=""
 # (a link is refused as every store read refuses one; something there that isn't a file, a folder or a FIFO, is said to
 # be that, as put says it; a file that can't be read can't be read)
 record_ok() { ro_r=$(record "$1")
@@ -1001,7 +1003,7 @@ pin_warn() { pw_n=$(field from "$1"); pw_p="$STATE/pins/$STORE_ID/$pw_n"
   elif ! pw_v=$(cat -- "$pw_p" 2>/dev/null); then pw_w="can't be read: restore read access to it"
   elif ! matches '^[0-9a-f]{16}$' "$pw_v"; then pw_w="doesn't hold a key's fingerprint: restore it"
   else return 0; fi
-  case " ${PINS_SAID:-} " in (*" $pw_n "*) return 0 ;; esac; PINS_SAID="${PINS_SAID:-} $pw_n"
+  case " $PINS_SAID " in (*" $pw_n "*) return 0 ;; esac; PINS_SAID="$PINS_SAID $pw_n"
   warn "$pw_n's key reads changed because its pin, $pw_p, $pw_w, or check $pw_n's key as for any changed key before you trust it"; }
 # sign_file <file>: write <file>.sig, created with noclobber so a link at that name is never followed
 # (`; exit $?` stops dash from exec'ing ssh-keygen, so a SIGXFSZ from a size limit doesn't make the outer shell print
@@ -1073,7 +1075,7 @@ can_sign() { [ -f "$KEY" ] && have_ssh; }
 # link to a device or FIFO swapped in by a writer racing a live run can still be opened
 new_keep() { (set -C; : > "$1") 2>/dev/null || plain "$1" || die "can't create $(rel "$1")"; }
 # pub_fix <then>: how to restore $KEY's .pub, and what to do then. pub_lost <then>: that, and why
-pub_fix() { ! there "$KEY.pub" || [ -r "$KEY.pub" ] || { printf "restore read access to %s (then %s)\n" "$(word "$KEY.pub")" "$1"; return; }
+pub_fix() { [ ! -e "$KEY.pub" ] || [ -r "$KEY.pub" ] || { printf "restore read access to %s (then %s)\n" "$(word "$KEY.pub")" "$1"; return; }
   case "$KEY" in
   (*.pub) printf "give the path of your private key, without .pub, as the key, not this public one (then %s)\n" "$1" ;;
   (*) printf "restore your key's .pub with: ssh-keygen -y -f %s > %s (then %s)\n" "$(word "$KEY")" "$(word "$KEY.pub")" "$1" ;; esac; }
@@ -1306,8 +1308,9 @@ register|update)
       [ -f "$keyfile" ] || die "no such key file $keyfile"
       pub=$(cut -d' ' -f1,2 "$keyfile" 2>/dev/null); KEY="${keyfile%.pub}"
       [ -f "$KEY" ] || die "the private key ${KEY} (beside $keyfile) is missing"
-      [ -n "$pub" ] || die "$(pub_lost "run register again")"
-      [ "$(own_pub)" = "$pub" ] || die "$keyfile isn't the public half of $KEY"
+      # (a private key given as the .pub says nothing about the .pub beside it, which may be fine)
+      [ -n "$pub" ] || [ "$keyfile" = "$KEY" ] || die "$(pub_lost "run register again")"
+      { [ -n "$pub" ] && [ "$(own_pub)" = "$pub" ]; } || die "$keyfile isn't the public half of $KEY"
       # written to the config below, once the record is signed with it (a key whose passphrase isn't given leaves
       # the config as it was)
       kd=$(phys "$(dirname "$KEY")") || die "can't read back the path of $(dirname "$KEY"), the key's folder, to record it: move the key to a folder whose path can be read"
