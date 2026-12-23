@@ -601,7 +601,9 @@ ESC=$(esc_script)
 # clean [<sed script>]: stdin to stdout, escaped as above, then the optional script. tr maps NUL (which sed can't
 # name and a shell's $(...) drops) to 0xff, which ESC shows as \x00. ceiling: a raw 0xff byte (never in UTF-8 text)
 # shows as \x00 too, and stray 0x80-0xff bytes that aren't UTF-8 pass as is; escaping them needs a UTF-8 decoder.
-clean() { LC_ALL=C tr '\000' '\377' | LC_ALL=C sed -e "$ESC" ${1:+-e "$1"}; }
+clean() { LC_ALL=C tr '\000' '\377' | clean_sed "$@"; }
+# (clean's second half, for a caller that checks the first)
+clean_sed() { LC_ALL=C sed -e "$ESC" ${1:+-e "$1"}; }
 # CAP: a sed script for LC_ALL=C that cuts a line longer than 200 bytes to 200, without splitting a UTF-8
 # character, and marks the cut with "..."
 CAP=$(printf '/^.\\{201\\}/{\ns/^\\(.\\{200\\}\\).*/\\1/\ns/[\300-\337]$//\ns/[\340-\357][\200-\277]\\{0,1\\}$//\ns/[\360-\367][\200-\277]\\{0,2\\}$//\ns/$/.../\n}')
@@ -1810,8 +1812,8 @@ sent)
       done || echo '!'
     done) || { rm -rf "$st_t"; exit 1; }
   rm -rf "$st_t"
-  [ -z "$rows" ] || rows=$(printf '%s\n' "$rows" | LC_ALL=C sort)
   case "$NL$rows$NL" in (*"$NL!$NL"*) exit 1 ;; esac
+  [ -z "$rows" ] || rows=$(printf '%s\n' "$rows" | LC_ALL=C sort) || die "can't sort waiting mail"
   [ -n "$rows" ] || { echo "no mail from $ME waiting${to:+ for $to}"; exit 3; }
   printf '%s\n' "$rows" | LC_ALL=C awk -v now="$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$AGE_AWK"'
     { n = $0; sub(/^[^ ]* [^ ]* [^ ]* [^ ]* [^ ]* ?/, "", n); st = age($4, now)
@@ -1844,7 +1846,7 @@ read)
   # (a sender's record it can't read stops read too, saying how to read the rest, as for a message it can't read. RH is
   # set inside this $(...) only, so a stop after it, as no_mail's on your own record, says nothing of messages)
   shown=$(RH=" (consume its message, or pass --except, to read the rest)"; printf '%s\n' "$ib" | while IFS= read -r p; do [ -n "$p" ] || continue
-    case " $except " in (*" $(basename "$p") "*) continue ;; esac
+    case " $except " in (*" ${p##*/} "*) continue ;; esac
     [ -z "$ids" ] || case " $ids " in (*" ${p##*/} "*) ;; (*) continue ;; esac
     # (a message consumed since it was listed is skipped, unless it was named, which stops read as one not in the inbox
     # does; one still there that can't be copied or read stops read, as does its .sig: neither is read as no mail, or
@@ -1881,7 +1883,10 @@ read)
     # a body line can't pass for a boundary: a line whose first = comes after nothing but non-printing characters (no
     # printable ASCII: tabs, other controls and non-ASCII bytes all count, so no invisible character can hide what comes
     # first) is indented; a last line without its newline gets one, and each message ends with its own marker
-    clean 's/^[^ -~]*=/ &/' < "$rt/m"; [ -z "$(tail -c 1 < "$rt/m" | tr '\000' x)" ] || echo; printf '===== end %s\n\n' "$(rel "$p")"
+    # (clean's two halves one at a time, so a failure of either stops read, not only of the last)
+    LC_ALL=C tr '\000' '\377' < "$rt/m" > "$rt/t" && clean_sed 's/^[^ -~]*=/ &/' < "$rt/t" ||
+      die "can't show $(rel "$p"): check that the state folder has room for a copy, or pass --except to read the rest"
+    [ -z "$(tail -c 1 < "$rt/m" | tr '\000' x)" ] || echo; printf '===== end %s\n\n' "$(rel "$p")"
   done) || { rm -rf "$rt"; exit 1; }
   # (the loop's own status: each message ends with a printf, or a continue, so only a stop in it is a failure)
   rm -rf "$rt"
@@ -1964,7 +1969,12 @@ later)
     cur=$(later_read) || die "can't read $(later_file)"
     # (only names that were marked are unmarked, and only they wake again)
     um=""; for b in $uc; do
-      if printf '%s\n' "$cur" | grep -qxF -- "$b"; then um="${um:+$um }$b"; else warn "not marked for later: $b"; fi
+      printf '%s\n' "$cur" | grep -qxF -- "$b"; lr_r=$?
+      case $lr_r in
+        (0) um="${um:+$um }$b" ;;
+        (1) warn "not marked for later: $b" ;;
+        (*) die "can't check $(later_file)" ;;
+      esac
     done
     [ -n "$um" ] || exit 1
     uc=$um
@@ -2301,7 +2311,7 @@ EOF_OTHER
   check() { files=$(ad_peek "$ROOT/inbox/$ME") || return 1
             lat=$(later_read | tr '\n' ' ')
             printf '%s\n' "$files" | while IFS= read -r p; do
-              b=$(basename "$p"); matches "$MSG_RE" "$b"; case $? in (0) ;; (1) continue ;; (*) exit 1 ;; esac
+              b=${p##*/}; matches "$MSG_RE" "$b"; case $? in (0) ;; (1) continue ;; (*) exit 1 ;; esac
               case " $except $lat " in (*" $b "*) ;; (*) echo "$p" ;; esac; done; }
   polled=0
   inbox_ok "$ME"; last=$(ad_poll "$ROOT/inbox/$ME" 2>/dev/null) && [ -n "$last" ] && polled=1 || last=""
@@ -2495,11 +2505,17 @@ doctor)
       if [ "$la" -lt "$lm" ]; then
         mf=" $(rec_get "$hf" mail_files) "
         # (as for the sync above, another command working in the copy is waited for only a few seconds: then nothing
-        # is counted, and nothing said)
+        # is counted, and nothing said: load_adapter stops with 1 or 2 then, so 3 says the inbox couldn't be listed)
         n=$( AGENT_MAILBOX_LOCK_WAIT=5; export AGENT_MAILBOX_LOCK_WAIT
-          load_adapter >/dev/null 2>&1 && inbox_files "$ME" 2>/dev/null | while IFS= read -r p; do
-          case "$mf" in (*" ${p##*/} "*) echo x ;; esac; done | grep -c . )
-        if matches '^[0-9]+$' "$n" && [ "$n" -gt 0 ]; then
+          load_adapter >/dev/null 2>&1 || exit 2
+          di_ib=$(inbox_files "$ME" 2>/dev/null) || exit 3
+          printf '%s\n' "$di_ib" | while IFS= read -r p; do
+            [ -n "$p" ] || continue
+            case "$mf" in (*" ${p##*/} "*) echo x ;; esac
+          done | { di_c=$(grep -c .); di_r=$?; [ "$di_r" -le 1 ] || exit 3; printf '%s\n' "$di_c"; } ); di_r=$?
+        if [ "$di_r" = 3 ]; then
+          echo "warn mail for $ME was reported $(ago "$lm") ago, but $ROOT/inbox/$ME couldn't be listed to check whether it's still waiting"
+        elif [ "$di_r" = 0 ] && matches '^[0-9]+$' "$n" && [ "$n" -gt 0 ]; then
           if [ ! -d "$af" ] && [ -w "$STATE/run" ] && { [ ! -e "$af" ] || [ -w "$af" ]; }; then
             echo "warn mail for $ME was reported $(ago "$lm") ago and nothing has read, consumed, sent or deferred mail here since; $n of those messages $([ "$n" = 1 ] && echo is || echo are) still waiting: the agent may not have woken (check that its harness wakes it when watch reports mail; see docs/listening.md)"
           else echo "warn mail for $ME was reported $(ago "$lm") ago and is still waiting, but whether it was read can't be told here: read, consume, send and later can't record when they ran ($af can't be written)"; fi
