@@ -117,6 +117,25 @@ setup_file() {
   expect 1 "unknown option bogus" as m1 agents bogus
 }
 
+@test "a config that can't be read stops the command, and setup leaves it as it is" {
+  local c="$T/unread.config" d; mkdir -p "$T/unread-home" "$T/bin-unread"
+  printf 'store = %s/unread-store\nadapter = dir\nroot = custom\nname = alice\nhuman = jo\nkey = %s/k\n' "$T" "$T" > "$c"
+  cp "$c" "$c.before"
+  # (a cat that gives half the config, then fails: root reads any file, so it's the only case there)
+  printf '#!/bin/sh\ncase "$*" in (*unread.config*) printf "store = %%s\\n" "$HOME"; exit 1 ;; esac\nexec "%s" "$@"\n' "$(command -v cat)" > "$T/bin-unread/cat"
+  chmod +x "$T/bin-unread/cat"
+  for d in "$PATH" "$T/bin-unread:$PATH"; do
+    if [ "$d" = "$PATH" ]; then [ "$(id -u)" -ne 0 ] || continue; chmod 000 "$c"; fi
+    expect 1 "can't read the config .*unread.config: check its permissions" \
+      env PATH="$d" HOME="$T/unread-home" "$SH" "$CLI" --config "$c" setup --store "$T/unread-store"
+    expect 1 "can't read the config .*unread.config: check its permissions" \
+      env PATH="$d" HOME="$T/unread-home" AGENT_MAILBOX_STORE="$T/unread-store" "$SH" "$CLI" --config "$c" whoami
+    chmod 600 "$c"; cmp "$c" "$c.before"
+  done
+  expect 0 "wrote .*unread.config" env HOME="$T/unread-home" "$SH" "$CLI" --config "$c" setup --store "$T/unread-store"
+  sort "$c.before" > "$c.want"; grep -v '^#' "$c" | grep -v '^branch = main$' | sort | diff "$c.want" -
+}
+
 @test "setup drops a config's human that isn't a name, with a warning, rather than refusing a flag not given" {
   as m7 setup --store "$T/store" --adapter dir --name m7 >/dev/null
   printf 'human = Nathan Q\n' >> "$T/home-m7/.config/agent-mailbox/config"
