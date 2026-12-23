@@ -11819,13 +11819,17 @@ tmp8=$(find "$R" -name '*.tmp.*' ! -name ".wa1@$sid.health.tmp.$p7" 2>/dev/null)
   no "stopping a second watcher by TERM while the first runs didn't restore the first" "p7=[$p7] p8=[$p8] l7=[$l7] pid=[$pid8] atpid=[$atpid8] tmp=[$tmp8] doc=[$doc]"
 # same when stopped by INT (run watch in the foreground — and with perl restoring SIG_DFL when available — so `&` in a
 # non-interactive shell doesn't leave INT ignored; re-seed W1's pid files only if the TERM check above failed and left
-# them missing, so INT is still tested on its own)
+# them missing, so INT is still tested on its own). INT is sent again each second until the watcher is gone: bash 3.2 and
+# 5.2 now and then lose a trapped signal that comes as they start a command. Bash 5.2 can also, very rarely, spin on one
+# for good, so a watcher still there after 30 s is killed: the check fails rather than hangs
 [ -s "$R/wa1.pid" ] || { printf '%s\n' "$l7" > "$R/wa1.pid"; printf '%s\n' "$l7" > "$R/wa1@$sid.pid"; }
 rm -f "$T/p9"
 ( i=0; while i_p=$(cut -d' ' -f1 "$R/wa1.pid" 2>/dev/null)
     [ -z "$i_p" ] || [ "$i_p" = "$p7" ] || [ "$(cut -d' ' -f1 "$R/wa1@$sid.pid" 2>/dev/null)" != "$i_p" ]; do
     [ $i -lt 600 ] || exit 1; sleep 0.1; i=$((i+1)); done
-  echo "$i_p" > "$T/p9"; kill -INT "$i_p" 2>/dev/null ) & j9=$!
+  echo "$i_p" > "$T/p9"; i=0
+  while kill -INT "$i_p" 2>/dev/null && [ $i -lt 30 ]; do sleep 1; i=$((i+1)); done
+  [ $i -lt 30 ] || kill -KILL "$i_p" 2>/dev/null ) & j9=$!
 if command -v perl >/dev/null 2>&1; then
   HOME="$W/home-wa1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
     AGENT_MAILBOX_NAME= perl -e '$SIG{INT}="DEFAULT"; exec @ARGV or exit 127' "$SH" "$CLI" watch 1 60 >/dev/null 2>&1; rc9=$?
@@ -13021,7 +13025,17 @@ out=$(in_dir "$T/dashkey" sh -c 'HOME="$1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGEN
 [ "$rc" = 0 ] && grep -q '^key: ssh-ed25519 ' "$A/ud.md" 2>/dev/null &&
   ok "register --key -k.pub registers a leading-dash key path" ||
   no "register --key -k.pub failed (exit $rc)" "$out"
-rm -rf "$T/dashkey" "$A/ud.md" "$A/ud.md.sig" "$I/ud"
+rm -rf "$A/ud.md" "$A/ud.md.sig" "$I/ud"
+# and one with a passphrase, named by AGENT_MAILBOX_KEY, is read too: with no one to type the passphrase, register stops at
+# signing. Before, it recorded the agent with no key
+ssh-keygen -q -t ed25519 -N 'a passphrase' -C ud2 -f "$T/dashkey/-p"
+as ud2 setup --store "$T/store" --adapter dir --name ud2 >/dev/null 2>&1
+out=$(in_dir "$T/dashkey" env HOME="$W/home-ud2" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+  AGENT_MAILBOX_NAME= AGENT_MAILBOX_KEY=-p SSH_ASKPASS_REQUIRE=never "$SH" "$CLI" register --kind t --about t </dev/null 2>&1); rc=$?
+[ "$rc" = 1 ] && [ ! -e "$A/ud2.md" ] && printf '%s\n' "$out" | grep -qF "signing failed with ./-p" &&
+  ok "a leading-dash key with a passphrase, named by AGENT_MAILBOX_KEY, isn't recorded as no key" ||
+  no "a leading-dash key with a passphrase, named by AGENT_MAILBOX_KEY, wasn't read (exit $rc)" "$out"
+rm -rf "$T/dashkey" "$A/ud2.md" "$A/ud2.md.sig" "$I/ud2"
 chmod -R u+rwX "$T/store" 2>/dev/null
 # in agents / agents --names only, a non-file entry at <name>.md (folder, FIFO, or link to either) is skipped with a
 # warning on stderr so the rest still list, while a dangling link still stops the listing and single-agent commands stop
