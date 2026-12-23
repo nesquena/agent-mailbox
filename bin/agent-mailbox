@@ -230,7 +230,7 @@ case "$CONFIG" in (-*) CONFIG=./$CONFIG ;; esac
 [ -n "$STATE" ] || die "no state folder (set AGENT_MAILBOX_STATE, XDG_STATE_HOME or HOME)"
 # (a config that can't be read stops the command: read as an empty one, setup would write the defaults over it)
 CFG=""
-[ ! -f "$CONFIG" ] || CFG=$(cat -- "$CONFIG" 2>/dev/null) ||
+[ ! -f "$CONFIG" ] || CFG=$(cat -- "$CONFIG") ||
   die "can't read the config $CONFIG: check its permissions, or name another with --config or AGENT_MAILBOX_CONFIG"
 cfg() { [ -n "$CFG" ] && printf '%s\n' "$CFG" | sed -n "s/^$1[[:space:]]*=[[:space:]]*//p" | tail -n 1; }
 # cfg_matches_store: $CONFIG's own store, root, branch and adapter (with the same defaults) name the store in use

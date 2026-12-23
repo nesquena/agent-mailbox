@@ -8912,7 +8912,7 @@ if [ -n "$SSH" ]; then
       [ -f "$T/sig-sgn/mailbox/agents/sgk.md" ] && [ -f "$T/sig-sgn/mailbox/agents/sgk.md.sig" ] && [ -f "$T/sig-sgn/mailbox/inbox/sgk/.keep" ] &&
       ok "dir register --key stopped by TERM during set_cfg finishes record and config together with exit 0" ||
       no "dir register --key stopped during set_cfg split config and store (exit $rc)" "$out; cfg=$(cat "$cfg_sgk"); agents=$(ls -A "$T/sig-sgn/mailbox/agents" 2>&1)"
-    # set_cfg refuses an unreadable config (non-root) without wiping its lines, and registers nothing
+    # an unreadable config (non-root) stops register --key without wiping its lines, and registers nothing
     # (use a distinct unused key $T/k-sgk2 for the set_cfg-failure checks below, since $T/k-sgk belongs to sgk)
     ssh-keygen -q -t ed25519 -N '' -f "$T/k-sgk2"
     if [ "$(id -u)" != 0 ]; then
@@ -8923,8 +8923,7 @@ if [ -n "$SSH" ]; then
         AGENT_MAILBOX_STORE="$T/sig-sgn" AGENT_MAILBOX_ADAPTER=dir AGENT_MAILBOX_NAME=sgu0 \
         AGENT_MAILBOX_LIB="$ROOTDIR/adapters" "$SH" "$CLI" register --kind t --about t --key "$T/k-sgk2.pub" 2>&1); rc=$?
       chmod 600 "$cfg_u0"
-      [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "can't read " &&
-        printf '%s\n' "$out" | grep -q "couldn't be updated with the key, so nothing was registered" &&
+      [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -qF "agent-mailbox: can't read the config $cfg_u0: " &&
         grep -q '^store = ' "$cfg_u0" && grep -q '^name = sgu0$' "$cfg_u0" && ! grep -q '^key[[:space:]]*=' "$cfg_u0" &&
         [ -z "$(ls -A "$T/sig-sgn/mailbox/agents" | grep '^sgu0\.')" ] && [ ! -e "$T/sig-sgn/mailbox/inbox/sgu0" ] &&
         ok "register --key refuses an unreadable config without overwriting it, and registers nothing" ||
