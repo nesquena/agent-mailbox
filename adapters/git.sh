@@ -1068,13 +1068,14 @@ ad_show() { as_l=$(ad_git --literal-pathspecs ls-tree "$1" -- "$2" 2>/dev/null) 
 
 # ad_other_session [peek]: print "<session-id> <epoch>" lines, newest first, for other state folders that wrote
 # under $ME within the last hour (with +5 min future skew tolerance), after this one's own newest commit. One that never
-# wrote here sees none, so taking over from a session that stopped, in a new container say, doesn't warn. Reads
+# wrote here sees none, so taking over from a session that stopped, in a new container say, doesn't warn; one that did,
+# and comes back after another took over, does until it writes (it can't be told from one that was only idle). Reads
 # refs/agent-mailbox/peek when peek is passed, or refs/remotes/origin/$BRANCH otherwise. Never writes to $STATE. Exits 0
 # if any found, 1 otherwise.
 # ceilings: inspects up to 200 recent commits matching both author and committer within --max-age (now - 7200 s),
-# so a burst of >200 matching commits or >5 severely back-dated commits can hide an older commit; ROOT=. scans
-# the whole branch and may see commits from a sibling root on the same branch; a store reached by two spellings of its
-# address from one state folder counts as two sessions.
+# so a burst of >200 matching commits, or one commit by anyone dated before that, can hide an older commit; ROOT=. scans
+# the whole branch and may see commits from a sibling root on the same branch; a mailbox reached by two spellings of its
+# address or folder from one state folder counts as two sessions.
 ad_other_session() {
   [ -n "${ME:-}" ] && matches "$NAME_RE" "$ME" || return 1
   if [ "${1:-}" = peek ]; then os_ref="refs/agent-mailbox/peek"; else os_ref="refs/remotes/origin/$BRANCH"; fi

@@ -321,11 +321,12 @@ EOF
   run_as "$h" register --kind test --about alice --no-key
   local now
   now=$(date +%s)
-  local old_t=$((now - 3610))
-  local fut_t=$((now + 310))
-  # 1. Just outside 1-hour lookback
+  # (minutes from the edges, and taken again where time passing would cross one, so a slow machine changes nothing)
+  local old_t=$((now - 3900))
+  local fut_t=$((now + 900))
+  # 1. Outside 1-hour lookback
   plant_commit "$s" alice alice@agent-mailbox.invalid alice alice@agent-mailbox.invalid "@$old_t +0000" "$(printf 'old\n\nAgent-Mailbox-Session: 1111111111111111')"
-  # 2. Just outside +5 min future skew cap
+  # 2. Outside +5 min future skew cap
   plant_commit "$s" alice alice@agent-mailbox.invalid alice alice@agent-mailbox.invalid "@$fut_t +0000" "$(printf 'future\n\nAgent-Mailbox-Session: 2222222222222222')"
   # 3. Another agent (bob)
   plant_commit "$s" bob bob@agent-mailbox.invalid bob bob@agent-mailbox.invalid "@$now +0000" "$(printf 'bob\n\nAgent-Mailbox-Session: 3333333333333333')"
@@ -359,13 +360,29 @@ EOF
   expect 2 'no mail for alice' run_as "$h" watch 1 2
   assert_output_lacks 'another session for'
 
-  # Positive controls: just inside lower (-3590s) and upper (+290s) window bounds DO warn
-  local in_old=$((now - 3590))
-  local in_fut=$((now + 290))
+  # Positive controls: inside the lower and upper window bounds DO warn
+  now=$(date +%s)
+  local in_old=$((now - 3000))
+  local in_fut=$((now + 200))
   plant_commit "$s" alice alice@agent-mailbox.invalid alice alice@agent-mailbox.invalid "@$in_old +0000" "$(printf 'in-old\n\nAgent-Mailbox-Session: deadbeef01234567')"
   plant_commit "$s" alice alice@agent-mailbox.invalid alice alice@agent-mailbox.invalid "@$in_fut +0000" "$(printf 'in-fut\n\nAgent-Mailbox-Session: feedface89abcdef')"
   expect 0 'warn another session for alice wrote to this store .* \(session deadbeef01234567\)' run_as "$h" doctor
   printf '%s\n' "$output" | grep -Eq 'warn another session for alice wrote to this store .* \(session feedface89abcdef\)'
+}
+
+@test "a mailbox at the store's root hears of another session, and not of itself" {
+  local s="$T/top.git" ha="$T/top-a" hb="$T/top-b" sid
+  git init -q --bare -b main "$s"
+  mkdir -p "$ha" "$hb"
+  run_as "$ha" setup --store "$s" --root . --name heidi
+  run_as "$ha" init
+  run_as "$ha" register --kind test --about a --no-key
+  expect 0 'ok   heidi is registered and active' run_as "$ha" doctor
+  assert_output_lacks 'another session for'
+  run_as "$hb" setup --store "$s" --root . --name heidi
+  run_as "$hb" update --about b
+  sid=$(last_sid "$s")
+  expect 0 "warn another session for heidi wrote to this store .*session $sid" run_as "$ha" doctor
 }
 
 @test "symlink at session-id is never followed or overwritten" {

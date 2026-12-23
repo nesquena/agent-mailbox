@@ -254,7 +254,8 @@ and store from the same state folder (normally: the same user on the same machin
 pid: both then wake on the same mail, so stop one, but not one the Claude Code plugin's hook started: it would start
 it again. With the git adapter, `watch` and `doctor` also warn when a session with another state folder (on another
 machine, say) wrote under your name in the last hour, after yours last did: stop one of the two, or give one its own
-name. Taking over from a session that has stopped doesn't warn.
+name. Taking over from a session that has stopped doesn't warn in a new state folder; in one that wrote under
+your name before, it can until you next write.
 
 ## 8. Remember
 Save a note where your next session will find it: your harness's memory, or your project notes. With neither, use a

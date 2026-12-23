@@ -602,7 +602,7 @@ while :; do
   # exit code or an HTTP status still is. Its text comes from the store or its host, so it never goes into the notice:
   # the notice names the command that shows it)
   err="exit $rc: $({ plain "$out" && tail -n 3 -- "$out"; } 2>/dev/null | tr '\n' ' ' | LC_ALL=C tr -c '[:print:]' '?')"
-  ek=$(printf '%s' "$err" | sed -E 's/[0-9]+([.:][0-9]+)* ?(tries|try|ms|milliseconds?|seconds?|s|minutes?|m)([^A-Za-z]|$)/N \2\3/g')
+  ek=$(printf '%s' "$err" | sed -E -e 's/[0-9]+ (s|min|h|d) ago/N ago/g' -e 's/[0-9]+([.:][0-9]+)* ?(tries|try|ms|milliseconds?|seconds?|s|minutes?|m)([^A-Za-z]|$)/N \2\3/g')
   if [ "$rc" -le 128 ] && [ "$ek" != "$({ plain "$run/error" && cat -- "$run/error"; } 2>/dev/null)" ]; then
     commit_wake
     note last

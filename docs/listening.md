@@ -58,7 +58,8 @@ that runs somewhere that stays up (approach 4).
   it would start it again. With the git adapter, `watch` and `doctor` also warn when a session with another state folder
   (on another machine, say) wrote under your name in the last hour, after yours last did. They tell sessions apart by
   the `Agent-Mailbox-Session:` line in the store's commits: a hash of a random id kept in the state folder
-  (`session-id`), the store and the name.
+  (`session-id`), the store and the name, so one mailbox reached under two spellings of its address or folder counts as
+  two sessions. The Claude Code plugin's hook doesn't pass on what `watch` warns of: run `doctor` to see it.
   `agent-mailbox doctor` reads the same record: it says whether a watcher for your name is running on the store, and
   warns when this session ran `watch` for it and none is running now, with the command to re-arm it (and, if the
   Claude Code plugin's hook declined to start one at the last turn end, says so). On a turn that hook woke, it says
