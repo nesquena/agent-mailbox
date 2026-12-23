@@ -1,0 +1,326 @@
+#!/usr/bin/env bats
+# agent-mailbox export: two-file data.js/status.js, parity with read/holds, read-only/no-pin, hostile bytes,
+# private folder checks, credential redaction, both adapters, and --watch refresh + error handling.
+
+load helpers
+
+stop_tree() {
+  local c
+  for c in $(ps -eo pid=,ppid= | awk -v p="$1" '$2 == p { print $1 }'); do stop_tree "$c"; done
+  kill -KILL "$1" 2>/dev/null || true
+}
+
+within() {
+  local n=$(($1 * 10)); shift
+  while ! "$@"; do [ "$n" -gt 0 ] || return 1; n=$((n - 1)); sleep 0.1; done
+}
+
+# load_export <data.js> <status.js> <js-expr>: run JS in node (reads files as UTF-8, as browsers do)
+load_export() {
+  command -v node >/dev/null 2>&1 || skip "node is required to verify JS output"
+  node -e '
+    const fs = require("fs"), vm = require("vm");
+    let data = null, status = null;
+    if (process.argv[1] && fs.existsSync(process.argv[1]))
+      vm.runInNewContext(fs.readFileSync(process.argv[1], "utf8"), { window: { __agentMailboxData(v) { data = v; } } });
+    if (process.argv[2] && fs.existsSync(process.argv[2]))
+      vm.runInNewContext(fs.readFileSync(process.argv[2], "utf8"), { window: { __agentMailboxStatus(v) { status = v; } } });
+    const fn = new Function("data", "status", "fs", "dataPath", "statusPath", process.argv[3]);
+    fn(data, status, fs, process.argv[1], process.argv[2]);
+  ' "$1" "$2" "$3"
+}
+
+setup_file() {
+  export BATS_NO_PARALLELIZE_WITHIN_FILE=true
+  export T; T=$(workdir)
+  export HOME_A="$T/home-alice" HOME_B="$T/home-bob" HOME_V="$T/home-viewer"
+  mkdir -p "$HOME_A" "$HOME_B" "$HOME_V"
+  git init --bare -q "$T/bare.git"
+  git -C "$T/bare.git" symbolic-ref HEAD refs/heads/main
+
+  # Set up git store with alice (signed) and bob (signed), viewer (no name needed for export)
+  HOME="$HOME_A" "$SH" "$CLI" setup --store "$T/bare.git" --adapter git --name alice --human owner >/dev/null
+  HOME="$HOME_B" "$SH" "$CLI" setup --store "$T/bare.git" --adapter git --name bob >/dev/null
+  HOME="$HOME_V" "$SH" "$CLI" setup --store "$T/bare.git" --adapter git >/dev/null
+  HOME="$HOME_A" "$SH" "$CLI" init >/dev/null
+  HOME="$HOME_A" "$SH" "$CLI" register --kind assistant --about "agent alice" --runs-on mac --watch hook --env local --groups "core ops" >/dev/null
+  HOME="$HOME_B" "$SH" "$CLI" register --kind worker --about "agent bob" --no-key >/dev/null
+  printf 'hello from alice\n' > "$T/body.md"
+  printf 'reply from bob\n' > "$T/reply.md"
+}
+
+teardown() {
+  local p
+  for p in ${BG_PIDS:-}; do stop_tree "$p"; done
+  BG_PIDS=""
+}
+
+@test "git export writes data.js and status.js, matches read/holds parity, keeps consumed mail, and pins nothing" {
+  # Send a signed message with a hold to bob, an unsigned reply to alice, and consume one
+  HOME="$HOME_A" "$SH" "$CLI" send bob build-gate "$T/body.md" --needs "check" --hold "rel/1 v1" >/dev/null
+  HOME="$HOME_B" "$SH" "$CLI" send alice ping "$T/reply.md" --needs "none" >/dev/null
+  local m_bob; m_bob=$(HOME="$HOME_B" "$SH" "$CLI" list | head -n 1)
+  HOME="$HOME_B" "$SH" "$CLI" consume "$(basename "$m_bob")" >/dev/null
+
+  # Plant an older message (10 days ago) directly in git history with a hold so --days 7 excludes the message
+  # from `messages` while full-history `holds` STILL includes its hold
+  git clone -q "$T/bare.git" "$T/old-wt"
+  local old_fn="20200101T000000Z-bob-old-hold.md"
+  mkdir -p "$T/old-wt/mailbox/inbox/alice"
+  cat > "$T/old-wt/mailbox/inbox/alice/$old_fn" <<'EOF'
+---
+protocol: 1
+from: bob
+to: alice
+topic: old-hold
+context: general
+sent: 2020-01-01T00:00:00Z
+in_reply_to: none
+needs: none
+hold: legacy/item v0
+---
+
+old body
+EOF
+  git -C "$T/old-wt" add "mailbox/inbox/alice/$old_fn"
+  GIT_AUTHOR_DATE="2020-01-01T00:00:00Z" GIT_COMMITTER_DATE="2020-01-01T00:00:00Z" \
+    git -C "$T/old-wt" commit -q -m "old hold"
+  git -C "$T/old-wt" push -q origin main
+  rm -rf "$T/old-wt"
+
+  # Leave an unpublished commit in alice's own checkout to prove export never pushes it
+  local sid; sid=$(printf '%s' "$T/bare.git|mailbox|main" | { sha256sum 2>/dev/null || shasum -a 256; } | cut -c1-16)
+  local a_co="$HOME_A/.local/state/agent-mailbox/checkouts/$sid-alice"
+  printf 'unpublished\n' > "$a_co/mailbox/inbox/bob/20261223T000001Z-alice-local.md"
+  git -C "$a_co" add mailbox/inbox/bob/20261223T000001Z-alice-local.md
+  git -C "$a_co" commit -q -m "unpublished local"
+  local tip_before; tip_before=$(git -C "$T/bare.git" rev-parse refs/heads/main)
+
+  local out="$T/exp-git"
+  expect 0 "^$" env HOME="$HOME_V" "$SH" "$CLI" export "$out" --days 7
+  [ -f "$out/data.js" ] && [ -f "$out/status.js" ] && [ -f "$out/.agent-mailbox-export" ]
+
+  # Verify viewer saved ZERO pins and did not push alice's unpublished commit
+  [ ! -e "$HOME_V/.local/state/agent-mailbox/pins" ]
+  [ "$(git -C "$T/bare.git" rev-parse refs/heads/main)" = "$tip_before" ]
+  # Reset alice's unpublished commit so later tests stay clean
+  git -C "$a_co" reset --hard -q HEAD~1
+
+  # Compare exported statuses and holds with real CLI verify / holds
+  local want_bob_status; want_bob_status=$(HOME="$HOME_A" "$SH" "$CLI" verify "$HOME_A/.local/state/agent-mailbox/checkouts/$sid-alice/mailbox/inbox/alice/$(basename "$(HOME="$HOME_A" "$SH" "$CLI" list | grep ping)")" 2>/dev/null || true)
+  local want_hold_status="verified"
+  command -v ssh-keygen >/dev/null 2>&1 || want_hold_status="unsigned"
+
+  load_export "$out/data.js" "$out/status.js" "
+    if (data.format !== 1 || status.format !== 1) throw new Error('bad format');
+    if (data.seq !== 1 || status.seq !== 1) throw new Error('bad seq');
+    if (status.error !== null || status.interval !== null) throw new Error('bad status');
+    if (data.store.adapter !== 'git' || data.store.history !== 'full') throw new Error('bad store meta');
+    if (data.members.length !== 2) throw new Error('expected 2 members, got ' + data.members.length);
+    const alice = data.members.find(m => m.name === 'alice');
+    if (!alice || alice.human !== 'owner' || alice.groups.join(',') !== 'core,ops') throw new Error('bad alice member');
+    const cons = data.messages.find(m => m.topic === 'build-gate');
+    if (!cons || cons.state !== 'consumed' || cons.status !== '$want_hold_status' || cons.hold !== 'rel/1 v1')
+      throw new Error('bad consumed msg: ' + JSON.stringify(cons));
+    const unrd = data.messages.find(m => m.topic === 'ping');
+    if (!unrd || unrd.state !== 'unread' || unrd.status !== '$want_bob_status')
+      throw new Error('bad unread msg: ' + JSON.stringify(unrd));
+    if (data.messages.some(m => m.topic === 'old-hold')) throw new Error('10-year-old msg leaked into --days 7');
+    const h1 = data.holds.find(h => h.to === 'bob' && h.item === 'rel/1');
+    const h2 = data.holds.find(h => h.to === 'alice' && h.item === 'legacy/item');
+    if (!h1 || h1.kind !== 'hold' || h1.version !== 'v1' || h1.status !== '$want_hold_status')
+      throw new Error('missing bob hold: ' + JSON.stringify(data.holds));
+    if (!h2 || h2.kind !== 'hold' || h2.version !== 'v0')
+      throw new Error('missing old alice hold across full history: ' + JSON.stringify(data.holds));
+  "
+}
+
+@test "dir export reports history=current, exports current mail/holds, and fails closed on unreadable dirs" {
+  local dstore="$T/dir-store" hd="$T/home-dir"
+  mkdir -p "$dstore" "$hd"
+  HOME="$hd" "$SH" "$CLI" setup --store "$dstore" --adapter dir --name alice >/dev/null
+  HOME="$hd" "$SH" "$CLI" init >/dev/null
+  HOME="$hd" "$SH" "$CLI" register --kind worker --about "dir alice" --no-key >/dev/null
+  HOME="$hd" "$SH" "$CLI" send alice dir-msg "$T/body.md" --hold "item/d 1.0" >/dev/null
+
+  local out="$T/exp-dir"
+  expect 0 "^$" env HOME="$hd" "$SH" "$CLI" export "$out"
+  load_export "$out/data.js" "$out/status.js" "
+    if (data.store.adapter !== 'dir' || data.store.history !== 'current') throw new Error('expected current history');
+    if (data.messages.length !== 1 || data.messages[0].state !== 'unread' || data.messages[0].topic !== 'dir-msg')
+      throw new Error('bad dir messages: ' + JSON.stringify(data.messages));
+    if (data.holds.length !== 1 || data.holds[0].item !== 'item/d')
+      throw new Error('bad dir holds: ' + JSON.stringify(data.holds));
+  "
+
+  # Unreadable inbox fails (exit 1) and does NOT overwrite the existing good export with an empty list
+  if [ "$(id -u)" -ne 0 ]; then
+    local before_data before_status
+    before_data=$(cat "$out/data.js"); before_status=$(cat "$out/status.js")
+    chmod 000 "$dstore/mailbox/inbox/alice"
+    run env HOME="$hd" "$SH" "$CLI" export "$out"
+    chmod 700 "$dstore/mailbox/inbox/alice"
+    [ "$status" -eq 1 ]
+    [ "$(cat "$out/data.js")" = "$before_data" ]
+    [ "$(cat "$out/status.js")" = "$before_status" ]
+  fi
+}
+
+@test "hostile text (quotes, backslashes, controls, </script>, U+2028/2029, invalid UTF-8) stays safe in a real JS engine" {
+  local dstore="$T/hostile-store" hh="$T/home-hostile"
+  mkdir -p "$dstore" "$hh"
+  HOME="$hh" "$SH" "$CLI" setup --store "$dstore" --adapter dir --name eve >/dev/null
+  HOME="$hh" "$SH" "$CLI" init >/dev/null
+  HOME="$hh" "$SH" "$CLI" register --kind worker --about 'evil </script> "quoted" \back' --no-key >/dev/null
+  local hbody="$T/hostile-body.md"
+  printf 'line1 "quote" \\slash </script><!-- ]]> \t\r\000\001\037\nline2 \342\200\250u2028\342\200\251u2029 \377\200\303"after-bad\342\200</script> 🚀中文\n' > "$hbody"
+  HOME="$hh" "$SH" "$CLI" send eve hostile "$hbody" --needs 'check </script> "now" \' >/dev/null
+
+  local out="$T/exp-hostile"
+  expect 0 "^$" env HOME="$hh" "$SH" "$CLI" export "$out"
+  # Raw file must never contain a literal </script> sequence
+  ! grep -qi '</script>' "$out/data.js"
+  load_export "$out/data.js" "$out/status.js" "
+    const m = data.messages[0];
+    if (!m) throw new Error('missing hostile msg');
+    if (!m.body.includes('</script>')) throw new Error('missing </script> in decoded body');
+    if (!m.body.includes('\"quote\"') || !m.body.includes('\\\\slash')) throw new Error('missing quote/backslash');
+    if (!m.body.includes('\u2028') || !m.body.includes('\u2029')) throw new Error('missing U+2028/U+2029');
+    if (!m.body.includes('\uFFFD')) throw new Error('invalid UTF-8 did not decode to U+FFFD');
+    if (!m.body.includes('\"after-bad')) throw new Error('invalid UTF-8 swallowed following ASCII quote');
+    if (!m.body.includes('🚀中文')) throw new Error('valid UTF-8 damaged');
+    if (!m.needs.includes('</script>')) throw new Error('bad needs');
+    if (!data.members[0].about.includes('</script>')) throw new Error('bad member about');
+  "
+}
+
+@test "folder permissions are private (0700/0600), foreign folders and symlinks are refused, marker folders are reused" {
+  local out="$T/exp-priv"
+  expect 0 "^$" env HOME="$HOME_V" "$SH" "$CLI" export "$out"
+  local dmode fmode
+  dmode=$(stat -f '%Lp' "$out" 2>/dev/null || stat -c '%a' "$out")
+  fmode=$(stat -f '%Lp' "$out/data.js" 2>/dev/null || stat -c '%a' "$out/data.js")
+  [ "$dmode" = 700 ] || { echo "folder mode $dmode, wanted 700" >&2; return 1; }
+  [ "$fmode" = 600 ] || { echo "data.js mode $fmode, wanted 600" >&2; return 1; }
+
+  # Reusing a folder with the marker (even with an index.html placed beside data.js) succeeds
+  printf '<html></html>\n' > "$out/index.html"
+  expect 0 "^$" env HOME="$HOME_V" "$SH" "$CLI" export "$out"
+  [ -f "$out/index.html" ]
+
+  # Existing folder without marker (empty OR with foreign files) is refused
+  local foreign="$T/exp-foreign"
+  mkdir -p "$foreign"
+  expect 1 "isn't an agent-mailbox export folder" env HOME="$HOME_V" "$SH" "$CLI" export "$foreign"
+  [ ! -e "$foreign/data.js" ]
+  printf 'keep\n' > "$foreign/notes.txt"
+  expect 1 "isn't an agent-mailbox export folder" env HOME="$HOME_V" "$SH" "$CLI" export "$foreign"
+  [ "$(cat "$foreign/notes.txt")" = keep ]
+
+  # Symlink target is refused
+  ln -s "$out" "$T/exp-link"
+  expect 1 "symlink" env HOME="$HOME_V" "$SH" "$CLI" export "$T/exp-link"
+}
+
+@test "store address credentials are stripped from data.js and from git error messages" {
+  local hc="$T/home-cred" out="$T/exp-cred"
+  mkdir -p "$hc"
+  local cred_url="https://alice:tok@secret123@example.invalid/org/store.git"
+  HOME="$hc" "$SH" "$CLI" setup --store "$cred_url" --adapter git >/dev/null
+
+  # Successful export via git insteadOf -> data.js must strip everything before '@'
+  expect 0 "^$" env HOME="$hc" \
+    GIT_CONFIG_COUNT=1 \
+    GIT_CONFIG_KEY_0="url.$T/bare.git.insteadOf" \
+    GIT_CONFIG_VALUE_0="$cred_url" \
+    "$SH" "$CLI" export "$out"
+  ! grep -q 'secret123' "$out/data.js"
+  ! grep -q 'alice:' "$out/data.js"
+  load_export "$out/data.js" "$out/status.js" "
+    if (data.store.address !== 'https://example.invalid/org/store.git')
+      throw new Error('unexpected address: ' + data.store.address);
+  "
+
+  # Failing export without insteadOf -> error output must also redact credentials
+  run env HOME="$hc" "$SH" "$CLI" export "$out"
+  [ "$status" -eq 1 ]
+  ! printf '%s\n' "$output" | grep -q 'secret123'
+  ! printf '%s\n' "$output" | grep -q 'alice:'
+}
+
+@test "export --watch rewrites only status.js when idle, preserves data.js on error, updates on new mail and pin change" {
+  local dstore="$T/watch-store" hw="$T/home-watch" out="$T/exp-watch"
+  mkdir -p "$dstore" "$hw"
+  HOME="$hw" "$SH" "$CLI" setup --store "$dstore" --adapter dir --name alice >/dev/null
+  HOME="$hw" "$SH" "$CLI" init >/dev/null
+  HOME="$hw" "$SH" "$CLI" register --kind assistant --about "watch alice" >/dev/null
+  HOME="$hw" "$SH" "$CLI" send alice w1 "$T/body.md" >/dev/null
+
+  HOME="$hw" "$SH" "$CLI" export "$out" --watch 1 >/dev/null 2>&1 3>&- &
+  local wp=$!; BG_PIDS="$BG_PIDS $wp"
+  within 10 test -f "$out/status.js"
+  local s1; s1=$(cat "$out/status.js")
+  local d_before; d_before=$(stat -f '%i %m' "$out/data.js" 2>/dev/null || stat -c '%i %Y' "$out/data.js")
+  load_export "$out/data.js" "$out/status.js" "
+    if (data.seq !== 1 || status.seq !== 1 || status.interval !== 1 || status.error !== null)
+      throw new Error('bad initial watch state');
+  "
+
+  # Wait for an idle refresh: status.js updates checked_at, data.js is NOT rewritten (same inode & mtime)
+  within 10 sh -c "[ \"\$(cat '$out/status.js')\" != '$s1' ]"
+  local d_after; d_after=$(stat -f '%i %m' "$out/data.js" 2>/dev/null || stat -c '%i %Y' "$out/data.js")
+  [ "$d_before" = "$d_after" ] || { echo "data.js rewritten on idle tick ($d_before -> $d_after)" >&2; return 1; }
+  local ok_at; ok_at=$(node -e 'const fs=require("fs"),vm=require("vm"); let s; vm.runInNewContext(fs.readFileSync(process.argv[1],"utf8"),{window:{__agentMailboxStatus(v){s=v}}}); console.log(s.checked_at);' "$out/status.js")
+
+  # Break the store -> data.js stays at seq=1, status.js keeps checked_at frozen and reports error
+  mv "$dstore/mailbox/store.md" "$dstore/mailbox/store.md.gone"
+  within 10 sh -c "! grep -q '\"error\":null' '$out/status.js'"
+  local err_at; err_at=$(node -e 'const fs=require("fs"),vm=require("vm"); let s; vm.runInNewContext(fs.readFileSync(process.argv[1],"utf8"),{window:{__agentMailboxStatus(v){s=v}}}); console.log(s.checked_at);' "$out/status.js")
+  sleep 1.2
+  load_export "$out/data.js" "$out/status.js" "
+    if (data.seq !== 1 || status.seq !== 1) throw new Error('seq changed on error');
+    if (status.checked_at !== '$err_at') throw new Error('checked_at moved during error: ' + status.checked_at + ' vs $err_at');
+    if (status.checked_at < '$ok_at') throw new Error('checked_at regressed');
+    if (!status.error) throw new Error('expected non-null error');
+  "
+
+  # Restore store and send a second message -> seq advances to 2, error clears, both messages present
+  mv "$dstore/mailbox/store.md.gone" "$dstore/mailbox/store.md"
+  HOME="$hw" "$SH" "$CLI" send alice w2 "$T/reply.md" >/dev/null
+  within 10 sh -c "grep -q '\"seq\":2' '$out/status.js'"
+  load_export "$out/data.js" "$out/status.js" "
+    if (data.seq !== 2 || status.seq !== 2 || status.error !== null) throw new Error('expected clean seq=2');
+    if (data.messages.length !== 2) throw new Error('expected 2 msgs, got ' + data.messages.length);
+  "
+
+  # Change local pin for alice -> cache drops, seq advances to 3, status becomes changed (when ssh-keygen is present)
+  if command -v ssh-keygen >/dev/null 2>&1; then
+    local dsid; dsid=$(printf '%s' "$dstore|mailbox|main" | { sha256sum 2>/dev/null || shasum -a 256; } | cut -c1-16)
+    mkdir -p "$hw/.local/state/agent-mailbox/pins/$dsid"
+    printf '0000000000000000\n' > "$hw/.local/state/agent-mailbox/pins/$dsid/alice"
+    within 10 sh -c "grep -q '\"seq\":3' '$out/status.js'"
+    load_export "$out/data.js" "$out/status.js" "
+      if (data.seq !== 3 || data.messages[0].status !== 'changed')
+        throw new Error('expected pin change to invalidate cache: ' + JSON.stringify(data.messages[0]));
+    "
+  fi
+
+  # SIGTERM exits 130 cleanly and removes temp folder
+  kill -TERM "$wp" 2>/dev/null
+  local rc=0; wait "$wp" || rc=$?
+  BG_PIDS=""
+  [ "$rc" -eq 130 ] || { echo "watch SIGTERM exited $rc, wanted 130" >&2; return 1; }
+  [ -z "$(ls -d "$hw/.local/state/agent-mailbox"/tmp.export.* 2>/dev/null)" ]
+
+  # A new --watch run that fails before its first good check prints a reason and leaves the older export untouched
+  local prev_d prev_s
+  prev_d=$(cat "$out/data.js"); prev_s=$(cat "$out/status.js")
+  mv "$dstore/mailbox/store.md" "$dstore/mailbox/store.md.gone"
+  HOME="$hw" "$SH" "$CLI" export "$out" --watch 1 >"$T/wfail.out" 2>"$T/wfail.err" 3>&- &
+  wp=$!; BG_PIDS="$BG_PIDS $wp"
+  within 10 test -s "$T/wfail.err"
+  kill -TERM "$wp" 2>/dev/null; wait "$wp" || true; BG_PIDS=""
+  mv "$dstore/mailbox/store.md.gone" "$dstore/mailbox/store.md"
+  [ "$(cat "$out/data.js")" = "$prev_d" ]
+  [ "$(cat "$out/status.js")" = "$prev_s" ]
+}

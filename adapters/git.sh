@@ -43,7 +43,7 @@ ad_git() { ad_g -C "$AD_DIR" "$@"; }
 ad_jitter() { sleep "$(od -An -N1 -tu1 /dev/urandom | awk 'NF {printf "%.2f", 0.2 + $1 / 255 * 1.8; exit}')"; }
 # ad_gist: git's error output as one line for a die or warn. In the C locale, so a byte that isn't UTF-8 can't make grep
 # take it for binary and drop it, and through clean: git masks ASCII controls in its errors, but not C1 ones
-ad_gist() { ( LC_ALL=C && export LC_ALL && sed -E 's#//[^@/]*@#//***@#g' | grep -v '^hint:' | tail -n 3 | tr '\n' ' ' | clean ); }
+ad_gist() { ( LC_ALL=C && export LC_ALL && sed -E 's#//[^/[:space:]]*@#//#g' | grep -v '^hint:' | tail -n 3 | tr '\n' ' ' | clean ); }
 ad_remote_has_branch() { ad_git show-ref -q --verify "refs/remotes/origin/$BRANCH"; }
 # ad_ref_state <ref>: inspect <ref>, distinguishing present-valid from genuinely-missing from broken/unreadable:
 #   0: present and resolves to a commit (sets rs_oid, clears rs_err)
@@ -329,6 +329,7 @@ ad_open() {
   unset $(git rev-parse --local-env-vars | grep -v '^GIT_CONFIG_')
   # one clone per agent name, so names sharing a state folder (one HOME, a config each) never work in the same clone
   AD_ID=$STORE_ID; [ -z "${ME:-}" ] || ! matches "$NAME_RE" "$ME" || AD_ID="$STORE_ID-$ME"
+  [ -z "${AD_RO:-}" ] || AD_ID="$STORE_ID-export"
   AD_DIR="$STATE/checkouts/$AD_ID"
   mkdir -p "$STATE/checkouts" || die "can't create $STATE/checkouts"
   # stop git repository discovery at the checkouts parent folder, so git keeps its usual repository checks. The check
@@ -999,7 +1000,15 @@ ad_peek() {
   [ -z "$pl" ] || printf '%s\n' "$pl" | awk -F'\t' '$1 ~ /^100(644|755) blob / { print $2 }'
 }
 
-# ad_history <dir> [<ERE>]: "<ref> <path>" for every version of every file that was ever under <dir>, oldest first
+# ad_ro_sync: fetch the mailbox branch into refs/agent-mailbox/export and check it out in the read-only export clone.
+# Never pushes or touches any agent's tracking ref. Prints the fetched tip oid (empty when the branch doesn't exist yet).
+ad_ro_sync() {
+  u=; [ "$(ad_git rev-parse --is-shallow-repository)" = true ] && u=--unshallow
+  ferr=$(ad_fetch_branch refs/agent-mailbox/export $u); case $? in (0) ;; (2) return 0 ;; (*) printf '%s\n' "$ferr" | ad_gist >&2; return 1 ;; esac
+  tip=$(ad_git rev-parse -q --verify refs/agent-mailbox/export 2>/dev/null) && ad_git checkout -q -B "$BRANCH" "$tip" >/dev/null 2>&1 || return 1
+  printf '%s\n' "$tip"; }
+# ad_history <dir> [<ERE>]: "<ref> <path>" (or "<ref> <msg_blob> <sig_blob> <path>" when AD_BLOBS=1)
+# for every version of every file that was ever under <dir>, oldest first
 # (consumed files included), however it got there. holds builds a security gate on this, so no git history filter
 # may hide a version: --full-history and -m visit every commit and both sides of every merge (history
 # simplification could skip a commit), with log.diffMerges pinned so a user's setting can't turn -m off;
@@ -1016,9 +1025,12 @@ ad_history() {
   # a fetch of its own proves the store is reachable, and the walk reads what it fetched (never a stale HEAD). It
   # fetches into a ref of its own, as ad_peek does, so the clone's tracking ref still says where the clone last synced:
   # ad_pull reads it to tell what this clone published, and a store re-created in between mustn't move it
-  u=; [ "$(ad_git rev-parse --is-shallow-repository)" = true ] && u=--unshallow
-  ad_fetch_branch refs/agent-mailbox/history $u >/dev/null || { echo '! !'; return 0; }
-  tip=$(ad_git rev-parse -q --verify refs/agent-mailbox/history) || { echo '! !'; return 0; }
+  if [ -n "${AD_EXPORT_TIP:-}" ]; then tip=$AD_EXPORT_TIP
+  else
+    u=; [ "$(ad_git rev-parse --is-shallow-repository)" = true ] && u=--unshallow
+    ad_fetch_branch refs/agent-mailbox/history $u >/dev/null || { echo '! !'; return 0; }
+    tip=$(ad_git rev-parse -q --verify refs/agent-mailbox/history) || { echo '! !'; return 0; }
+  fi
   AD_ROWS=$({ if [ -n "${2:-}" ]; then ad_git -c log.diffMerges=separate log --full-history -m --no-renames --diff-filter=A --raw --no-abbrev \
       --format='C %H' --text --no-textconv "-G$2" "$tip" -- "$1/" 2>/dev/null || echo '!'; fi | sed 's/^/G /'
     ad_git -c log.diffMerges=separate log --reverse --full-history -m --no-renames --diff-filter=AMT --raw --no-abbrev \
@@ -1047,17 +1059,18 @@ ad_history() {
   { printf '%s\n' "$AD_ROWS"; echo =
     printf '%s\n' "$AD_ROWS" | awk -F'\t' '{ if ($3 == "?") print $1 ":" $2; print $1 ":" $2 ".sig" }' |
       ad_git cat-file --batch-check='%(objecttype) %(objectname)' 2>/dev/null; } |
-    awk -F'\t' '
+    awk -F'\t' -v bl="${AD_BLOBS:-}" '
+      function emit() { if (bl) print f[1], f[3], b, f[2]; else print f[1], f[2] }
       !s { if ($0 == "=") s = 1; else r[++m] = $0; next }
       pending { pending = 0; if (f[3] == "") next
                 b = ($0 ~ /^blob [0-9a-f]+$/) ? substr($0, 6) : "-"
-                if (!seen[f[2] "\t" f[3] "\t" b]++) print f[1], f[2]; next }
+                if (!seen[f[2] "\t" f[3] "\t" b]++) emit(); next }
       { split(r[++n], f, "\t")
         if (f[3] == "?") { f[3] = ($0 ~ /^blob [0-9a-f]+$/) ? substr($0, 6) : ""; pending = 1; next }
         b = ($0 ~ /^blob [0-9a-f]+$/) ? substr($0, 6) : "-"
-        if (!seen[f[2] "\t" f[3] "\t" b]++) print f[1], f[2] }
+        if (!seen[f[2] "\t" f[3] "\t" b]++) emit() }
       END { if (pending) { print "! !"; exit }
-            while (n < m) { split(r[++n], f, "\t"); if (f[3] == "?") { print "! !"; exit }; print f[1], f[2] } }'
+            while (n < m) { split(r[++n], f, "\t"); if (f[3] == "?") { print "! !"; exit }; b = "-"; emit() } }'
 }
 # ad_show <ref> <path>: a file's content as of <ref>; 1 when that version has no such file (ls-tree lists no blob there:
 # a folder isn't one), 2 when it has and it can't be read, or when ls-tree itself fails (then it can't be told)
@@ -1065,6 +1078,7 @@ ad_history() {
 ad_show() { as_l=$(ad_git --literal-pathspecs ls-tree "$1" -- "$2" 2>/dev/null) || return 2
   case $as_l in (*"$NL"*) return 2 ;; ([0-7]*" blob "*) ;; (*) return 1 ;; esac
   ad_git show "$1:$2" -- 2>/dev/null || return 2; }
+ad_blob() { ad_git cat-file blob "$1" 2>/dev/null; }
 
 # ad_other_session [peek]: print "<session-id> <epoch>" lines, newest first, for other state folders that wrote
 # under $ME within the last hour (with +5 min future skew tolerance), after this one's own newest commit. One that never
