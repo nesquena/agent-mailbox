@@ -528,7 +528,7 @@ set_cfg() {
   rest=""
   if [ -f "$CONFIG" ]; then
     raw=$(cat -- "$CONFIG" 2>/dev/null) || { warn "can't read $CONFIG"; return 1; }
-    rest=$(printf '%s\n' "$raw" | grep -v "^$1[[:space:]]*=")
+    rest=$(printf '%s\n' "$raw" | grep -v "^$1[[:space:]]*="); [ $? -le 1 ] || { warn "can't update $CONFIG"; return 1; }
   fi
   tmp="$CONFIG.tmp.$$"
   { rm -f "$tmp" && [ ! -L "$tmp" ] &&
@@ -700,8 +700,8 @@ need_active_me() { active "$ME" && return 0
   die "'$ME' (you) isn't registered in this mailbox: register first (JOIN.md)"; }
 # (names are listed one per line, so a name with a line break in it is skipped. An inbox folder that's there and can't
 # be listed, or a mailbox inbox folder that can't, stops the command, never reads as an empty inbox: the callers run this
-# in $(...), and stop on its status. That's asked of the folder itself, not of find, which also fails when an entry goes
-# between its listing and its look, as a message being consumed may)
+# in $(...), and stop on its status. That's asked of the folder itself; inbox_files asks find too, twice, since it also
+# fails when an entry goes between its listing and its look, as a message being consumed may)
 listable() { [ ! -e "$1" ] || ( CDPATH= cd -P -- "$1" && ls -A >/dev/null ) 2>/dev/null || die "can't list $(rel "$1")"; }
 # known_absent <path>: the path isn't there, and that's known: its folder can be searched (a folder that can be searched
 # but not listed still says whether a name is in it), or isn't there either, as far up as that goes. One whose folder is
@@ -714,15 +714,23 @@ known_absent() { [ ! -e "$1" ] && [ ! -L "$1" ] || return 1; ka_d=$(dirname -- "
 inbox_ok() { no_link "$M/inbox/$1" read
   if [ -d "$M/inbox/$1" ]; then listable "$M/inbox/$1"
   else known_absent "$M/inbox/$1" || die "$(rel "$M/inbox/$1") isn't a folder"; fi; }
+# (find runs from the store, as in adapters/dir.sh: GNU find exits 1, its listing done, when it can't go back to the folder
+# the command was run from, such as another user's)
+inbox_find() { CDPATH= cd -P -- "$AD_DIR" 2>/dev/null &&
+  find "$ROOT/inbox/$1" -maxdepth 1 -type f -name '*.md' ! -name "*$NL*" 2>/dev/null; }
 inbox_files() { inbox_ok "$1"; [ -d "$M/inbox/$1" ] || return 0
-  il=$(find "$M/inbox/$1" -maxdepth 1 -type f -name '*.md' ! -name "*$NL*" 2>/dev/null)
+  # (retry find once, as adapters/dir.sh does, so a message consumed between readdir and lstat doesn't abort it, while a
+  # real failure stops the command rather than reading as an empty inbox)
+  il=$(inbox_find "$1") || il=$(inbox_find "$1") || die "can't list $(rel "$M/inbox/$1")"
   # (asked again after find: a folder that can't be listed by then gave find nothing. ceiling: one that changes after
   # this second look, as find's listing is used, isn't seen)
   listable "$M/inbox/$1"
   [ -n "$il" ] || return 0
-  printf '%s\n' "$il" | sed 's#.*/##' | grep -E -- "$MSG_RE" | sort |
-    while IFS= read -r b; do printf '%s/%s\n' "$M/inbox/$1" "$b"; done
-  return 0; }
+  ib_b=$(printf '%s\n' "$il" | sed 's#.*/##') || die "can't list $(rel "$M/inbox/$1")"
+  ib_m=$(printf '%s\n' "$ib_b" | grep -E -- "$MSG_RE"); ib_r=$?
+  case $ib_r in (0) ;; (1) return 0 ;; (*) die "can't list $(rel "$M/inbox/$1")" ;; esac
+  ib_s=$(printf '%s\n' "$ib_m" | sort) || die "can't list $(rel "$M/inbox/$1")"
+  printf '%s\n' "$ib_s" | while IFS= read -r b; do printf '%s/%s\n' "$M/inbox/$1" "$b"; done; }
 # in_inbox <listing> <name>: 0 when <name> appears verbatim in <listing> (from inbox_files "$ME")
 in_inbox() { case "$NL$1$NL" in (*"$NL$M/inbox/$ME/$2$NL"*) return 0 ;; (*) return 1 ;; esac; }
 # no_link <path> [<verb>]: refuse to write (or read) at or under <path> when any part of it below the store's own
@@ -785,19 +793,27 @@ msg_name_soft() {
 # run/, as the git adapter takes, is the upgrade
 later_file() { printf '%s/later/%s/%s\n' "$STATE" "$STORE_ID" "$ME"; }
 later_read() { lf=$(later_file); [ -f "$lf" ] && [ ! -L "$lf" ] || return 0; [ -r "$lf" ] || return 1
-  while IFS= read -r lr_b || [ -n "$lr_b" ]; do if matches "$MSG_RE" "$lr_b"; then printf '%s\n' "$lr_b"; fi; done < "$lf"; }
+  while IFS= read -r lr_b || [ -n "$lr_b" ]; do
+    matches "$MSG_RE" "$lr_b"; lr_r=$?
+    case $lr_r in (0) printf '%s\n' "$lr_b" ;; (1) ;; (*) return 1 ;; esac
+  done < "$lf"; }
 later_write() { lf=$(later_file); [ ! -d "$lf" ] || return 1
-  lw_c=$(printf '%s\n' "$1" | sed '/^$/d' | LC_ALL=C sort -u)
-  if [ -z "$lw_c" ]; then [ ! -e "$lf" ] && [ ! -L "$lf" ] || rm -f "$lf" 2>/dev/null || return 1; return 0; fi
+  lw_s=$(printf '%s\n' "$1" | sed '/^$/d') || return 1
+  if [ -z "$lw_s" ]; then [ ! -e "$lf" ] && [ ! -L "$lf" ] || rm -f "$lf" 2>/dev/null || return 1; return 0; fi
+  lw_c=$(printf '%s\n' "$lw_s" | LC_ALL=C sort -u) || return 1
+  [ -n "$lw_c" ] || return 1
   lw_d=${lf%/*}; lw_t="$lw_d/.${lf##*/}.tmp.$$"
   mkdir -p "$lw_d" 2>/dev/null || return 1
   ( trap '' XFSZ; set -C; rm -f "$lw_t" && printf '%s\n' "$lw_c" > "$lw_t" && mv -f "$lw_t" "$lf" ) >/dev/null 2>&1 ||
     { rm -f "$lw_t" 2>/dev/null; return 1; }; }
 later_prune() { lf=$(later_file); [ -f "$lf" ] && [ ! -L "$lf" ] || return 0
   lp_cur=$(later_read) || return 0; [ -n "$lp_cur" ] || { rm -f "$lf" 2>/dev/null || :; return 0; }
-  lp_inb=$(printf '%s\n' "$1" | sed 's#.*/##')
+  lp_inb=""; [ -z "$1" ] || lp_inb=$(printf '%s\n' "$1" | sed 's#.*/##') || return 0
   lp_keep=$(printf '%s\n' "$lp_cur" | while IFS= read -r lp_b; do
-    [ -n "$lp_b" ] && printf '%s\n' "$lp_inb" | grep -qxF -- "$lp_b" && printf '%s\n' "$lp_b"; done)
+    [ -n "$lp_b" ] || continue
+    printf '%s\n' "$lp_inb" | grep -qxF -- "$lp_b"; lp_r=$?
+    case $lp_r in (0) printf '%s\n' "$lp_b" ;; (1) ;; (*) exit 1 ;; esac
+  done) || return 0
   [ "$lp_keep" = "$lp_cur" ] || later_write "$lp_keep" || :; }
 later_drop() { lf=$(later_file); [ -f "$lf" ] && [ ! -L "$lf" ] || return 0
   ld_cur=$(later_read) || return 0; [ -n "$ld_cur" ] || { rm -f "$lf" 2>/dev/null || :; return 0; }
@@ -838,10 +854,14 @@ secret_file() {
     # those folders count, not a link inside the folder one leads to, when its own target is named directly
     [ "$SF" != "$STATE" ] || continue
     # (the links are read one per line, so a link whose path holds a line break, in its own name or a folder's on the
-    # way, can't be checked: refuse, naming the folder)
-    [ -z "$(find "$sd" -type l -path "*$NL*" 2>/dev/null)" ] || { SF="!$SF"; return 0; }
+    # way, can't be checked: refuse, naming the folder. A find that couldn't run or was killed, exit 126 or more, stops
+    # too; one that couldn't read a folder there, or met a socket just removed, exits 1 and lists the rest)
+    sf_nl=$(find "$sd" -type l -path "*$NL*" 2>/dev/null); [ $? -lt 126 ] || { SF="?$SF"; return 0; }
+    [ -z "$sf_nl" ] || { SF="!$SF"; return 0; }
     # (a link whose target is the body itself, as a file, by another name, a hard link say, counts by the body's own path)
-    lts=$(find "$sd" -type l 2>/dev/null | while IFS= read -r l; do
+    sf_fl=$(find "$sd" -type l 2>/dev/null); [ $? -lt 126 ] || { SF="?$SF"; return 0; }
+    lts=$(printf '%s\n' "$sf_fl" | while IFS= read -r l; do
+      [ -n "$l" ] || continue
       if [ -d "$l" ]; then phys "$l"; elif [ "$1" -ef "$l" ] || [ "$bf" -ef "$l" ]; then printf '%s\n' "$bf"; else real "$l"; fi; done)
     while IFS= read -r lt; do
       # (a link to / leads to every file: hops shows a hop that is / itself as //, which it would match)
@@ -1233,7 +1253,8 @@ register|update)
   # an agent retires once its inbox is empty (PROTOCOL.md section 4): mail still waiting would no longer wake it.
   # --force retires anyway, leaving that mail unread
   if [ "$cmd" = update ] && [ "$status" = retired ] && [ "$was" != retired ] && [ -z "$force" ]; then
-    il=$(inbox_files "$ME") || exit 1; left=$(printf '%s\n' "$il" | sed -n 's#.*/##p')
+    il=$(inbox_files "$ME") || exit 1
+    left=""; [ -z "$il" ] || left=$(printf '%s\n' "$il" | sed -n 's#.*/##p') || die "can't list $(rel "$M/inbox/$ME")"
     if [ -n "$left" ]; then nl=$(printf '%s\n' "$left" | grep -c .)
       shown=$(printf '%s\n' "$left" | head -n 5 | tr '\n' ' '); [ "$nl" -le 5 ] || shown="$shown(and $((nl - 5)) more) "
       die "your inbox still holds $nl message(s): $shown- read and consume them first (sending on to another agent, as new mail, any that are its job), or pass --force to retire with them unread"
@@ -1530,15 +1551,22 @@ send)
     w="this CLI's config file or signing key"; [ -z "$SF" ] || w="in $SF"
     [ "$SF" != - ] || w="a path whose links can't be followed to the end"
     [ "$SF" != "?" ] || w="unchecked: this CLI's config folder is unknown (set XDG_CONFIG_HOME or HOME)"
-    case $SF in ("!"*) w="unchecked: ${SF#!} holds a link whose path has a line break (rename it)" ;; esac
+    case $SF in
+      ("!"*) w="unchecked: ${SF#!} holds a link whose path has a line break (rename it)" ;;
+      ("?"?*) w="unchecked: can't list links in ${SF#\?}" ;;
+    esac
     die "refusing to send $body: it's $w$h (never put secrets in mail)"
   fi
   # stdin itself is read as fd 0, not reopened by name, so a socket works and a write-only stdin isn't read from its file
   if [ "$body" = /dev/stdin ]; then text=$(cat) || die "can't read stdin"
   else text=$(cat -- "$body") || die "can't read $body"; fi
   [ -n "$text" ] || die "empty message body"
-  ! printf '%s\n' "$text" | LC_ALL=C grep -Eq -- "$PRIVKEY_RE" ||
-    die "refusing to send: the body holds a private key's text (a line of its block; never put secrets in mail; to discuss a key, describe it, or send its public half)"
+  printf '%s\n' "$text" | LC_ALL=C grep -Eq -- "$PRIVKEY_RE"; pk_r=$?
+  case $pk_r in
+    (0) die "refusing to send: the body holds a private key's text (a line of its block; never put secrets in mail; to discuss a key, describe it, or send its public half)" ;;
+    (1) ;;
+    (*) die "can't check the body before sending" ;;
+  esac
   [ -n "$LOADED" ] || { load_adapter; ad_sync; need_store; }
   active "$to" || { bn=$(bad_record_name "$to") && die "$bn" || die "'$to' isn't an active agent in this mailbox"; }
   need_active_me
@@ -2180,7 +2208,7 @@ watch)
   check() { files=$(ad_peek "$ROOT/inbox/$ME") || return 1
             lat=$(later_read | tr '\n' ' ')
             printf '%s\n' "$files" | while IFS= read -r p; do
-              b=$(basename "$p"); matches "$MSG_RE" "$b" || continue
+              b=$(basename "$p"); matches "$MSG_RE" "$b"; case $? in (0) ;; (1) continue ;; (*) exit 1 ;; esac
               case " $except $lat " in (*" $b "*) ;; (*) echo "$p" ;; esac; done; }
   polled=0
   inbox_ok "$ME"; last=$(ad_poll "$ROOT/inbox/$ME" 2>/dev/null) && [ -n "$last" ] && polled=1 || last=""
