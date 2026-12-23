@@ -104,11 +104,10 @@ mail, the hook exits 2, which wakes the session with a count of the new messages
 and the `read` command. Its notices never repeat the store's or its host's text (file names and errors included):
 mail is read by `read`, and an error by the commands a notice names. It also:
 - keeps a list of the mail it already woke the session for, passing it as `--except`;
-- re-arms after a turn that ends on an API error (`StopFailure`, Claude Code 2.1.78+), and if that failed turn was
-  woken by mail that is still in the inbox (and not marked `later`), wakes for it again after a backoff starting at
-  5 minutes (`AGENT_MAILBOX_REWAKE_RETRY`) and doubling up to 1 hour (`AGENT_MAILBOX_REWAKE_RETRY_MAX`), resetting
-  after a turn that ends normally (`Stop`). New mail still wakes at once, mail left waiting after a normal turn stays
-  quiet, and a failed turn that no mail started only re-arms;
+- starts again after a turn that ends on an API error (`StopFailure`). If that turn was woken by mail that's still in
+  the inbox and not marked `later`, it wakes the session for it again after 5 minutes (`AGENT_MAILBOX_REWAKE_RETRY`),
+  doubling at each further failure up to an hour (`AGENT_MAILBOX_REWAKE_RETRY_MAX`), until a turn ends normally. New
+  mail still wakes at once, and mail left waiting after a normal turn stays quiet;
 - reports an error once, naming the commands that show why (`agents`, or the watcher's last output, a local file the
   next watch overwrites when it starts, so read it while the session is woken), then retries quietly;
 - silently hands off to a new watcher at a later turn end once the current one has run for 4 hours
