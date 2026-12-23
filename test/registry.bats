@@ -68,9 +68,9 @@ setup_file() {
 @test "agents shows HUMAN, ENV and GROUPS" {
   run as m1 agents
   [ "$status" = 0 ] || fails "exit $status" "$output"
-  printf '%s\n' "$output" | grep -q '^NAME  *STATUS  *KIND  *KEY  *HUMAN  *ENV  *GROUPS  *ABOUT$' &&
-    printf '%s\n' "$output" | grep -q '^m1  *active  *t  *no  *nesq  *local  *camanji,ops  *t$' &&
-    printf '%s\n' "$output" | grep -q '^m2  *active  *t  *no  *bob  *-  *-  *changed$' || fails "the new columns are missing" "$output"
+  printf '%s\n' "$output" | grep -q '^NAME  *STATUS  *KIND  *KEY  *SIG  *HUMAN  *ENV  *GROUPS  *ABOUT$' &&
+    printf '%s\n' "$output" | grep -q '^m1  *active  *t  *no  *unsigned  *nesq  *local  *camanji,ops  *t$' &&
+    printf '%s\n' "$output" | grep -q '^m2  *active  *t  *no  *unsigned  *bob  *-  *-  *changed$' || fails "the new columns are missing" "$output"
 }
 
 @test "agents --names with each filter, alone and together" {
@@ -91,7 +91,7 @@ setup_file() {
   printf -- '---\nname: m6\nkind: t\nabout: t6\nruns_on: \nwatch: \nhuman: Nes Q\nenv: CLOUD\ngroups: ok Bad\nstatus: active\nkey: \nregistered: 2026-01-01T00:00:00Z\n---\n' > "$RM/m6.md"
   mkdir -p "$T/store/mailbox/inbox/m6"; : > "$T/store/mailbox/inbox/m6/.keep"
   as m6 setup --store "$T/store" --adapter dir --name m6 >/dev/null
-  expect 0 '^m6  *active  *t  *no  *-  *-  *-  *t6$' as m1 agents
+  expect 0 '^m6  *active  *t  *no  *unsigned  *-  *-  *-  *t6$' as m1 agents
   [ -z "$(as m1 agents --names --group ok)" ] || fails "an ill-formed groups field matched" "$(as m1 agents --names --group ok)"
 }
 
