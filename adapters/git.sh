@@ -1070,7 +1070,7 @@ ad_history() {
         b = ($0 ~ /^blob [0-9a-f]+$/) ? substr($0, 6) : "-"
         if (!seen[f[2] "\t" f[3] "\t" b]++) emit() }
       END { if (pending) { print "! !"; exit }
-            while (n < m) { split(r[++n], f, "\t"); if (f[3] == "?") { print "! !"; exit }; b = "-"; emit() } }'
+            while (n < m) { split(r[++n], f, "\t"); if (f[3] == "?" || bl) { print "! !"; exit }; print f[1], f[2] } }'
 }
 # ad_show <ref> <path>: a file's content as of <ref>; 1 when that version has no such file (ls-tree lists no blob there:
 # a folder isn't one), 2 when it has and it can't be read, or when ls-tree itself fails (then it can't be told)

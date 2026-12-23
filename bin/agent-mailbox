@@ -1184,12 +1184,16 @@ if [ "$cmd" = reply ]; then
   [ -n "$keep" ] || set -- --consume "$rf" "$@"
   set -- "$rfrom" "$rtopic" "$rbody" --in-reply-to "$rf" "$@"; cmd=send
 fi
-# eval_holds <inbox|empty> [<item>]: evaluate holds/releases in delivery order for one inbox or all inboxes.
-# Prints "<sent> <kind> <item> <ver> <from> <file> <status>[ (<note>)]" when <inbox> is set, or with "<to> " prefixed when empty.
+# eval_holds <inbox|empty> [<item>]: the latest hold or release per item and sender in one inbox, or in every inbox:
+# "<sent> <kind> <item> <version> <from> <file> <status>[ (<note>)]" a line, with "<inbox> " before it for every inbox.
+# holds decides on it, and export lists it
 eval_holds() {
   eh_inb=$1 eh_item=${2:-}
   eh_strict=""; require_sigs && eh_strict=1
   eh_tmpd="$STATE/tmp.holds.$$"; mkdir -p "$eh_tmpd" || die "can't create $eh_tmpd"
+  # every message ever delivered there that may carry a hold or release, in delivery order (consumed mail included):
+  # <ref> <path>. The pattern lets an adapter skip the rest; each record is still checked below. Files in a subfolder of
+  # an inbox aren't messages (PROTOCOL.md section 2), as for read and list.
   eh_hr=$(no_dots "$ROOT")
   eh_hd="${eh_hr:+$eh_hr/}inbox${eh_inb:+/$eh_inb}"
   eh_rows=${AD_HOLDS_ROWS:-}; [ -n "$AD_HOLDS_ROWS" ] || eh_rows=$(ad_history "$eh_hd" '^(hold|release):')
@@ -1205,7 +1209,13 @@ eval_holds() {
         matches "$NAME_RE" "$inb" || continue
         case "${eh_rp#"$inb/"}" in (*/*) continue ;; esac
       fi
+      # (a name that isn't plain never counts, so it's passed over before anything names it in a message)
       basename "$p" | grep -Eq '^[A-Za-z0-9._-]+\.md$' || continue
+      # a listed version it can't read stops holds, like a history it can't read
+      # (as in read, a copy that can't be written stops holds; only a version with no .sig reads unsigned)
+      # (an adapter without history lists - as the ref: then there's no "as of" to say, and a message gone since the
+      # listing was consumed meanwhile, and is passed over, as read does; with history, a listed version it can't find
+      # stops holds)
       ao=" as of $ref"; [ "$ref" != - ] || ao=""
       copy_in "$eh_tmpd/m" "$p$ao" ad_show "$ref" "$p" || { [ "$ref" = - ] || echo '!'; continue; }
       if ! copy_in "$eh_tmpd/m.sig" "$p.sig$ao" ad_show "$ref" "$p.sig" && [ "$ref" = - ]; then
@@ -1215,24 +1225,48 @@ eval_holds() {
       kind=hold; rec=$(field hold "$eh_tmpd/m"); [ -n "$rec" ] || { kind=release; rec=$(field release "$eh_tmpd/m"); }
       [ -n "$rec" ] || continue
       from=$(field from "$eh_tmpd/m"); sent=$(field sent "$eh_tmpd/m")
+      # every column of the row below is validated, so no header value can shift the others (PROTOCOL.md section 5). A
+      # sender that isn't a name can't be named as the signer, and an item whose first word isn't an item names none:
+      # neither counts. An item with more after its first word is read under that word, and a sent in another form
+      # (-) in delivery order (below); either is read like a header that isn't plain
       matches "$NAME_RE" "$from" || continue
       odd=""; matches "$ITEM_RE" "$rec" || { i=${rec%% *}; matches "^$IT_RE\$" "$i" || continue; rec="$i ?" odd=1; }
       sent_ok "$sent" || { sent=- odd=1; }
+      # a record whose header isn't plain, or that doesn't parse, blocks the gate (as a conflict does) when its signature
+      # checks out (verified, or a pinned sender's changed or missing key): what it means can't be read for sure. One
+      # whose signature doesn't reads bad
       v=$(verify_sig "$eh_tmpd/m" "$inb") && [ -n "$v" ] || exit 1
       if [ -n "$odd" ] || ! hdr_ok "$eh_tmpd/m"; then
         case "$v" in (verified|changed) kind=malformed ;;
           (nokey) if there "$STATE/pins/$STORE_ID/$from"; then kind=malformed; else v=bad; fi ;;
           (*) v=bad ;; esac
+        # (an item with more after it names no version, so it never counts as the hold or release it seems to be)
         case "$rec" in (*" ?") kind=malformed ;; esac
       fi
+      # in a strict store, only verified records count, except that a hold, or a record whose header isn't plain, whose
+      # sender's key changed, or vanished after this reader pinned it, still blocks: dropping it would let a registry
+      # edit open the gate. unsigned and bad
+      # never count, and nokey counts only for a pinned sender, so no hold planted under a name this reader never
+      # verified counts. It clears when the key is restored, or trusted after checking with the sender's human
       [ -z "$eh_strict" ] || [ "$v" = verified ] || { { [ "$kind" = hold ] || [ "$kind" = malformed ]; } && { [ "$v" = changed ] ||
         { [ "$v" = nokey ] && there "$STATE/pins/$STORE_ID/$from"; }; }; } || continue
+      # (a changed key's record is listed with whether it's signed with the sender's current key, after its 7 columns)
       kn=""; if [ "$v" = changed ]; then [ -n "$NO_PIN" ] || pin_warn "$eh_tmpd/m"; kn=$(key_note "$eh_tmpd/m") && [ -n "$kn" ] || exit 1; kn=" ($kn)"; fi
       echo "$inb $sent $kind $rec $from $(basename "$p") $v$kn"
     done) || { rm -rf "$eh_tmpd"; exit 1; }
+  # (as in read: each record ends with an echo or a continue, so only a stop in the loop fails it, and holds never
+  # decides on the records before it)
   rm -rf "$eh_tmpd"
   case "$NL$eh_recs$NL" in (*"$NL!$NL"*) die "can't read this store's full, latest history (check that the store is reachable), so holds can't decide" ;; esac
+  # items and versions are compared as text throughout, never as numbers (awk's ($x "") forces a string comparison),
+  # and reach awk through the environment, which, unlike -v, takes them as they are, backslashes included
   [ -z "$eh_item" ] || eh_recs=$(printf '%s\n' "$eh_recs" | HOLDS_ITEM=$eh_item awk '($4 "") == (ENVIRON["HOLDS_ITEM"] "")')
+  # the latest record per item and sender, in delivery order; a record whose (signed) sent time is older than one
+  # already seen from that sender for that item is a replay and is ignored. A store writer controls history order, so
+  # order mustn't decide between records with an equal sent time: a hold wins, a record whose header isn't plain
+  # blocks, and two releases naming different versions conflict (neither counts). A record whose sent isn't in its
+  # one form (-) takes the time of the one before it from that sender for that item, in delivery order, so it counts
+  # as of then, until that sender's next record
   printf '%s\n' "$eh_recs" | awk -v one="${eh_inb:+1}" 'function note(  i) { i = index($0, " ("); return i ? substr($0, i) : "" }
     NF { k = $1 " " $4 " " $6; s = $2; if (s == "-") s = (k in t) ? t[k] : ""
       if (!(k in t) || s > t[k]) { t[k] = s; kind[k] = $3; v[k] = $5; last[k] = $0; next }
@@ -2378,6 +2412,7 @@ export)
   if [ -e "$ex_dir" ]; then [ -d "$ex_dir" ] && plain "$ex_dir/.agent-mailbox-export" || die "$ex_dir already exists and isn't an agent-mailbox export folder"
   else ( umask 077; mkdir -p "$ex_dir" && ( set -C; : > "$ex_dir/.agent-mailbox-export" ) ) 2>/dev/null || die "can't create export folder $ex_dir"; fi
   AD_RO=1 NO_PIN=1 ME=""; load_adapter; tmp_sweep; have_ssh || :
+  command -v ad_ro_sync >/dev/null 2>&1 || die "the $ADAPTER adapter doesn't support export"
   tmpd="$STATE/tmp.export.$$"; mkdir -p "$tmpd/c" || die "can't create $tmpd"; sp=""
   ex_clean() { trap '' INT TERM HUP; [ -z "$sp" ] || { kill "$sp" 2>/dev/null && wait "$sp" 2>/dev/null || :; }; ad_unlock; rm -rf "$tmpd"; }
   trap ex_clean EXIT; trap 'exit 130' INT TERM HUP
@@ -2419,12 +2454,12 @@ export)
         END { for (i = 1; i <= n; i++) print r[o[i]] }')
       { printf '%s\n' "$mrows" | while IFS="$TAB" read -r ref mb sb inb fn p; do [ -n "$p" ] || continue
           [ -f "$AD_DIR/$p" ] && [ ! -L "$AD_DIR/$p" ] && st=unread || st=consumed
-          if [ "$mb" != - ]; then ck="$inb-$fn-$mb-$sb"
+          if [ "$mb" != - ]; then ck="$inb/$fn/$mb-$sb"
           else
             copy_in "$tmpd/m" "$p" ad_show "$ref" "$p" || { [ "$ref" = - ] && continue || die "can't read $p"; }
             copy_in "$tmpd/m.sig" "$p.sig" ad_show "$ref" "$p.sig" || rm -f "$tmpd/m.sig"
             ms=$(cksum "$tmpd/m" | cut -d' ' -f1-2 | tr ' ' -); ss="-"; [ ! -f "$tmpd/m.sig" ] || ss=$(cksum "$tmpd/m.sig" | cut -d' ' -f1-2 | tr ' ' -)
-            ck="$inb-$fn-$ms-$ss"
+            ck="$inb/$fn/$ms-$ss"
           fi
           if [ ! -f "$tmpd/c/$ck" ]; then
             if [ "$mb" != - ]; then
@@ -2435,6 +2470,7 @@ export)
             if sent_ok "$msent" && awk -v a="$msent" -v b="$cut_iso" 'BEGIN { exit !(a < b) }'; then continue; fi
             v=$(verify_file "$tmpd/m" "$inb") && [ -n "$v" ] || exit 1
             kn=""; if [ "$v" = changed ]; then kn=$(key_note "$tmpd/m") && [ -n "$kn" ] || exit 1; fi
+            mkdir -p "$tmpd/c/${ck%/*}" || die "can't create $tmpd/c/${ck%/*}"
             ex_rec_json msg "$tmpd/m" "$inb" "$fn" "$v" "$kn" > "$tmpd/c/$ck" || exit 1
           fi
           printf '%s\t%s\n' "$st" "$ck"

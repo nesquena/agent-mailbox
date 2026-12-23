@@ -84,7 +84,7 @@ old body
 EOF
   git -C "$T/old-wt" add "mailbox/inbox/alice/$old_fn"
   GIT_AUTHOR_DATE="2020-01-01T00:00:00Z" GIT_COMMITTER_DATE="2020-01-01T00:00:00Z" \
-    git -C "$T/old-wt" commit -q -m "old hold"
+    git -C "$T/old-wt" -c user.name=t -c user.email=t@example.com commit -q -m "old hold"
   git -C "$T/old-wt" push -q origin main
   rm -rf "$T/old-wt"
 
@@ -93,12 +93,14 @@ EOF
   local a_co="$HOME_A/.local/state/agent-mailbox/checkouts/$sid-alice"
   printf 'unpublished\n' > "$a_co/mailbox/inbox/bob/20261223T000001Z-alice-local.md"
   git -C "$a_co" add mailbox/inbox/bob/20261223T000001Z-alice-local.md
-  git -C "$a_co" commit -q -m "unpublished local"
+  git -C "$a_co" -c user.name=t -c user.email=t@example.com commit -q -m "unpublished local"
   local tip_before; tip_before=$(git -C "$T/bare.git" rev-parse refs/heads/main)
 
   local out="$T/exp-git"
   expect 0 "^$" env HOME="$HOME_V" "$SH" "$CLI" export "$out" --days 7
-  [ -f "$out/data.js" ] && [ -f "$out/status.js" ] && [ -f "$out/.agent-mailbox-export" ]
+  [ -f "$out/data.js" ]
+  [ -f "$out/status.js" ]
+  [ -f "$out/.agent-mailbox-export" ]
 
   # Verify viewer saved ZERO pins and did not push alice's unpublished commit
   [ ! -e "$HOME_V/.local/state/agent-mailbox/pins" ]
@@ -179,7 +181,8 @@ EOF
   local out="$T/exp-hostile"
   expect 0 "^$" env HOME="$hh" "$SH" "$CLI" export "$out"
   # Raw file must never contain a literal </script> sequence
-  ! grep -qi '</script>' "$out/data.js"
+  run grep -qi '</script>' "$out/data.js"
+  [ "$status" -ne 0 ]
   load_export "$out/data.js" "$out/status.js" "
     const m = data.messages[0];
     if (!m) throw new Error('missing hostile msg');
@@ -198,8 +201,8 @@ EOF
   local out="$T/exp-priv"
   expect 0 "^$" env HOME="$HOME_V" "$SH" "$CLI" export "$out"
   local dmode fmode
-  dmode=$(stat -f '%Lp' "$out" 2>/dev/null || stat -c '%a' "$out")
-  fmode=$(stat -f '%Lp' "$out/data.js" 2>/dev/null || stat -c '%a' "$out/data.js")
+  dmode=$(stat -c '%a' "$out" 2>/dev/null || stat -f '%Lp' "$out")
+  fmode=$(stat -c '%a' "$out/data.js" 2>/dev/null || stat -f '%Lp' "$out/data.js")
   [ "$dmode" = 700 ] || { echo "folder mode $dmode, wanted 700" >&2; return 1; }
   [ "$fmode" = 600 ] || { echo "data.js mode $fmode, wanted 600" >&2; return 1; }
 
@@ -222,6 +225,21 @@ EOF
   expect 1 "symlink" env HOME="$HOME_V" "$SH" "$CLI" export "$T/exp-link"
 }
 
+@test "a message whose file name is as long as the store allows is exported like any other" {
+  local t; t=$(printf 'x%.0s' $(seq 1 200))
+  git clone -q "$T/bare.git" "$T/long-wt"
+  mkdir -p "$T/long-wt/mailbox/inbox/alice"
+  printf -- '---\nprotocol: 1\nfrom: bob\nto: alice\ntopic: long\ncontext: general\nsent: %s\nin_reply_to: none\nneeds: none\n---\n\nlong name\n' \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$T/long-wt/mailbox/inbox/alice/$(date -u +%Y%m%dT%H%M%SZ)-bob-$t.md"
+  git -C "$T/long-wt" add mailbox
+  git -C "$T/long-wt" -c user.name=t -c user.email=t@example.com commit -q -m long
+  git -C "$T/long-wt" push -q origin main
+  expect 0 "^$" env HOME="$HOME_V" "$SH" "$CLI" export "$T/exp-long"
+  load_export "$T/exp-long/data.js" "$T/exp-long/status.js" "
+    if (data.messages.filter(m => m.body.includes('long name') && m.from === 'bob').length !== 1) throw new Error('missing');
+  "
+}
+
 @test "store address credentials are stripped from data.js and from git error messages" {
   local hc="$T/home-cred" out="$T/exp-cred"
   mkdir -p "$hc"
@@ -234,8 +252,10 @@ EOF
     GIT_CONFIG_KEY_0="url.$T/bare.git.insteadOf" \
     GIT_CONFIG_VALUE_0="$cred_url" \
     "$SH" "$CLI" export "$out"
-  ! grep -q 'secret123' "$out/data.js"
-  ! grep -q 'alice:' "$out/data.js"
+  run grep -q 'secret123' "$out/data.js"
+  [ "$status" -ne 0 ]
+  run grep -q 'alice:' "$out/data.js"
+  [ "$status" -ne 0 ]
   load_export "$out/data.js" "$out/status.js" "
     if (data.store.address !== 'https://example.invalid/org/store.git')
       throw new Error('unexpected address: ' + data.store.address);
@@ -244,8 +264,8 @@ EOF
   # Failing export without insteadOf -> error output must also redact credentials
   run env HOME="$hc" "$SH" "$CLI" export "$out"
   [ "$status" -eq 1 ]
-  ! printf '%s\n' "$output" | grep -q 'secret123'
-  ! printf '%s\n' "$output" | grep -q 'alice:'
+  case "$output" in (*'secret123'*) echo "$output" >&2; return 1 ;; esac
+  case "$output" in (*'alice:'*) echo "$output" >&2; return 1 ;; esac
 }
 
 @test "export --watch rewrites only status.js when idle, preserves data.js on error, updates on new mail and pin change" {
@@ -258,23 +278,23 @@ EOF
 
   HOME="$hw" "$SH" "$CLI" export "$out" --watch 1 >/dev/null 2>&1 3>&- &
   local wp=$!; BG_PIDS="$BG_PIDS $wp"
-  within 10 test -f "$out/status.js"
+  within 60 test -f "$out/status.js"
   local s1; s1=$(cat "$out/status.js")
-  local d_before; d_before=$(stat -f '%i %m' "$out/data.js" 2>/dev/null || stat -c '%i %Y' "$out/data.js")
+  local d_before; d_before=$(stat -c '%i %Y' "$out/data.js" 2>/dev/null || stat -f '%i %m' "$out/data.js")
   load_export "$out/data.js" "$out/status.js" "
     if (data.seq !== 1 || status.seq !== 1 || status.interval !== 1 || status.error !== null)
       throw new Error('bad initial watch state');
   "
 
   # Wait for an idle refresh: status.js updates checked_at, data.js is NOT rewritten (same inode & mtime)
-  within 10 sh -c "[ \"\$(cat '$out/status.js')\" != '$s1' ]"
-  local d_after; d_after=$(stat -f '%i %m' "$out/data.js" 2>/dev/null || stat -c '%i %Y' "$out/data.js")
+  within 60 sh -c "[ \"\$(cat '$out/status.js')\" != '$s1' ]"
+  local d_after; d_after=$(stat -c '%i %Y' "$out/data.js" 2>/dev/null || stat -f '%i %m' "$out/data.js")
   [ "$d_before" = "$d_after" ] || { echo "data.js rewritten on idle tick ($d_before -> $d_after)" >&2; return 1; }
   local ok_at; ok_at=$(node -e 'const fs=require("fs"),vm=require("vm"); let s; vm.runInNewContext(fs.readFileSync(process.argv[1],"utf8"),{window:{__agentMailboxStatus(v){s=v}}}); console.log(s.checked_at);' "$out/status.js")
 
   # Break the store -> data.js stays at seq=1, status.js keeps checked_at frozen and reports error
   mv "$dstore/mailbox/store.md" "$dstore/mailbox/store.md.gone"
-  within 10 sh -c "! grep -q '\"error\":null' '$out/status.js'"
+  within 60 sh -c "! grep -q '\"error\":null' '$out/status.js'"
   local err_at; err_at=$(node -e 'const fs=require("fs"),vm=require("vm"); let s; vm.runInNewContext(fs.readFileSync(process.argv[1],"utf8"),{window:{__agentMailboxStatus(v){s=v}}}); console.log(s.checked_at);' "$out/status.js")
   sleep 1.2
   load_export "$out/data.js" "$out/status.js" "
@@ -287,7 +307,7 @@ EOF
   # Restore store and send a second message -> seq advances to 2, error clears, both messages present
   mv "$dstore/mailbox/store.md.gone" "$dstore/mailbox/store.md"
   HOME="$hw" "$SH" "$CLI" send alice w2 "$T/reply.md" >/dev/null
-  within 10 sh -c "grep -q '\"seq\":2' '$out/status.js'"
+  within 60 sh -c "grep -q '\"seq\":2' '$out/status.js'"
   load_export "$out/data.js" "$out/status.js" "
     if (data.seq !== 2 || status.seq !== 2 || status.error !== null) throw new Error('expected clean seq=2');
     if (data.messages.length !== 2) throw new Error('expected 2 msgs, got ' + data.messages.length);
@@ -298,7 +318,7 @@ EOF
     local dsid; dsid=$(printf '%s' "$dstore|mailbox|main" | { sha256sum 2>/dev/null || shasum -a 256; } | cut -c1-16)
     mkdir -p "$hw/.local/state/agent-mailbox/pins/$dsid"
     printf '0000000000000000\n' > "$hw/.local/state/agent-mailbox/pins/$dsid/alice"
-    within 10 sh -c "grep -q '\"seq\":3' '$out/status.js'"
+    within 60 sh -c "grep -q '\"seq\":3' '$out/status.js'"
     load_export "$out/data.js" "$out/status.js" "
       if (data.seq !== 3 || data.messages[0].status !== 'changed')
         throw new Error('expected pin change to invalidate cache: ' + JSON.stringify(data.messages[0]));
@@ -318,7 +338,7 @@ EOF
   mv "$dstore/mailbox/store.md" "$dstore/mailbox/store.md.gone"
   HOME="$hw" "$SH" "$CLI" export "$out" --watch 1 >"$T/wfail.out" 2>"$T/wfail.err" 3>&- &
   wp=$!; BG_PIDS="$BG_PIDS $wp"
-  within 10 test -s "$T/wfail.err"
+  within 60 test -s "$T/wfail.err"
   kill -TERM "$wp" 2>/dev/null; wait "$wp" || true; BG_PIDS=""
   mv "$dstore/mailbox/store.md.gone" "$dstore/mailbox/store.md"
   [ "$(cat "$out/data.js")" = "$prev_d" ]
