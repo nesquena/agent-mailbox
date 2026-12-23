@@ -700,8 +700,8 @@ need_active_me() { active "$ME" && return 0
   die "'$ME' (you) isn't registered in this mailbox: register first (JOIN.md)"; }
 # (names are listed one per line, so a name with a line break in it is skipped. An inbox folder that's there and can't
 # be listed, or a mailbox inbox folder that can't, stops the command, never reads as an empty inbox: the callers run this
-# in $(...), and stop on its status. That's asked of the folder itself, not of find, which also fails when an entry goes
-# between its listing and its look, as a message being consumed may)
+# in $(...), and stop on its status. That's asked of the folder itself; inbox_files asks find too, twice, since it also
+# fails when an entry goes between its listing and its look, as a message being consumed may)
 listable() { [ ! -e "$1" ] || ( CDPATH= cd -P -- "$1" && ls -A >/dev/null ) 2>/dev/null || die "can't list $(rel "$1")"; }
 # known_absent <path>: the path isn't there, and that's known: its folder can be searched (a folder that can be searched
 # but not listed still says whether a name is in it), or isn't there either, as far up as that goes. One whose folder is
@@ -714,12 +714,14 @@ known_absent() { [ ! -e "$1" ] && [ ! -L "$1" ] || return 1; ka_d=$(dirname -- "
 inbox_ok() { no_link "$M/inbox/$1" read
   if [ -d "$M/inbox/$1" ]; then listable "$M/inbox/$1"
   else known_absent "$M/inbox/$1" || die "$(rel "$M/inbox/$1") isn't a folder"; fi; }
+# (find runs from the store, as in adapters/dir.sh: GNU find exits 1, its listing done, when it can't go back to the folder
+# the command was run from, such as another user's)
+inbox_find() { CDPATH= cd -P -- "$AD_DIR" 2>/dev/null &&
+  find "$ROOT/inbox/$1" -maxdepth 1 -type f -name '*.md' ! -name "*$NL*" 2>/dev/null; }
 inbox_files() { inbox_ok "$1"; [ -d "$M/inbox/$1" ] || return 0
   # (retry find once, as adapters/dir.sh does, so a message consumed between readdir and lstat doesn't abort it, while a
   # real failure stops the command rather than reading as an empty inbox)
-  il=$(find "$M/inbox/$1" -maxdepth 1 -type f -name '*.md' ! -name "*$NL*" 2>/dev/null) ||
-    il=$(find "$M/inbox/$1" -maxdepth 1 -type f -name '*.md' ! -name "*$NL*" 2>/dev/null) ||
-    die "can't list $(rel "$M/inbox/$1")"
+  il=$(inbox_find "$1") || il=$(inbox_find "$1") || die "can't list $(rel "$M/inbox/$1")"
   # (asked again after find: a folder that can't be listed by then gave find nothing. ceiling: one that changes after
   # this second look, as find's listing is used, isn't seen)
   listable "$M/inbox/$1"
@@ -2206,7 +2208,7 @@ watch)
   check() { files=$(ad_peek "$ROOT/inbox/$ME") || return 1
             lat=$(later_read | tr '\n' ' ')
             printf '%s\n' "$files" | while IFS= read -r p; do
-              b=$(basename "$p"); matches "$MSG_RE" "$b" || continue
+              b=$(basename "$p"); matches "$MSG_RE" "$b"; case $? in (0) ;; (1) continue ;; (*) exit 1 ;; esac
               case " $except $lat " in (*" $b "*) ;; (*) echo "$p" ;; esac; done; }
   polled=0
   inbox_ok "$ME"; last=$(ad_poll "$ROOT/inbox/$ME" 2>/dev/null) && [ -n "$last" ] && polled=1 || last=""

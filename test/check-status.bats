@@ -50,10 +50,11 @@ EOF
 #!/bin/sh
 case "\${1:-}" in (*/.ssh|*/.ssh/.)
   case "$mode" in
-    (first) echo first >> "$hit"; kill -KILL \$\$ ;;
+    (first)
+      for a in "\$@"; do case "\$a" in (-path) echo first >> "$hit"; kill -KILL \$\$ ;; esac; done ;;
     (second)
       for a in "\$@"; do case "\$a" in (-path) exec "$REAL_FIND" "\$@" ;; esac; done
-      echo second >> "$hit"; kill -KILL \$\$ ;;
+      echo second >> "$hit"; exit 127 ;;
   esac ;;
 esac
 exec "$REAL_FIND" "\$@"
@@ -91,6 +92,15 @@ EOF
   expect 1 "couldn't be updated with the key" \
     env PATH="$shims:$PATH" HOME="$T/home-carol" AGENT_MAILBOX_NAME= "$SH" "$CLI" register --kind worker --about "agent carol" --key "$T/carol-key.pub"
   [ -s "$hit" ] || { echo "stand-in grep -v was not reached" >&2; return 1; }
+  [ "$(cat "$cfg")" = "$before" ] || { printf 'config changed:\n%s\n' "$(cat "$cfg")" >&2; return 1; }
+  # (and when the config, readable at the start, can't be read again to be updated)
+  rm -f "$shims/grep" "$hit"
+  printf '#!/bin/sh\ncase "$*" in (*/config) echo x >> "%s"; [ "$(wc -l < "%s")" -lt 2 ] || exit 1 ;; esac\nexec "%s" "$@"\n' \
+    "$hit" "$hit" "$(command -v cat)" > "$shims/cat"
+  chmod +x "$shims/cat"
+  expect 1 "couldn't be updated with the key" \
+    env PATH="$shims:$PATH" HOME="$T/home-carol" AGENT_MAILBOX_NAME= "$SH" "$CLI" register --kind worker --about "agent carol" --key "$T/carol-key.pub"
+  [ "$(wc -l < "$hit")" -ge 2 ] || { echo "the config wasn't read a second time" >&2; return 1; }
   [ "$(cat "$cfg")" = "$before" ] || { printf 'config changed:\n%s\n' "$(cat "$cfg")" >&2; return 1; }
   [ ! -e "$T/store/mailbox/agents/carol.md" ] || { echo "carol record was left in the store" >&2; return 1; }
   [ ! -e "$T/store/mailbox/inbox/carol" ] || { echo "carol inbox was left in the store" >&2; return 1; }
@@ -138,6 +148,15 @@ EOF
   expect 0 "^$m1$" as alice later
   rm -f "$shims/sed"
 
+  # the same when the marks can't be compared with the inbox
+  printf '#!/bin/sh\n[ "$1" != -qxF ] || { echo grep >> "%s"; exit 2; }\nexec "%s" "$@"\n' "$hit" "$REAL_GREP" > "$shims/grep"
+  chmod +x "$shims/grep"
+  rm -f "$hit"
+  expect 0 "$m1" env PATH="$shims:$PATH" HOME="$T/home-alice" AGENT_MAILBOX_NAME= "$SH" "$CLI" list
+  [ -s "$hit" ] || { echo "stand-in grep for later_prune was not reached" >&2; return 1; }
+  expect 0 "^$m1$" as alice later
+  rm -f "$shims/grep"
+
   as alice consume "$m1" "$m2" >/dev/null
 }
 
@@ -181,19 +200,42 @@ EOF
   [ -s "$hit" ] || { echo "one-time stand-in find was not reached" >&2; return 1; }
   rm -f "$shims/find"
 
-  # failing sort in inbox_files stops update --status retired too
-  cat > "$shims/sort" <<EOF
-#!/bin/sh
-echo sort >> "$hit"
-exit 2
-EOF
-  chmod +x "$shims/sort"
-  rm -f "$hit"
-  expect 1 "can't list mailbox/inbox/alice" \
-    env PATH="$shims:$PATH" HOME="$T/home-alice" AGENT_MAILBOX_NAME= "$SH" "$CLI" update --status retired
-  [ -s "$hit" ] || { echo "stand-in sort was not reached" >&2; return 1; }
-  grep -qx 'status: active' "$T/store/mailbox/agents/alice.md" || { echo "alice was retired despite failed sort" >&2; return 1; }
-  rm -f "$shims/sort"
+  # each step after find stops update --status retired too
+  local tool when real
+  for tool in 'sort|1|1' 'grep|$1|-E' 'sed|$1|s#.*/##' 'sed|$1$2|-ns#.*/##p'; do
+    when=${tool#*|}; tool=${tool%%|*}; real=$(command -v "$tool")
+    printf '#!/bin/sh\n[ "%s" != "%s" ] || { echo hit >> "%s"; exit 2; }\nexec "%s" "$@"\n' \
+      "${when%%|*}" "${when#*|}" "$hit" "$real" > "$shims/$tool"
+    chmod +x "$shims/$tool"
+    rm -f "$hit"
+    expect 1 "can't list mailbox/inbox/alice" \
+      env PATH="$shims:$PATH" HOME="$T/home-alice" AGENT_MAILBOX_NAME= "$SH" "$CLI" update --status retired
+    [ -s "$hit" ] || { echo "stand-in $tool ($when) was not reached" >&2; return 1; }
+    grep -qx 'status: active' "$T/store/mailbox/agents/alice.md" || { echo "alice was retired despite failed $tool ($when)" >&2; return 1; }
+    rm -f "$shims/$tool"
+  done
 
   as alice consume "$m1" >/dev/null
+}
+
+@test "an inbox is listed from a current folder that can't be entered" {
+  [ "$(id -u)" -ne 0 ] || skip "root can enter any folder"
+  as bob send alice cwd1 "$T/body.md" >/dev/null
+  mkdir "$T/closed"
+  ( cd "$T/closed" && chmod 000 . && expect 0 "-bob-cwd1[.]md$" as alice list ) || { chmod 700 "$T/closed"; return 1; }
+  chmod 700 "$T/closed"
+  as alice consume "$(as alice list | head -n 1)" >/dev/null
+}
+
+@test "watch doesn't say there's no mail when it can't check the messages' names" {
+  local shims="$T/s-watch" hit="$T/s-watch.hit"
+  mkdir -p "$shims"
+  as bob send alice wat1 "$T/body.md" >/dev/null
+  printf '#!/bin/sh\ncase "$*" in (-Eq*.md*) echo hit >> "%s"; exit 2 ;; esac\nexec "%s" "$@"\n' "$hit" "$REAL_GREP" > "$shims/grep"
+  chmod +x "$shims/grep"
+  # (it retries first: ten tries in a row, one a second here)
+  expect 1 "can't read the store .10 tries in a row" \
+    env PATH="$shims:$PATH" HOME="$T/home-alice" AGENT_MAILBOX_NAME= "$SH" "$CLI" watch 1 40
+  [ -s "$hit" ] || { echo "stand-in grep was not reached" >&2; return 1; }
+  as alice consume "$(as alice list | head -n 1)" >/dev/null
 }
