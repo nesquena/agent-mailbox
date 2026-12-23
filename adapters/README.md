@@ -15,7 +15,7 @@ An adapter is a POSIX sh file, `adapters/<name>.sh`, that the CLI sources. It se
 configured address), `ROOT` (the mailbox's path inside the store), `BRANCH`, `STATE` (a private directory it may use),
 `STORE_ID` (a short hash of the store, root and branch), `ME` (the agent's name, possibly empty), `CAP` (a sed script
 for `clean "$CAP"` that caps output lines at 200 bytes with `...`), `NAME_RE` (the extended regular expression for a
-valid agent name), `NL` (a single newline character), `AD_CREATE` (set only around `ad_open` during `init`: an adapter
+valid agent name), `NL` (a single newline character), `CR` (a carriage return), `TAB` (a horizontal tab), `AD_CREATE` (set only around `ad_open` during `init`: an adapter
 whose `AD_DIR` is the store itself creates the store folder only when `AD_CREATE` is set and fails otherwise; an
 adapter that mirrors the store to a local cache or clone ignores it), `AD_INIT` (set only while `init` publishes its
 own first commit: the git adapter drops that commit when another agent's init has taken the folder meanwhile; an
@@ -24,8 +24,10 @@ during a leftover publish still exits 130 instead of 4). It can call these CLI f
 stderr and exit 1), `warn` (print a warning to stderr), `clean` (a stdin-to-stdout filter that spells out control
 characters; its optional argument is a sed script such as `"$CAP"`, not text), `field <key> <file>` (read a header
 field from a mailbox file), `matches <ere> <text>` (test whether a single-line string matches an extended regular
-expression), `phys <dir>` (print a directory's canonical physical path), and `word <text>` (shell-quote a value for
-printing in a command). When sourced, it sets `AD_HISTORY`: `full` when `ad_history` lists every version of every file,
+expression), `phys <dir>` (print a directory's canonical physical path), `session_id_read` (print the 16-hex session id
+of this state folder for this store and name, if the folder has one, writing nothing), `session_id_ensure` (the same,
+creating the folder's random id first when there is none), and `word <text>` (shell-quote a value for printing in a
+command). When sourced, it sets `AD_HISTORY`: `full` when `ad_history` lists every version of every file,
 consumed and removed ones included (git), or `current` when it lists only the files there now (dir). Unset counts as
 `current`, and `holds` then warns on stderr that a consumed or deleted hold or release isn't seen, though its verdict
 and exit code stay the same. It may also set `AD_IN_PLACE=1` when writes into `AD_DIR` land directly in the store
@@ -42,6 +44,7 @@ It defines:
 | `ad_peek <dir>` | List the files under `<dir>` in the store's latest state, one path per line, without changing `AD_DIR`. Exit non-zero when the store can't be reached; a `<dir>` that doesn't exist in a store that does lists nothing, unless whether it's there can't be told (the folder above it can't be searched): then exit non-zero too. |
 | `ad_history <dir> [<ERE>]` | Print `<ref> <path>` for every version of every file ever under `<dir>`, oldest first, including removed ones: each time a file was added, rewritten or retyped. It must also list `<ref> <msg>.md` for any commit (or a merge's diff against a parent) that adds, changes or retypes `<msg>.md.sig` without changing `<msg>.md`, while `<msg>.md` exists at `<ref>`, and may omit `*.md.sig` rows themselves (as `git.sh` does). An adapter without history prints the current files, with `-` as the ref. With a pattern, it may leave out an added version with no line matching it, but never a rewritten one. It may list a version once when a later row has the same path, content and `<path>.sig`. Listing more is fine, since the CLI checks each file. If it can't read the history in full, or can't confirm it has the store's latest state, it prints a row `! !` (never just fewer rows), and the CLI's `holds` stops with an error. |
 | `ad_show <ref> <path>` | Print a file's content as of `<ref>`; for `-`, its current content. Exit 1 only when that version has no such file, and 2 (or any status but 0 and 1) when it has one that can't be read or printed, or whether it has one can't be told, so the CLI never takes a file it couldn't read for one that isn't there: `holds` would read a signature it can't read as no signature, and stops on any other status. |
+| `ad_other_session [peek]` | Optional (the CLI supplies a default returning 1). Print `<session-id> <epoch>` lines, newest first, for other state folders that recently wrote under `$ME`, after this one's own newest commit, and none when this one has never written (reading the store's latest peeked ref when `peek` is passed, or the synced ref otherwise), and exit 0 when at least one is found or 1 otherwise. Must not write to `$STATE`. Implemented by `git.sh` via the `Agent-Mailbox-Session:` commit trailer. |
 
 The CLI writes every file to a temporary name, then moves it into place, inside `AD_DIR`, before calling `ad_commit`:
 a rename, or for a new message a hard link, so that where the file system supports hard links, it never replaces a
