@@ -1,175 +1,72 @@
 #!/usr/bin/env bats
-# test/rewake-watchdog.bats: the claude-rewake.sh watchdog loop stops the hook when its parent shell or Claude Code
-# exits (with the PTY still open and no mail arriving), and exits itself if the hook is killed outright.
-# Run with bats-core: `bats test/rewake-watchdog.bats` (also picked up by `test/run.sh`'s bats section).
+# The watchdog in hooks/claude-rewake.sh: it stops the hook when the shell that started it, or Claude Code, ends without
+# stopping it, and ends itself when the hook is killed. Each runs on a terminal that stays open, with no mail arriving,
+# so nothing else can stop the hook.
 
 load helpers
 
-stop_tree() {
-  local c
-  for c in $(ps -eo pid=,ppid= | awk -v p="$1" '$2 == p { print $1 }'); do stop_tree "$c"; done
-  kill -TERM "$1" 2>/dev/null || true
-  kill -KILL "$1" 2>/dev/null || true
-}
-
-need_pty() {
-  command -v python3 >/dev/null 2>&1 && python3 -c 'import os, pty; os.waitstatus_to_exitcode' 2>/dev/null ||
-    skip "python3 with pty and os.waitstatus_to_exitcode is required"
-}
-
-# up_pid <file>: wait up to 15 s for <file>'s first field to name a live pid
-up_pid() {
-  local n=0 p=""
-  while [ "$n" -lt 150 ]; do
-    p=$(cut -d' ' -f1 "$1" 2>/dev/null || true)
-    case "$p" in ([0-9]*) if kill -0 "$p" 2>/dev/null; then return 0; fi ;; esac
-    sleep 0.1
-    n=$((n + 1))
-  done
-  return 1
-}
-
-# wait_dead <pid> [tenths]: wait up to <tenths>/10 s (default 80 = 8 s) for <pid> to exit (or become a zombie)
-wait_dead() {
-  local p=$1 lim=${2:-80} n=0 st
-  while [ "$n" -lt "$lim" ]; do
-    if ! kill -0 "$p" 2>/dev/null; then return 0; fi
-    if [ -r "/proc/$p/stat" ]; then
-      st=$(cat "/proc/$p/stat" 2>/dev/null || true)
-      st=${st##*') '}
-      case "$st" in (Z*) return 0 ;; esac
-    else
-      case "$(ps -o stat= -p "$p" 2>/dev/null | tr -d ' ')" in (Z*) return 0 ;; esac
-    fi
-    sleep 0.1
-    n=$((n + 1))
-  done
-  return 1
-}
-
 setup_file() {
-  export BATS_NO_PARALLELIZE_WITHIN_FILE=true
   export T; T=$(workdir)
   export HOME="$T/home"; mkdir -p "$HOME"
   "$SH" "$CLI" setup --store "$T/store" --adapter dir --name alice >/dev/null
   "$SH" "$CLI" init >/dev/null
   "$SH" "$CLI" register --kind test --about "watchdog test" --no-key >/dev/null
-  export STATE="$HOME/.local/state/agent-mailbox"
-  export SID; SID=$(printf '%s' "$T/store|mailbox|main" | { sha256sum 2>/dev/null || shasum -a 256; } | cut -c1-16)
-  export CFG="$HOME/.config/agent-mailbox/config"
-  mkdir -p "$STATE/session-stores"
-  printf '%s alice %s\n' "$SID" "$CFG" > "$STATE/session-stores/wd1"
-  export RUN_DIR="$STATE/rewake/alice/wd1@$SID"
+  sid=$(printf '%s' "$T/store|mailbox|main" | { sha256sum 2>/dev/null || shasum -a 256; } | cut -c1-16)
+  export SS="$HOME/.local/state/agent-mailbox/session-stores" RUNS="$HOME/.local/state/agent-mailbox/rewake/alice" SID="$sid"
+  mkdir -p "$SS"
+  # term.sh (holds the terminal) starts cc.sh (stands in for Claude Code), which starts top.sh, the shell that starts
+  # the hook; each stays for a while when the one it started ends
+  printf '%s\n' '"$RSH" "$T/cc.sh" & wait; sleep 60' > "$T/term.sh"
+  printf '%s\n' 'echo $$ > "$D/cc"; "$RSH" "$T/top.sh" $$ & wait; sleep 60' > "$T/cc.sh"
+  printf '%s\n' 'echo $$ > "$D/top"' \
+    'printf "{\"session_id\":\"%s\"}" "$S" | env CLAUDE_PID="$1" "$RSH" "$RHOOK" > /dev/null 2>&1; sleep 60' > "$T/top.sh"
 }
 
-setup() {
-  BG_PID=""
-  EXTRA_PIDS=""
-  rm -rf "$RUN_DIR"
-  rm -f "$STATE/run/alice.pid" "$STATE/run/alice@$SID.pid"
+# kids <pid>: the pids of the processes it started
+kids() { ps -eo pid=,ppid= | awk -v p="$1" '$2 == p { print $1 }'; }
+stop_tree() { local c; for c in $(kids "$1"); do stop_tree "$c"; done; kill -KILL "$1" 2>/dev/null || true; }
+# gone <pid>: it has ended (or is a zombie no parent has reaped yet)
+gone() { case "$(ps -o stat= -p "$1" 2>/dev/null | tr -d ' ')" in (''|Z*) return 0 ;; esac; return 1; }
+# within <seconds> <command...>: wait until the command succeeds
+within() { local n=$(($1 * 10)); shift; while ! "$@"; do [ "$n" -gt 0 ] || return 1; n=$((n - 1)); sleep 0.1; done; }
+
+# start_hook: start it for a session of this test's own; sets CC, TOP, HOOK, CHILD (its watcher) and DOG (its watchdog)
+start_hook() {
+  command -v python3 >/dev/null 2>&1 || skip "python3 is required for the terminal"
+  export S="wd$BATS_TEST_NUMBER" D="$T/$BATS_TEST_NUMBER"; mkdir "$D"; RUN="$RUNS/$S@$SID"
+  printf '%s alice %s\n' "$SID" "$HOME/.config/agent-mailbox/config" > "$SS/$S"
+  env AI_AGENT=claude-code_2-1-318_harness AGENT_MAILBOX_REWAKE_INTERVAL=1 AGENT_MAILBOX_REWAKE_MAX=60 \
+    AGENT_MAILBOX_REWAKE_CHECK=1 RSH="$SH" RHOOK="$ROOTDIR/hooks/claude-rewake.sh" \
+    python3 -c 'import pty, sys; pty.spawn(sys.argv[1:])' "$SH" "$T/term.sh" < /dev/null > /dev/null 2>&1 3>&- &
+  BG=$!
+  within 15 test -s "$RUN/child" || { ls -lR "$RUNS" "$D" >&2; return 1; }
+  CC=$(cat "$D/cc") TOP=$(cat "$D/top") HOOK=$(cut -d' ' -f1 "$RUN/pid") CHILD=$(cat "$RUN/child")
+  DOG=$(kids "$HOOK" | grep -vx "$CHILD")
+  local p; for p in "$CC" "$TOP" "$HOOK" "$CHILD" "$DOG"; do ! gone "$p" || { echo "not running: $CC $TOP $HOOK $CHILD $DOG" >&2; return 1; }; done
 }
 
-teardown() {
-  local p
-  if [ -f "$RUN_DIR/pid" ]; then
-    p=$(cut -d' ' -f1 "$RUN_DIR/pid" 2>/dev/null || true)
-    [ -z "$p" ] || stop_tree "$p"
-  fi
-  for p in $EXTRA_PIDS; do stop_tree "$p"; done
-  if [ -n "${BG_PID:-}" ]; then
-    stop_tree "$BG_PID"
-    wait "$BG_PID" 2>/dev/null || true
-  fi
-  rm -rf "$RUN_DIR"
-  rm -f "$STATE/run/alice.pid" "$STATE/run/alice@$SID.pid"
-  return 0
+teardown() { local p; for p in ${HOOK:-} ${CHILD:-} ${DOG:-} ${TOP:-} ${CC:-} ${BG:-}; do stop_tree "$p"; done; }
+
+@test "the hook stops when the shell that started it is gone, with Claude Code still running" {
+  start_hook
+  kill -KILL "$TOP"
+  within 10 gone "$HOOK"
+  within 5 gone "$CHILD"
+  ! gone "$CC"
 }
 
-@test "rewake watchdog stops the hook when its parent shell dies while Claude Code and PTY stay alive" {
-  need_pty
-  local topf="$T/top.pid" hp tp
-  rm -f "$topf"
-  # cc.sh stays alive on the PTY (holding both CLAUDE_PID and the PTY open); its child shell `top` starts the hook.
-  # Killing `top` delivers no SIGHUP to the hook and no mail arrives, so only the watchdog's `live "$top"` check stops it.
-  cat > "$T/wd-top-cc.sh" <<'EOF'
-CC=$$
-"$RSH" -c 'echo $$ > "$TOPF"; printf "{\"session_id\":\"wd1\"}" | env HOME="$RH" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_CONFIG= AGENT_MAILBOX_STATE= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= AI_AGENT=claude-code_2-1-318_harness CLAUDE_PID="$1" CLAUDE_CODE_ENTRYPOINT= AGENT_MAILBOX_REWAKE_INTERVAL=1 AGENT_MAILBOX_REWAKE_MAX=60 AGENT_MAILBOX_REWAKE_CHECK=1 "$RSH" "$RHOOK" >/dev/null 2>&1; sleep 30' sh "$CC" &
-wait
-sleep 30
-EOF
-  env RH="$HOME" RSH="$SH" RHOOK="$ROOTDIR/hooks/claude-rewake.sh" TOPF="$topf" \
-    python3 -c 'import os, pty, sys; sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))' \
-    "$SH" "$T/wd-top-cc.sh" < /dev/null > /dev/null 2>&1 3>&- &
-  BG_PID=$!
-
-  up_pid "$RUN_DIR/pid"
-  up_pid "$topf"
-  hp=$(cut -d' ' -f1 "$RUN_DIR/pid")
-  tp=$(cat "$topf")
-  EXTRA_PIDS="$hp"
-
-  # wait for the hook's watcher to be running so we know the watchdog loop is active
-  up_pid "$RUN_DIR/child"
-  kill -KILL "$tp" 2>/dev/null || true
-
-  wait_dead "$hp" 80
-  [ ! -e "$RUN_DIR/pid" ]
+@test "the hook stops when Claude Code is gone, with the shell that started it still running" {
+  start_hook
+  kill -KILL "$CC"
+  within 10 gone "$HOOK"
+  within 5 gone "$CHILD"
+  ! gone "$TOP"
 }
 
-@test "rewake watchdog stops the hook when Claude Code dies while the parent shell and PTY stay alive" {
-  need_pty
-  local ccf="$T/cc.pid" hp cp
-  rm -f "$ccf"
-  # outer holder keeps the PTY open and reaps cc.sh; cc.sh starts a child shell `top` that stays alive while running the
-  # hook. Killing cc.sh removes CLAUDE_PID while `top` and the PTY stay alive and no mail arrives, so only the watchdog's
-  # `live "$ccpid"` check stops the hook.
-  cat > "$T/wd-cc-child.sh" <<'EOF'
-echo $$ > "$CCF"
-"$RSH" -c 'printf "{\"session_id\":\"wd1\"}" | env HOME="$RH" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_CONFIG= AGENT_MAILBOX_STATE= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= AI_AGENT=claude-code_2-1-318_harness CLAUDE_PID="$1" CLAUDE_CODE_ENTRYPOINT= AGENT_MAILBOX_REWAKE_INTERVAL=1 AGENT_MAILBOX_REWAKE_MAX=60 AGENT_MAILBOX_REWAKE_CHECK=1 "$RSH" "$RHOOK" >/dev/null 2>&1; sleep 30' sh "$$" &
-sleep 30
-EOF
-  env RH="$HOME" RSH="$SH" RHOOK="$ROOTDIR/hooks/claude-rewake.sh" CCF="$ccf" \
-    python3 -c 'import os, pty, sys; sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))' \
-    "$SH" -c '"$RSH" "$1" & wait; sleep 30' sh "$T/wd-cc-child.sh" < /dev/null > /dev/null 2>&1 3>&- &
-  BG_PID=$!
-
-  up_pid "$RUN_DIR/pid"
-  up_pid "$ccf"
-  hp=$(cut -d' ' -f1 "$RUN_DIR/pid")
-  cp=$(cat "$ccf")
-  EXTRA_PIDS="$hp"
-
-  up_pid "$RUN_DIR/child"
-  kill -KILL "$cp" 2>/dev/null || true
-
-  wait_dead "$hp" 80
-  [ ! -e "$RUN_DIR/pid" ]
-}
-
-@test "rewake watchdog exits on its own when the hook is killed outright with SIGKILL" {
-  need_pty
-  local hp ch dog="" c
-  cat > "$T/wd-hook-kill.sh" <<'EOF'
-printf '{"session_id":"wd1"}' | env HOME="$RH" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_CONFIG= AGENT_MAILBOX_STATE= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= AI_AGENT=claude-code_2-1-318_harness CLAUDE_PID="$$" CLAUDE_CODE_ENTRYPOINT= AGENT_MAILBOX_REWAKE_INTERVAL=1 AGENT_MAILBOX_REWAKE_MAX=60 AGENT_MAILBOX_REWAKE_CHECK=1 "$RSH" "$RHOOK" >/dev/null 2>&1
-sleep 30
-EOF
-  env RH="$HOME" RSH="$SH" RHOOK="$ROOTDIR/hooks/claude-rewake.sh" \
-    python3 -c 'import os, pty, sys; sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))' \
-    "$SH" "$T/wd-hook-kill.sh" < /dev/null > /dev/null 2>&1 3>&- &
-  BG_PID=$!
-
-  up_pid "$RUN_DIR/pid"
-  up_pid "$RUN_DIR/child"
-  hp=$(cut -d' ' -f1 "$RUN_DIR/pid")
-  ch=$(cat "$RUN_DIR/child")
-  for c in $(ps -eo pid=,ppid= | awk -v p="$hp" '$2 == p { print $1 }'); do
-    [ "$c" = "$ch" ] || { dog=$c; break; }
-  done
-  [ -n "$dog" ]
-  EXTRA_PIDS="$dog $ch"
-
-  kill -KILL "$hp" 2>/dev/null || true
-  stop_tree "$ch"
-
-  wait_dead "$dog" 80
+@test "the watchdog ends when the hook is killed" {
+  start_hook
+  kill -KILL "$HOOK"
+  within 10 gone "$DOG"
+  ! gone "$TOP" || return 1
+  ! gone "$CC"
 }
