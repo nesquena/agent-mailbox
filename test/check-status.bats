@@ -39,7 +39,7 @@ EOF
   [ -z "$(ls "$T/store/mailbox/inbox/bob"/*.md 2>/dev/null)" ] || { echo "send wrote mail despite failed check" >&2; return 1; }
 }
 
-@test "send stops when it can't list links in a checked folder" {
+@test "send stops when it can't run the check for links in a protected folder" {
   local shims="$T/s-find" hit="$T/s-find.hit" mode
   mkdir -p "$shims" "$T/home-alice/.ssh" "$T/target"
   printf 'linked text\n' > "$T/target/note.txt"
@@ -50,10 +50,10 @@ EOF
 #!/bin/sh
 case "\${1:-}" in (*/.ssh|*/.ssh/.)
   case "$mode" in
-    (first) echo first >> "$hit"; exit 1 ;;
+    (first) echo first >> "$hit"; kill -KILL \$\$ ;;
     (second)
       for a in "\$@"; do case "\$a" in (-path) exec "$REAL_FIND" "\$@" ;; esac; done
-      echo second >> "$hit"; exit 1 ;;
+      echo second >> "$hit"; kill -KILL \$\$ ;;
   esac ;;
 esac
 exec "$REAL_FIND" "\$@"
@@ -65,6 +65,12 @@ EOF
     [ -s "$hit" ] || { echo "stand-in find ($mode) was not reached" >&2; return 1; }
     [ -z "$(ls "$T/store/mailbox/inbox/bob"/*.md 2>/dev/null)" ] || { echo "send wrote mail despite failed find ($mode)" >&2; return 1; }
   done
+  # (a find that lists what it could and exits 1, as when a folder there can't be read, doesn't stop an ordinary send)
+  printf '#!/bin/sh\n"%s" "$@"\ncase "$1" in (*/.ssh|*/.ssh/.) echo partial >> "%s"; exit 1 ;; esac\n' "$REAL_FIND" "$hit" > "$shims/find"
+  rm -f "$hit"
+  expect 0 "^sent " env PATH="$shims:$PATH" HOME="$T/home-alice" AGENT_MAILBOX_NAME= "$SH" "$CLI" send bob check-partial "$T/body.md"
+  [ -s "$hit" ] || { echo "stand-in find (partial) was not reached" >&2; return 1; }
+  expect 1 "refusing to send" env PATH="$shims:$PATH" HOME="$T/home-alice" AGENT_MAILBOX_NAME= "$SH" "$CLI" send bob check-listed "$T/target/note.txt"
   rm -f "$T/home-alice/.ssh/note-link"
 }
 

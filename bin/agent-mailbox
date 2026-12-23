@@ -724,7 +724,7 @@ inbox_files() { inbox_ok "$1"; [ -d "$M/inbox/$1" ] || return 0
   ib_m=$(printf '%s\n' "$ib_b" | grep -E -- "$MSG_RE"); ib_r=$?
   case $ib_r in (0) ;; (1) return 0 ;; (*) die "can't list $(rel "$M/inbox/$1")" ;; esac
   ib_s=$(printf '%s\n' "$ib_m" | sort) || die "can't list $(rel "$M/inbox/$1")"
-  printf '%s\n' "$ib_s" | while IFS= read -r b; do [ -n "$b" ] && printf '%s/%s\n' "$M/inbox/$1" "$b"; done; }
+  printf '%s\n' "$ib_s" | while IFS= read -r b; do printf '%s/%s\n' "$M/inbox/$1" "$b"; done; }
 # in_inbox <listing> <name>: 0 when <name> appears verbatim in <listing> (from inbox_files "$ME")
 in_inbox() { case "$NL$1$NL" in (*"$NL$M/inbox/$ME/$2$NL"*) return 0 ;; (*) return 1 ;; esac; }
 # no_link <path> [<verb>]: refuse to write (or read) at or under <path> when any part of it below the store's own
@@ -847,17 +847,14 @@ secret_file() {
     # protected folder itself (~ or /) is skipped, since every file under it would be refused; and only links kept in
     # those folders count, not a link inside the folder one leads to, when its own target is named directly
     [ "$SF" != "$STATE" ] || continue
-    # (a folder hidden from reads, such as ~/.ssh under a sandbox, has no links this run can list; skip it, as a missing
-    # folder is skipped, after the path check above has already refused anything under it)
-    [ -r "$sd" ] || continue
     # (the links are read one per line, so a link whose path holds a line break, in its own name or a folder's on the
-    # way, can't be checked: refuse, naming the folder; a find failure stops too rather than reading as no links)
-    sf_nl=$(find "$sd" -type l -path "*$NL*" 2>/dev/null) || { SF="?$SF"; return 0; }
+    # way, can't be checked: refuse, naming the folder. A find that couldn't run or was killed, exit 126 or more, stops
+    # too; one that couldn't read a folder there, or met a socket just removed, exits 1 and lists the rest)
+    sf_nl=$(find "$sd" -type l -path "*$NL*" 2>/dev/null); [ $? -lt 126 ] || { SF="?$SF"; return 0; }
     [ -z "$sf_nl" ] || { SF="!$SF"; return 0; }
     # (a link whose target is the body itself, as a file, by another name, a hard link say, counts by the body's own path)
-    sf_fl=$(find "$sd" -type l 2>/dev/null) || { SF="?$SF"; return 0; }
-    lts=""
-    [ -z "$sf_fl" ] || lts=$(printf '%s\n' "$sf_fl" | while IFS= read -r l; do
+    sf_fl=$(find "$sd" -type l 2>/dev/null); [ $? -lt 126 ] || { SF="?$SF"; return 0; }
+    lts=$(printf '%s\n' "$sf_fl" | while IFS= read -r l; do
       [ -n "$l" ] || continue
       if [ -d "$l" ]; then phys "$l"; elif [ "$1" -ef "$l" ] || [ "$bf" -ef "$l" ]; then printf '%s\n' "$bf"; else real "$l"; fi; done)
     while IFS= read -r lt; do

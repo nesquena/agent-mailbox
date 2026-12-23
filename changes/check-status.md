@@ -1,1 +1,0 @@
-- **Commands now stop when a helper check (`grep`, `find`, `sed`, `sort`) fails before writing, sending, updating config, or pruning `later` marks.** Before, a failing check could read as an empty result and let `send`, `register --key`, `update --status retired`, `list`, or `later` go ahead with an empty or cut-off answer.
