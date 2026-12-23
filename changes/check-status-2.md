@@ -1,0 +1,1 @@
+- **`sent`, `read`, `later --undo`, and `doctor` now stop or warn when a helper check (`sort`, `sed`, `grep`, or inbox listing) fails.** Before, a failing check could make `sent` report no mail, `read` print a message with an empty body, `later --undo` treat a `grep` error as an unmarked message, or `doctor` stay silent when it could not list the inbox.
