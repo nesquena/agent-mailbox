@@ -11450,7 +11450,7 @@ EOF
   expect "and dw2's unsigned-consumed message is gone under group TERM" 3 "no mail for dw2" as dw2 list
   # 4k. consume under group TERM, INT and HUP at three mid- and post-loop points: .sig rm (after 1st .md is unlinked),
   # 2nd message's .md rm (after 1st message is gone), and later_drop's rm (after the removal loop); the shim removes
-  # the pid file only after kill succeeds, so a pid file left behind means no signal was sent
+  # the pid file only after kill succeeds, so a pid file left behind means no signal was sent or the signal killed this stand-in too
   cat > "$T/rmpg-con/rm" <<EOF
 #!/bin/sh
 for a in "\$@"; do
@@ -11548,9 +11548,10 @@ EOF
 chmod +x "$T/rmbin-con/rm"
 _dpid_perl=""
 command -v perl >/dev/null 2>&1 && _dpid_perl=1
+_sig_ignored() { "$SH" -c 'trap "exit 99" "$1"; kill -"$1" "$$" 2>/dev/null; exit 0' x "$1"; [ $? -ne 99 ]; }
 for _ks in TERM INT HUP; do
-  if [ "$_ks" != TERM ] && [ -z "$_dpid_perl" ]; then
-    sk "dir: PID-only $_ks consume signal checks (no perl to reset inherited signal disposition)"
+  if [ "$_ks" != TERM ] && [ -z "$_dpid_perl" ] && _sig_ignored "$_ks"; then
+    sk "dir: PID-only $_ks consume signal checks ($_ks is ignored and no perl to reset it)"
     continue
   fi
   case "$_ks" in (TERM) _kl=term ;; (INT) _kl=int ;; (HUP) _kl=hup ;; esac
@@ -11674,12 +11675,13 @@ T="$W/onewatch"; mkdir -p "$T/store" "$T/store2"
 as wa1 setup --store "$T/store" --adapter dir --name wa1 >/dev/null; as wa1 init >/dev/null
 as wa1 register --kind t --about t --no-key >/dev/null 2>&1
 R="$W/home-wa1/.local/state/agent-mailbox/run"
-# wpid <job>: wp is the pid a watcher wrote to the name's pid file, once it has (up to 60 s, or until its job has
-# ended: run in this shell, not in $(...), whose subshell can't reap the job, so an ended one would still answer
-# kill -0); stopw <pid>: stop it, and wait (every watcher here has a short max: a stopped watcher waits out its current
-# sleep before it exits)
-wpid() { i=0; while [ ! -s "$R/wa1.pid" ] && kill -0 "$1" 2>/dev/null && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done
-  wp=$(cut -d' ' -f1 "$R/wa1.pid" 2>/dev/null); }
+# wpid <job>: wp is the pid a watcher wrote to both pid files (wa1.pid and wa1@$ws.pid), once it has (up to 60 s, or
+# until its job has ended: run in this shell, not in $(...), whose subshell can't reap the job, so an ended one would
+# still answer kill -0); stopw <pid>: stop it, and wait (every watcher here has a short max: a stopped watcher waits
+# out its current sleep before it exits)
+wpid() { i=0; while wp=$(cut -d' ' -f1 "$R/wa1.pid" 2>/dev/null) ws=$(cut -d' ' -f3 "$R/wa1.pid" 2>/dev/null)
+    { [ -z "$wp" ] || [ -z "$ws" ] || [ "$(cut -d' ' -f1 "$R/wa1@$ws.pid" 2>/dev/null)" != "$wp" ]; } &&
+      kill -0 "$1" 2>/dev/null && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done; }
 # took <job> <pid>: the same once a watcher other than <pid> has written both pid files: the name's, then the one for the
 # name on this store ($sid), so a check that reads the second right after the first changed could come too early
 took() { i=0; while wp=$(cut -d' ' -f1 "$R/wa1.pid" 2>/dev/null)
@@ -11817,12 +11819,18 @@ tmp8=$(find "$R" -name '*.tmp.*' ! -name ".wa1@$sid.health.tmp.$p7" 2>/dev/null)
   no "stopping a second watcher by TERM while the first runs didn't restore the first" "p7=[$p7] p8=[$p8] l7=[$l7] pid=[$pid8] atpid=[$atpid8] tmp=[$tmp8] doc=[$doc]"
 # same when stopped by INT (run watch in the foreground — and with perl restoring SIG_DFL when available — so `&` in a
 # non-interactive shell doesn't leave INT ignored; re-seed W1's pid files only if the TERM check above failed and left
-# them missing, so INT is still tested on its own)
+# them missing, so INT is still tested on its own). One INT must do, but under bash it's sent again each second: bash 3.2
+# and 5.2 now and then lose a trapped signal that comes as they start a command. Bash 5.2 can also, very rarely, spin on
+# one for good, so a watcher still there after 30 s is killed: the check fails rather than hangs
 [ -s "$R/wa1.pid" ] || { printf '%s\n' "$l7" > "$R/wa1.pid"; printf '%s\n' "$l7" > "$R/wa1@$sid.pid"; }
 rm -f "$T/p9"
-( i=0; while i_p=$(cut -d' ' -f1 "$R/wa1.pid" 2>/dev/null); [ -z "$i_p" ] || [ "$i_p" = "$p7" ]; do
+( i=0; while i_p=$(cut -d' ' -f1 "$R/wa1.pid" 2>/dev/null)
+    [ -z "$i_p" ] || [ "$i_p" = "$p7" ] || [ "$(cut -d' ' -f1 "$R/wa1@$sid.pid" 2>/dev/null)" != "$i_p" ]; do
     [ $i -lt 600 ] || exit 1; sleep 0.1; i=$((i+1)); done
-  echo "$i_p" > "$T/p9"; kill -INT "$i_p" 2>/dev/null ) & j9=$!
+  echo "$i_p" > "$T/p9"; i=0 i_s=INT
+  while kill -"$i_s" "$i_p" 2>/dev/null && [ $i -lt 30 ]; do
+    sleep 1; i=$((i+1)); [ -n "$("$SH" -c 'echo "${BASH_VERSION:-}"')" ] || i_s=0; done
+  [ $i -lt 30 ] || kill -KILL "$i_p" 2>/dev/null ) & j9=$!
 if command -v perl >/dev/null 2>&1; then
   HOME="$W/home-wa1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
     AGENT_MAILBOX_NAME= perl -e '$SIG{INT}="DEFAULT"; exec @ARGV or exit 127' "$SH" "$CLI" watch 1 60 >/dev/null 2>&1; rc9=$?
@@ -11841,7 +11849,7 @@ tmp9=$(find "$R" -name '*.tmp.*' ! -name ".wa1@$sid.health.tmp.$p7" 2>/dev/null)
   ok "stopping a second watcher by INT while the first runs restores both pid files and doctor reports the first" ||
   no "stopping a second watcher by INT while the first runs didn't restore the first (exit $rc9)" "p7=[$p7] p9=[$p9] l7=[$l7] pid=[$pid9] atpid=[$atpid9] tmp=[$tmp9] doc=[$doc]"
 # if a third watcher takes over before the second exits, the second's exit leaves the third untouched
-[ -s "$R/wa1.pid" ] || { printf '%s\n' "$l7" > "$R/wa1.pid"; printf '%s\n' "$l7" > "$R/wa1@$sid.pid"; }
+[ "$(cat "$R/wa1.pid" 2>/dev/null)" = "$l7" ] || { printf '%s\n' "$l7" > "$R/wa1.pid"; printf '%s\n' "$l7" > "$R/wa1@$sid.pid"; }
 as wa1 watch 1 60 >/dev/null 2>&1 & j10=$!
 took "$j10" "$p7"; p10=$wp
 as wa1 watch 1 60 >/dev/null 2>&1 & j11=$!
@@ -12958,10 +12966,10 @@ else
   out=$(as ub verify "$f" 2>&1); rc=$?
   chmod 700 "$pdir_ub"
   [ "$rc" = 1 ] && [ "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" = 1 ] &&
-    printf '%s\n' "$out" | grep -q "^agent-mailbox: can't record ua's key (" &&
+    printf '%s\n' "$out" | grep -q "^agent-mailbox: can't record ua's key (.*): check that the state folder can be written and searched\$" &&
     ! printf '%s\n' "$out" | grep -Eq "rm:|Permission denied" &&
     ok "keep_pin with an unsearchable pins folder (0600) prints only its own error, no raw rm noise" ||
-    no "keep_pin with 0600 pins folder leaked raw rm output or wrong exit (exit $rc)" "$out"
+    no "keep_pin with 0600 pins folder leaked raw rm output or wrong message/exit (exit $rc)" "$out"
   as ub verify "$f" >/dev/null 2>&1
   # a config that can't be read says so, naming the file, rather than reading as one with nothing set
   chmod 000 "$W/home-ub/.config/agent-mailbox/config"
@@ -13010,6 +13018,36 @@ for dc in - -c; do
     ok "setup --config $dc writes a file with that name" || no "setup --config $dc didn't write it (exit $rc)" "$out"
 done
 rm -rf "$T/dashcfg"
+# register --key with a relative file name starting with a dash (-k.pub) works like ./-k.pub
+mkdir -p "$T/dashkey"
+as ud setup --store "$T/store" --adapter dir --name ud >/dev/null 2>&1
+ssh-keygen -q -t ed25519 -N '' -C ud -f "$T/dashkey/-k"
+out=$(in_dir "$T/dashkey" sh -c 'HOME="$1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= "$2" "$3" register --kind t --about t --key -k.pub </dev/null' sh "$W/home-ud" "$SH" "$CLI" 2>&1); rc=$?
+[ "$rc" = 0 ] && grep -q '^key: ssh-ed25519 ' "$A/ud.md" 2>/dev/null &&
+  ok "register --key -k.pub registers a leading-dash key path" ||
+  no "register --key -k.pub failed (exit $rc)" "$out"
+rm -rf "$A/ud.md" "$A/ud.md.sig" "$I/ud"
+# and one with a passphrase, named by AGENT_MAILBOX_KEY, is read too: with an askpass that gives none, register stops at
+# signing. Before, it read no key there. With the .pub missing, or empty for --key, it stops too, rather than record the
+# agent with no key
+ssh-keygen -q -t ed25519 -N 'a passphrase' -C ud2 -f "$T/dashkey/-p"
+printf '#!/bin/sh\nexit 1\n' > "$T/dashkey/noask"; chmod +x "$T/dashkey/noask"
+as ud2 setup --store "$T/dashstore" --adapter dir --name ud2 >/dev/null 2>&1; mkdir -p "$T/dashstore"; as ud2 init >/dev/null 2>&1
+ud2_reg() { in_dir "$T/dashkey" env HOME="$W/home-ud2" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+  AGENT_MAILBOX_NAME= DISPLAY=:0 SSH_ASKPASS="$T/dashkey/noask" SSH_ASKPASS_REQUIRE=force "$@" </dev/null 2>&1; }
+no_ud2() { [ "$rc" = 1 ] && [ -z "$(find "$T/dashstore" -name 'ud2.md*')" ] && printf '%s\n' "$out" | grep -qF "$1"; }
+out=$(ud2_reg AGENT_MAILBOX_KEY=-p "$SH" "$CLI" register --kind t --about t); rc=$?
+no_ud2 "signing failed with ./-p" && ok "a leading-dash key with a passphrase, named by AGENT_MAILBOX_KEY, is read" ||
+  no "a leading-dash key with a passphrase, named by AGENT_MAILBOX_KEY, wasn't read (exit $rc)" "$out"
+: > "$T/dashkey/-p.pub"
+out=$(ud2_reg "$SH" "$CLI" register --kind t --about t --key ./-p.pub); rc=$?
+no_ud2 "isn't the public half of" && ok "register --key refuses an empty .pub" ||
+  no "register --key with an empty .pub registered the agent, or said something else (exit $rc)" "$out"
+rm -f "$T/dashkey/-p.pub"
+out=$(ud2_reg AGENT_MAILBOX_KEY="$T/dashkey/-p" "$SH" "$CLI" register --kind t --about t); rc=$?
+no_ud2 "can't read the public half of" && ok "register refuses a key whose public half it can't read" ||
+  no "register with a key whose public half it can't read recorded the agent, or said something else (exit $rc)" "$out"
+rm -rf "$T/dashkey" "$T/dashstore"
 chmod -R u+rwX "$T/store" 2>/dev/null
 # in agents / agents --names only, a non-file entry at <name>.md (folder, FIFO, or link to either) is skipped with a
 # warning on stderr so the rest still list, while a dangling link still stops the listing and single-agent commands stop

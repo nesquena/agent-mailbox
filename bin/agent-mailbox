@@ -303,6 +303,8 @@ session_watches() { [ -n "$SESSION" ] || return 1; t="$STATE/session-stores/$SES
   if [ -s "$t" ]; then [ -n "$c" ] && [ "$c" != - ]; else [ "$(session_name)" = "$ME" ]; fi; }
 ME="${AS:-${AGENT_MAILBOX_NAME:-$(session_name || true)}}"; ME="${ME:-$(cfg name)}"
 KEY="${AGENT_MAILBOX_KEY:-$(cfg key)}"; [ -n "$KEY" ] || [ -z "$ME" ] || [ -z "$CONFIG_HOME" ] || KEY="$CONFIG_HOME/keys/$ME"
+# (a key path that starts with - gets a ./, as CONFIG does, so no command reads it as an option)
+case "$KEY" in (-*) KEY=./$KEY ;; esac
 
 # --- helpers -------------------------------------------------------------------------------------------------------
 one_line() { [ "$(printf '%s' "$2" | tr -d '\r\n')" = "$2" ] || die "$1 can't hold a line break${3:+ $3}"; }
@@ -882,7 +884,7 @@ keep_pin() { [ -n "$2" ] || die "can't work out the fingerprint of $3 (is sha256
   kp_t="${1%/*}/.${1##*/}.tmp.$$"; mkdir -p "${1%/*}" 2>/dev/null
   { rm -f "$kp_t" 2>/dev/null && ( trap '' XFSZ; set -C; printf '%s\n' "$2" > "$kp_t" ) >/dev/null 2>&1 && plain "$kp_t" &&
     mv -f "$kp_t" "$1" 2>/dev/null; } ||
-    { rm -f "$kp_t" 2>/dev/null; die "can't record $3 ($1): check that the state folder can be written${4:+; $4}"; }; }
+    { rm -f "$kp_t" 2>/dev/null; die "can't record $3 ($1): check that the state folder can be written and searched${4:+; $4}"; }; }
 # copy_in <to> <what> <command...>: the command's output (a message or its .sig, from the store) into <to>, a file in
 # this run's temp folder in the state folder: 0 when it's there; 1 when the source has none (the command, run again
 # with its output thrown away, exits 1, as ad_show does only for a file that isn't there). A copy that fails while its
@@ -1188,7 +1190,7 @@ register|update)
       *) unknown "$1" ;;
     esac
     case "$1" in --kind) kind=$2 ;; --about) about=$2 ;; --runs-on) runs=$2 ;; --watch) watchv=$2 ;;
-                 --status) status=$2 sset=${2:+1} ;; --key) keyfile=$2 ;;
+                 --status) status=$2 sset=${2:+1} ;; --key) keyfile=$2; case "$keyfile" in (-*) keyfile=./$keyfile ;; esac ;;
                  --human) human=$2 hset=1 ;; --env) envw=$2 eset=1 ;;
                  --groups) groups=$(printf '%s\n' "$2" | tr '\t' ' ' | tr -s ' ' | sed 's/^ //; s/ $//') gset=1
                    [ -n "$groups" ] || [ -z "$2" ] || die "--groups takes names separated by spaces, or \"\" to clear them" ;;
@@ -1257,7 +1259,7 @@ register|update)
       [ -f "$keyfile" ] || die "no such key file $keyfile"
       pub=$(cut -d' ' -f1,2 "$keyfile"); KEY="${keyfile%.pub}"
       [ -f "$KEY" ] || die "the private key ${KEY} (beside $keyfile) is missing"
-      [ "$(own_pub)" = "$pub" ] || die "$keyfile isn't the public half of $KEY"
+      { [ -n "$pub" ] && [ "$(own_pub)" = "$pub" ]; } || die "$keyfile isn't the public half of $KEY"
       # written to the config below, once the record is signed with it (a key whose passphrase isn't given leaves
       # the config as it was)
       kd=$(phys "$(dirname "$KEY")") || die "can't read back the path of $(dirname "$KEY"), the key's folder, to record it: move the key to a folder whose path can be read"
@@ -1274,6 +1276,8 @@ register|update)
         printf 'generated a signing key at %s (keep the private half on this machine only)\n' "$KEY"
       fi
       pub=$(own_pub)
+      # (with none, the record would say the agent has no key)
+      [ -n "$pub" ] || die "can't read the public half of $KEY: restore it with 'ssh-keygen -y -f $KEY > $KEY.pub', then run register again"
     else
       require_sigs && die "this store requires signatures, and ssh-keygen (OpenSSH 8.1+) isn't available here"
       warn "ssh-keygen -Y (OpenSSH 8.1+) isn't available: registering without a signing key (mail from you will be unsigned)"
