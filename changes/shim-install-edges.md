@@ -1,1 +1,0 @@
-- **`install.sh` now distinguishes an empty `HOME` from an unset one and removes its temporary link if stopped.** Running `install.sh` without `--prefix` when `HOME` is set to the empty string now says `HOME is empty` instead of `HOME is not set`, and interrupting an install with `INT`, `TERM`, or `HUP` before the rename finishes now cleans up `.agent-mailbox.tmp.<pid>`.
