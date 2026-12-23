@@ -122,7 +122,7 @@ setup_file() {
   printf 'store = %s/unread-store\nadapter = dir\nroot = custom\nname = alice\nhuman = jo\nkey = %s/k\n' "$T" "$T" > "$c"
   cp "$c" "$c.before"
   # (a cat that gives half the config, then fails: root reads any file, so it's the only case there)
-  printf '#!/bin/sh\ncase "$*" in (*unread.config*) printf "store = %%s\\n" "$HOME"; exit 1 ;; esac\nexec "%s" "$@"\n' "$(command -v cat)" > "$T/bin-unread/cat"
+  printf '#!/bin/sh\ncase "$*" in (*unread.config*) printf "store = %%s\\n" "$HOME"; echo "stand-in reason" >&2; exit 1 ;; esac\nexec "%s" "$@"\n' "$(command -v cat)" > "$T/bin-unread/cat"
   chmod +x "$T/bin-unread/cat"
   for d in "$PATH" "$T/bin-unread:$PATH"; do
     if [ "$d" = "$PATH" ]; then [ "$(id -u)" -ne 0 ] || continue; chmod 000 "$c"; fi
@@ -132,6 +132,8 @@ setup_file() {
       env PATH="$d" HOME="$T/unread-home" AGENT_MAILBOX_STORE="$T/unread-store" "$SH" "$CLI" --config "$c" whoami
     chmod 600 "$c"; cmp "$c" "$c.before"
   done
+  # (the system's own reason is shown too)
+  expect 1 "stand-in reason" env PATH="$T/bin-unread:$PATH" HOME="$T/unread-home" "$SH" "$CLI" --config "$c" whoami
   expect 0 "wrote .*unread.config" env HOME="$T/unread-home" "$SH" "$CLI" --config "$c" setup --store "$T/unread-store"
   sort "$c.before" > "$c.want"; grep -v '^#' "$c" | grep -v '^branch = main$' | sort | diff "$c.want" -
 }
