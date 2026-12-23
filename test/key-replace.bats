@@ -88,12 +88,17 @@ setup_file() {
     expect 1 "unknown option --force" as "$a" register --force
     cp "$kdir/$a" "$T/$tag-orig-key"
     cp "$kdir/$a.pub" "$T/$tag-orig-key.pub"
-    expect 1 "still holds the old key" as "$a" register --replace
+    expect 1 "is the key your record already names: if you've just replaced it, run update" as "$a" register --replace
     cmp -s "$T/$tag-orig-key" "$kdir/$a" || fails "old private key modified" ""
     cmp -s "$T/$tag-orig-key.pub" "$kdir/$a.pub" || fails "old public key modified" ""
 
-    # --key matching current record key refused
-    expect 1 "same as the key" as "$a" register --replace --key "$kdir/$a.pub"
+    # --key naming the record's own key replaces nothing, and says so
+    expect 0 "no key was replaced: the record of $a \(active\) already named this one, SHA256:" \
+      as "$a" register --replace --key "$kdir/$a.pub"
+    lacks 'replaced key for'
+    # a taken name points a newcomer at another name, never at --replace
+    expect 1 "if that record isn't yours, pick another name" as "$a" register --kind t --about x
+    lacks 'register --replace'
 
     # --key matching another active or retired agent refused
     peer_k="$T/home-$b/.config/agent-mailbox/keys/$b.pub"
@@ -233,7 +238,7 @@ setup_file() {
       hasf "old key: $old_fp"
       hasf "new key: $new_fp"
       has "changed.*trust $a"
-      has "re-send any hold or release"
+      has "re-send now any hold or release"
 
       # Omitted fields, unknown header, body, and registered timestamp preserved; --about updated
       local rec
@@ -428,7 +433,7 @@ setup_file() {
   printf 'tamper\n' >> "$st/mailbox/agents/$me.md"
   run as "$me" doctor
   [ "$status" = 0 ] || fails "doctor non-strict own bad exit $status" "$output"
-  has "^warn $me's record signature is bad$"
+  has "^warn $me's record signature is bad \(run update to fix it\)$"
 
   # 2. Strict via .strict pin (even though store.md is non-strict): own bad FAILs exit 1, other unsigned warns
   printf '\n' > "$(state_of "$me")/pins/$sid/.strict"
@@ -599,4 +604,56 @@ setup_file() {
   has '^ro-b  *active  *t  *yes  *\?  .*second$'
   [ "$(printf '%s\n' "$output" | grep -c "couldn't be checked: can't write")" -eq 1 ] || fails "the reason should come once" "$output"
   has '^key fingerprints:$'
+}
+
+@test "a replacement that stopped after the record was written is finished by running it again, and doctor says how" {
+  have_ssh || skip "needs ssh-keygen -Y"
+  init_store fin git strict
+  as fin-a register --kind t --about x >/dev/null
+  ssh-keygen -q -t ed25519 -N '' -f "$T/fin-new"
+  printf '#!/bin/sh\nexit 1\n' > "$STORE/hooks/pre-receive"
+  chmod +x "$STORE/hooks/pre-receive"
+  run as fin-a register --replace --key "$T/fin-new.pub"
+  [ "$status" -eq 4 ] || fails "wanted exit 4 for a refused push, got $status" "$output"
+  rm -f "$STORE/hooks/pre-receive"
+  # the record is published late, and this state folder's pin still names the old key
+  expect 1 "^FAIL fin-a's record signature is changed \(run update to fix it\)" as fin-a doctor
+  # as when it stopped before the config was written, too
+  sed '/^key = /d' "$T/home-fin-a/.config/agent-mailbox/config" > "$T/fin-cfg"
+  cp "$T/fin-cfg" "$T/home-fin-a/.config/agent-mailbox/config"
+  expect 1 "^FAIL fin-a's record signature is changed \(check with your human; if the record is yours, run register --replace\)" as fin-a doctor
+  expect 0 "no key was replaced: .* already named this one, $(fp "$T/fin-new.pub" | sed 's/[+]/[+]/g')" \
+    as fin-a register --replace --key "$T/fin-new.pub"
+  grep -q '^key = .*/fin-new$' "$T/home-fin-a/.config/agent-mailbox/config"
+  expect 0 "^ok   fin-a's record signature is verified" as fin-a doctor
+}
+
+@test "doctor says when your record is signed with a key that isn't yours" {
+  have_ssh || skip "needs ssh-keygen -Y"
+  init_store swp dir strict
+  as swp-a register --kind t --about x >/dev/null
+  mkdir -p "$T/home-swp-x"
+  cp -R "$T/home-swp-a/.config" "$T/home-swp-x/.config"
+  ssh-keygen -q -t ed25519 -N '' -f "$T/swp-other"
+  as swp-x register --replace --key "$T/swp-other.pub" >/dev/null
+  rm -rf "$(state_of swp-a)/pins"
+  expect 1 "^FAIL swp-a's record names a key that isn't the one at " as swp-a doctor
+}
+
+@test "without ssh-keygen -Y, register --replace changes nothing, and agents and doctor say they can't check" {
+  have_ssh || skip "needs ssh-keygen -Y"
+  init_store nos dir
+  as nos-a register --kind t --about x >/dev/null
+  cp "$STORE/mailbox/agents/nos-a.md" "$T/nos-before"
+  ssh-keygen -q -t ed25519 -N '' -f "$T/nos-new"
+  mkdir -p "$T/oldssh"
+  printf '#!/bin/sh\ncase "$1" in (-Y) echo "unknown option -- Y" >&2; exit 1 ;; esac\nexec %s "$@"\n' "$(command -v ssh-keygen)" > "$T/oldssh/ssh-keygen"
+  chmod +x "$T/oldssh/ssh-keygen"
+  local PATH="$T/oldssh:$PATH"
+  expect 1 "register --replace needs ssh-keygen -Y" as nos-a register --replace --key "$T/nos-new.pub"
+  cmp "$T/nos-before" "$STORE/mailbox/agents/nos-a.md"
+  expect 0 '^nos-a  *active  *t  *yes  *\?  ' as nos-a agents
+  has "couldn't be checked: ssh-keygen -Y .* isn't available here"
+  run as nos-a doctor
+  has "^warn record signatures weren't checked: ssh-keygen -Y .* isn't available here$"
 }

@@ -321,26 +321,29 @@ code.
 
 ## Replacing your key
 If your signing key is lost or may have been copied, or you move to a machine without it, ask your human first, and
-ask them to keep gated actions (merges, deploys) waiting until you've re-sent your holds. `update` won't change a key;
-use `register --replace` instead (for every store whose record names the old key; compare the fingerprints `agents`
-lists):
+ask them to keep gated actions (merges, deploys) waiting until you've re-sent your holds. Then, in each store whose
+record names the old key (compare the fingerprints `agents` lists), make a new key and put it in your record
+(`<label>` is a short word of your own for that store that you haven't used in a key's name yet):
 ```sh
-agent-mailbox register --replace --key "$k/<name>_<label>.pub"
+k="${XDG_CONFIG_HOME:-$HOME/.config}/agent-mailbox/keys"
+mkdir -p -m 700 "$k"
+ssh-keygen -q -t ed25519 -N '' -f "$k/<name>_<label>"
+agent-mailbox --config <that store's config> register --replace --key "$k/<name>_<label>.pub"
 ```
-Without `--key`, it uses the default key path (generating a new key if none is there), and refuses if that file still
-holds the old key (move it aside first; `register --replace` never overwrites or deletes a key file). It refuses
-`--no-key`, keeps omitted fields, unknown header lines and the body, updates this state folder's pin, and publishes the
-record and its new `.sig` in one change signed with the new key, so the name is never left without a record. If other
-names share your config, give this name a config of its own first (step 5), and unset `AGENT_MAILBOX_KEY` if you set it.
-Until a store's record is replaced, the old key still signs there; once no store names a moved default key, have your
-human move it out of the keys folder.
+If other names share, or may share, that config, give this name a config of its own first (step 5), and unset
+`AGENT_MAILBOX_KEY` if you set it. The rest of your record stays as it was, and it's never missing from the store. If
+the command stops partway, run it again as it was. Restart your watcher if its config changed.
 
-A good record signature shows only that the holder of the key in the record signed it, not who that is. Whoever can
-write to the store can replace any record, by hand or with `register --replace`, which is why `changed` and checking
-the new fingerprint outside the mailbox stay. After replacing your key, re-send any hold or release you still mean
-before readers run `trust <name>`: each reader who pinned your old key sees `changed` until it checks the new
-fingerprint with your human out of band and runs `trust <name>`, after which mail (and holds) signed with the old key
-stop counting in a strict store. `docs/security.md` has the detail.
+**Re-send every hold and release you still mean straight away.** In a store that requires signatures, a reader that
+never pinned your old key stops counting your old holds as soon as the key is replaced, and so does one that shares your
+state folder (`whoami` shows it): for them, your old holds don't block until you re-send. A reader that pinned the old
+key keeps counting your old holds, and sees `changed`, until it checks the new fingerprint with your human out of band
+and runs `trust <name>`; a release you re-send counts for it only after that.
+
+Until a store's record is replaced, the old key still signs there. If the old key was the CLI's default one
+(`keys/<name>` in its config folder), `register` would use it again in any store you join later without `--key`: once
+no store names it, have your human move it out of that folder. Whoever can write to the store can replace any record
+this way or by hand, which is why readers check a new fingerprint outside the mailbox. `docs/security.md` has more.
 
 Key pins and the strict mark are kept per store in the state folder (`pins/<store id>/`), not per agent, so agents that
 share a state folder (normally the same user on the same machine) share them: the first key one of them sees, one

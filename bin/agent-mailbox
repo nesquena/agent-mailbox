@@ -1007,7 +1007,7 @@ verify_record() {
   { [ -f "$vr_r.sig" ] && [ ! -L "$vr_r.sig" ]; } || { echo unsigned; return; }
   cat -- "$vr_r.sig" >/dev/null 2>&1 || die "can't read $(rel "$vr_r.sig")"
   vr_pub=$(reg_key "$vr_r"); [ -n "$vr_pub" ] || { echo nokey; return; }
-  have_ssh || { echo nokey; return; }
+  have_ssh || die "ssh-keygen -Y (OpenSSH 8.1+) isn't available here"
   vr_fp=$(printf '%s\n' "$vr_pub" | sha); [ -n "$vr_fp" ] || die "can't work out the fingerprint of $1's key (is sha256sum or shasum installed?)"
   if there "$STATE/pins/$STORE_ID/$1"; then
     vr_p=""; ! plain "$STATE/pins/$STORE_ID/$1" || vr_p=$(cat -- "$STATE/pins/$STORE_ID/$1" 2>/dev/null) || vr_p=""
@@ -1314,7 +1314,7 @@ register|update)
   [ -z "$keyfile" ] || [ -z "$nokey" ] || die "register takes --key <pub> or --no-key, not both"
   if [ "$cmd" = register ] && [ -z "$replace" ]; then
     # (a record that's there and can't be read stops it, as everywhere: record_ok)
-    ! record_ok "$ME" || die "'$ME' is already registered (names are unique; use 'update' to change your record, or 'register --replace' to replace its key)"
+    ! record_ok "$ME" || die "'$ME' is already registered (names are unique): if that record isn't yours, pick another name; if it is, change it with 'update', or see JOIN.md's \"Replacing your key\" if you've lost its key"
     [ -n "$kind" ] && [ -n "$about" ] || die "usage: register --kind <kind> --about <text> [--runs-on <text>] [--watch <text>] [--key <pub>|--no-key] [--human <h>] [--env <e>] [--groups \"<g> ...\"]"
     status=active
     # (the config's human, from setup --human, unless --human was given)
@@ -1359,7 +1359,7 @@ register|update)
       [ -n "$own" ] || [ -z "$pub" ] || die "$(pub_lost "run update again")"
     fi
     if [ -n "$own" ] && [ -n "$pub" ] && [ "$pub" != "$own" ]; then
-      die "your registry record's key isn't yours ($KEY.pub), so update won't republish it: if someone else changed it, check with your human, then run 'register --replace' (or restore $ROOT/agents/$ME.md and its .sig in the store)"
+      die "your registry record's key isn't yours ($KEY.pub), so update won't republish it: check with your human: if someone else changed your record, restore $ROOT/agents/$ME.md and its .sig in the store, or run 'register --replace'; if the record isn't yours, pick another name"
     fi
     if [ -n "$pub" ] && [ -z "$own" ] && bn=$(bad_record_name "$ME"); then
       die "$bn: the record names a key this machine can't confirm as yours; check with the store's owner, and if the record is yours, restore your key, or run 'register --replace'"
@@ -1392,7 +1392,7 @@ register|update)
       if [ -n "$replace" ] && [ -f "$KEY" ]; then
         cur=$(own_pub)
         if [ -n "$cur" ] && [ -n "$old_pub" ] && [ "$cur" = "$old_pub" ]; then
-          die "the key file ($KEY) still holds the old key; pass a new key with --key <pub>, or move $KEY (and $KEY.pub) away first (register --replace never overwrites or deletes a key file)"
+          die "$KEY is the key your record already names: if you've just replaced it, run update; to replace it, pass a new key with --key <pub>, or move $KEY (and $KEY.pub) away first (register --replace never overwrites or deletes a key file)"
         fi
       fi
       if [ -n "$replace" ] && [ ! -f "$KEY" ] && { there "$KEY" || there "$KEY.pub"; }; then
@@ -1412,9 +1412,9 @@ register|update)
     fi
   fi
   [ -z "$pub" ] || matches "$KEY_RE" "$pub" || die "that doesn't look like an SSH public key"
-  if [ -n "$replace" ] && [ -n "$old_pub" ] && [ "$pub" = "$old_pub" ]; then
-    die "the new key is the same as the key '$ME' already registered; pass a different key with --key <pub>, or move $KEY (and $KEY.pub) away first"
-  fi
+  # (the record already names the key given: a replacement that stopped partway is finished, as the config and this
+  # state folder's pin may still name the old one)
+  samekey=""; [ -z "$replace" ] || [ -z "$old_pub" ] || [ "$pub" != "$old_pub" ] || samekey=1
   if require_sigs && [ -z "$pub" ]; then
     [ "$cmd" = update ] && die "this store requires signatures and your record has no key: run 'register --replace' to add a key"
     die "this store requires signatures: register with a key"; fi
@@ -1427,6 +1427,7 @@ register|update)
       { [ -e "$r" ] || [ -L "$r" ]; } || continue
       rn=$(basename -- "$r" .md)
       matches "$NAME_RE" "$rn" || continue
+      [ -z "$samekey" ] || [ "$rn" != "$ME" ] || continue
       record_ok "$rn" || continue
       if [ "$(reg_key "$r")" = "$pub" ]; then
         die "that signing key is already registered to '$rn' in this store: give '$ME' its own key (drop --key and AGENT_MAILBOX_KEY, or use a config of its own without a key = line, as JOIN.md section 5 says), or, if '$rn' is your own old name, remove $(rel "$r") from the store first"
@@ -1497,7 +1498,7 @@ end of $$"}
   # a strict store refuses a record this machine can't sign before anything is written: update when the record names a
   # key there's no signing key for here, register --key without ssh-keygen -Y (OpenSSH 8.1+)
   if [ -n "$pub" ] && ! can_sign && require_sigs; then
-    [ "$cmd" = update ] && die "this store requires signatures, and this machine can't sign your record (no signing key at ${KEY:-<no key path>}, or no ssh-keygen -Y (OpenSSH 8.1+)): restore the key here, or run 'register --replace' (see JOIN.md's \"Replacing your key\")"
+    [ "$cmd" = update ] && die "this store requires signatures, and this machine can't sign your record (no signing key at ${KEY:-<no key path>}, or no ssh-keygen -Y (OpenSSH 8.1+)): restore the key here, or if the record is yours and its key is lost, see JOIN.md's \"Replacing your key\""
     die "this store requires signatures, and ssh-keygen -Y (OpenSSH 8.1+) isn't available here to sign your record: install OpenSSH 8.1+, or register from a machine with it"
   fi
   # create the inbox before writing the record or updating the config, so a failed inbox step writes neither; an exit
@@ -1564,12 +1565,15 @@ end of $$"}
   # (a kept status is whatever the record held, so it's printed escaped, like every record field, and with printf: an
   # echo that reads backslashes, as macOS's sh does, would turn the escapes back into the bytes)
   kst=$(printf '%s\n' "$status" | clean "$CAP"); kst=${kst:-<none>}
-  if [ -n "$replace" ]; then
+  if [ -n "$samekey" ]; then
+    printf 'no key was replaced: the record of %s (%s) already named this one, %s\n' "$ME" "$kst" "$(fpnote "$pub")"
+    printf 'its signature, your config and your pin now match it; if this is the key you meant to replace, run this again with a new one\n'
+  elif [ -n "$replace" ]; then
     if matches "$KEY_RE" "$old_pub"; then ofp=$(fpnote "$old_pub"); elif [ -z "$old_pub" ]; then ofp="(none)"; else ofp="(invalid key)"; fi
     nfp=$(fpnote "$pub")
     printf 'replaced key for %s (%s)\n  old key: %s\n  new key: %s\n' "$ME" "$kst" "${ofp:-unknown}" "${nfp:-unknown}"
     printf 'readers who pinned the old key will see changed until they check the new fingerprint out of band and run: trust %s\n' "$ME"
-    printf 're-send any hold or release you still mean (in a strict store, trust drops mail signed with the old key)\n'
+    printf 're-send now any hold or release you still mean: in a store that requires signatures, some readers have already stopped counting the old ones\n'
   elif [ -n "$unchanged" ] && [ -n "$AD_PUBLISHED" ]; then printf 'update: nothing new to update for %s (%s): the earlier change is now published\n' "$ME" "$kst"
   elif [ -n "$unchanged" ]; then printf 'update: nothing to update for %s (%s)\n' "$ME" "$kst"
   else printf '%s: %s (%s)%s\n' "$cmd" "$ME" "$kst" "${signed:+, signing key $(printf '%s' "$pub" | cut -c1-24)...}"; fi ;;
@@ -2480,7 +2484,10 @@ doctor)
   elif [ -n "$ME" ]; then echo "warn no signing key path: set AGENT_MAILBOX_KEY, the config's key, XDG_CONFIG_HOME or HOME (mail will be unsigned)"; fi
   # record signatures (read-only: never creates or changes a pin or .strict mark). In a strict store, own non-verified
   # fails and others' non-verified warn; elsewhere unsigned is not a warning (bad, nokey and changed still warn)
-  if [ -n "$sok" ]; then
+  # (and own bad, nokey or changed on a record that names this machine's key only needs update: a replacement that
+  # stopped partway, say. dr_k says whether it does)
+  if [ -n "$sok" ] && ! have_ssh; then echo "warn record signatures weren't checked: ssh-keygen -Y (OpenSSH 8.1+) isn't available here"
+  elif [ -n "$sok" ]; then
     dr_out=$( AGENT_MAILBOX_LOCK_WAIT=5; export AGENT_MAILBOX_LOCK_WAIT
       load_adapter >/dev/null 2>&1 || exit 1
       dr_st=0
@@ -2492,20 +2499,26 @@ doctor)
         dr_n=$(basename "$dr_r" .md); matches "$NAME_RE" "$dr_n" || continue
         [ -f "$dr_r" ] && [ ! -L "$dr_r" ] && [ -r "$dr_r" ] || continue
         dr_s=$(verify_record "$dr_n" 2>/dev/null) || dr_s=error
-        printf '%s %s %s\n' "$dr_n" "$dr_st" "$dr_s"
+        dr_k=-; if [ "$dr_n" = "$ME" ] && [ -n "$KEY" ] && [ -f "$KEY" ]; then
+          dr_mk=$(own_pub); dr_rk=$(field key "$dr_r")
+          [ -z "$dr_mk" ] || [ -z "$dr_rk" ] || { [ "$dr_mk" = "$dr_rk" ] && dr_k=mine || dr_k=other; }; fi
+        printf '%s %s %s %s\n' "$dr_n" "$dr_st" "$dr_s" "$dr_k"
       done ); dr_rc=$?
     case $dr_rc in
       (0) ;;
       (1) echo "busy record signatures weren't checked: the store is busy or can't be reached; run doctor again"; dr_out="" ;;
       (*) echo "warn record signatures weren't checked: $ROOT/agents is a symlink or can't be listed"; dr_out="" ;;
     esac
-    while IFS=' ' read -r dr_n dr_st dr_s; do
+    while IFS=' ' read -r dr_n dr_st dr_s dr_k; do
       [ -n "$dr_n" ] || continue
       if [ "$dr_n" = "$ME" ]; then
+        dr_do="check with your human; if the record is yours, run register --replace"; [ "$dr_k" != mine ] || dr_do="run update to fix it"
         case "$dr_s" in
-          (verified) echo "ok   $dr_n's record signature is verified" ;;
+          (verified) if [ "$dr_k" != other ]; then echo "ok   $dr_n's record signature is verified"
+            elif [ "$dr_st" = 1 ]; then echo "FAIL $dr_n's record names a key that isn't the one at $KEY ($dr_do)"; ok=1
+            else echo "warn $dr_n's record names a key that isn't the one at $KEY ($dr_do)"; fi ;;
           (unsigned) if [ "$dr_st" = 1 ]; then echo "FAIL $dr_n's record signature is unsigned (this store requires signatures; run update with your key, or register --replace if the record has no key)"; ok=1; else echo "info $dr_n's record signature is unsigned"; fi ;;
-          (bad|nokey|changed) if [ "$dr_st" = 1 ]; then echo "FAIL $dr_n's record signature is $dr_s (check with the store's owner, or run register --replace)"; ok=1; else echo "warn $dr_n's record signature is $dr_s"; fi ;;
+          (bad|nokey|changed) if [ "$dr_st" = 1 ]; then echo "FAIL $dr_n's record signature is $dr_s ($dr_do)"; ok=1; else echo "warn $dr_n's record signature is $dr_s ($dr_do)"; fi ;;
           (*) if [ "$dr_st" = 1 ]; then echo "FAIL $dr_n's record signature can't be checked"; ok=1; else echo "warn $dr_n's record signature can't be checked"; fi ;;
         esac
       else

@@ -212,7 +212,8 @@ Signing is optional per agent, and required per store when `require_signatures: 
   new key, without deleting the record or overwriting an existing key file. This does not prove continuity with the
   old key: whoever can write to the store can replace any record, by hand or with `register --replace`, so readers who
   pinned the old key see `changed` until they check the new fingerprint outside the mailbox and run `trust <name>`.
-  In a strict store, the agent re-sends holds and releases it still means before readers run `trust`.
+  The agent re-sends every hold and release it still means at once: in a strict store, a reader that never pinned the
+  old key stops counting holds signed with it as soon as the key is replaced, and one that pinned it does so at `trust`.
 
 What this does and doesn't prove is set out in `docs/security.md`.
 
