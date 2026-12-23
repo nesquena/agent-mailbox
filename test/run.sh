@@ -10794,7 +10794,7 @@ if [ -n "$SSH" ]; then
     "not active \(status: paused\); run update --status active to come back" as fs3 doctor
   ssh-keygen -q -t ed25519 -N secret -f "$T/ppkey" >/dev/null 2>&1 && rm -f "$T/ppkey.pub"
   expect "doctor with unknown status and passphrase key missing .pub tells owner to restore .pub" 1 \
-    "not active \(status: paused\): if it's yours, restore your key's public half .*run update --status active" \
+    "not active \(status: paused\): if it's yours, restore your key's public half with: ssh-keygen -y -f '.*ppkey' > '.*ppkey\.pub' \(then run update --status active\); if not" \
     env HOME="$W/home-fs3" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
       AGENT_MAILBOX_KEY="$T/ppkey" "$SH" "$CLI" doctor
   expect "doctor with unknown status and another key says pick another name" 1 \
@@ -10905,7 +10905,7 @@ if [ -n "$SSH" ]; then
   pppub=$(cut -d' ' -f1,2 "$T/rxpp.pub"); rm -f "$T/rxpp.pub"
   awk -v k="$pppub" '/^key:/ { print "key: " k; next } { print }' "$T/store/mailbox/agents/rx.md" > "$T/rx.pp" && mv "$T/rx.pp" "$T/store/mailbox/agents/rx.md"
   expect "doctor with passphrase key missing .pub tells owner how to restore .pub" 1 \
-    "can't read the public half of .*rxpp.*ssh-keygen -y -f .*rxpp > .*rxpp\.pub.*run 'update'" \
+    "can't read the public half of .*rxpp\): if it's yours, restore it with: ssh-keygen -y -f '.*rxpp' > '.*rxpp\.pub' \(then run 'update'\); if not" \
     env HOME="$W/home-rx" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
       AGENT_MAILBOX_KEY="$T/rxpp" "$SH" "$CLI" doctor
   mv "$T/rx.korig" "$T/store/mailbox/agents/rx.md"
