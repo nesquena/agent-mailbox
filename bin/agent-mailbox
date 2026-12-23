@@ -1947,6 +1947,8 @@ holds)
   strict=""; require_sigs && strict=1
   # (an inbox that can't be read stops holds, saying so, rather than reading as one with no records)
   inbox_ok "$ME"
+  # look: read the records and decide. It runs in a subshell, so its exits are the look's
+  look() {
   tmpd="$STATE/tmp.holds.$$"; mkdir -p "$tmpd" || die "can't create $tmpd"
   # every message ever delivered to you that may carry a hold or release, in delivery order (consumed mail
   # included): <ref> <path>. The pattern lets an adapter skip the rest; each record is still checked below. Files in
@@ -2053,7 +2055,19 @@ holds)
     ($4 "") != (want "") { print "holds: " $3 " was released by " $5 " at " $4 ", not " want " (" $6 ")"; bad = 1; next }
     { print "holds: " $3 " released by " $5 " at " $4 " (" $6 ", " st() ")"; if ($7 != "verified") weak = 1 }
     END { if (!bad && weak) print "holds: warning: a deciding release isn'"'"'t signature-verified; only a store with require_signatures: true stops forged releases, and only a branch protected against force-pushes and deletion keeps a hold from being erased" > "/dev/stderr"
-          exit bad ? 5 : 0 }' ;;
+          exit bad ? 5 : 0 }'
+  }
+  # an answer that lets the item through is given only when a second look agrees: a tool that's killed partway (as when
+  # memory runs out) can cut a record short, or make its signature look bad, in any of the reads above, and so hide a hold
+  out=$(look); rc=$?
+  if [ "$rc" -eq 0 ] && [ -n "$version" ]; then
+    again=$(look 2>/dev/null); rc=$?
+    [ "$rc" -eq 5 ] || { [ "$rc" -eq 0 ] && [ "$again" = "$out" ]; } ||
+      die "two looks in a row at the records for $item didn't agree (mail arrived meanwhile, or a read failed): run holds again"
+    out=$again
+  fi
+  [ -z "$out" ] || printf '%s\n' "$out"
+  exit "$rc" ;;
 watch)
   interval=120 max=7000 except="" pos=0 also=""
   while [ $# -gt 0 ]; do
