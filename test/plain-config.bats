@@ -446,6 +446,11 @@ EOF
       printf 'doctor ran watcher check despite failed STORE_ID:\n%s\n' "$output" >&2; return 1
     }
   done
+
+  # 3. With no store or name there's no id to work out: doctor says what's missing, and nothing about an id
+  run env HOME="$T/home-none" AGENT_MAILBOX_NAME= "$SH" "$CLI" doctor
+  [ "$status" -eq 1 ] || { printf 'doctor with no store exited %s, wanted 1:\n%s\n' "$status" "$output" >&2; return 1; }
+  ! printf '%s\n' "$output" | grep -Eq "store's id|STORE_ID" || { printf 'doctor with no store:\n%s\n' "$output" >&2; return 1; }
 }
 
 @test "watch --also stops when checking session-stores fails and still passes when no other store is recorded" {
