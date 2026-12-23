@@ -103,3 +103,18 @@ spawn_zombie() {
   fi
   rm -f "$st_dir/run/alice@$store_id.pid" "$st_dir/run/alice.pid"
 }
+
+@test "tmp_sweep removes stale tmp entries owned by an unreaped zombie and keeps live ones" {
+  spawn_zombie
+  local st_dir="$HOME_A/.local/state/agent-mailbox" live_pid
+  sleep 30 3>&- &
+  live_pid=$!
+  mkdir -p "$st_dir/tmp.read.$ZP" "$st_dir/tmp.read.$live_pid"
+  touch -t 202001010000 "$st_dir/tmp.read.$ZP" "$st_dir/tmp.read.$live_pid"
+  expect 3 'no mail for alice' env HOME="$HOME_A" "$SH" "$CLI" list
+  [ ! -e "$st_dir/tmp.read.$ZP" ]
+  [ -d "$st_dir/tmp.read.$live_pid" ]
+  kill "$live_pid" 2>/dev/null || true
+  wait "$live_pid" 2>/dev/null || true
+  rm -rf "$st_dir/tmp.read.$live_pid"
+}
