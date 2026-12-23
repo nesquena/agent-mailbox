@@ -269,6 +269,22 @@ EOF
   as alice consume "$m1" >/dev/null
 }
 
+@test "read and watch find mail without basename" {
+  local shims="$T/s-base" m1
+  mkdir -p "$shims"
+  as bob send alice bn1 "$T/body.md" >/dev/null
+  m1=$(as alice list | head -n 1)
+  cat > "$shims/basename" <<EOF
+#!/bin/sh
+case "\$*" in (*.md) kill -KILL \$\$ ;; esac
+exec "$(command -v basename)" "\$@"
+EOF
+  chmod +x "$shims/basename"
+  expect 0 "^===== end $m1" env PATH="$shims:$PATH" HOME="$T/home-alice" AGENT_MAILBOX_NAME= "$SH" "$CLI" read
+  expect 0 "^$m1\$" env PATH="$shims:$PATH" HOME="$T/home-alice" AGENT_MAILBOX_NAME= "$SH" "$CLI" watch 1 2
+  as alice consume "$m1" >/dev/null
+}
+
 @test "later --undo stops when grep fails, and still warns on an unmarked name" {
   local shims="$T/s-undo" hit="$T/s-undo.hit" m1 m2
   mkdir -p "$shims"
@@ -321,6 +337,21 @@ EOF
   expect 0 "couldn't be listed to check whether it's still waiting" \
     env PATH="$shims:$PATH" HOME="$T/home-alice" AGENT_MAILBOX_NAME= "$SH" "$CLI" doctor
   [ -s "$hit" ] || { echo "stand-in find was not reached in doctor" >&2; return 1; }
+  # (and stderr stays empty: the warning is on stdout)
+  env PATH="$shims:$PATH" HOME="$T/home-alice" AGENT_MAILBOX_NAME= "$SH" "$CLI" doctor 2>"$T/doc.err" >/dev/null
+  [ ! -s "$T/doc.err" ] || { cat "$T/doc.err" >&2; return 1; }
+
+  # nor can the count fail unseen
+  mkdir -p "$shims-count"
+  cat > "$shims-count/grep" <<EOF
+#!/bin/sh
+case "\$*" in ('-c .') echo hit >> "$hit"; exit 2 ;; esac
+exec "$REAL_GREP" "\$@"
+EOF
+  chmod +x "$shims-count/grep"; rm -f "$hit"
+  expect 0 "couldn't be listed to check whether it's still waiting" \
+    env PATH="$shims-count:$PATH" HOME="$T/home-alice" AGENT_MAILBOX_NAME= "$SH" "$CLI" doctor
+  [ -s "$hit" ] || { echo "stand-in grep was not reached in doctor" >&2; return 1; }
 
   # a store that can't be opened just then (another command holds it, say) isn't an inbox that couldn't be listed
   local lib="$T/doc-lib" opens="$T/doc-opens" i

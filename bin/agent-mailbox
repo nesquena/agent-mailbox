@@ -1782,7 +1782,7 @@ read)
   # (a sender's record it can't read stops read too, saying how to read the rest, as for a message it can't read. RH is
   # set inside this $(...) only, so a stop after it, as no_mail's on your own record, says nothing of messages)
   shown=$(RH=" (consume its message, or pass --except, to read the rest)"; printf '%s\n' "$ib" | while IFS= read -r p; do [ -n "$p" ] || continue
-    case " $except " in (*" $(basename "$p") "*) continue ;; esac
+    case " $except " in (*" ${p##*/} "*) continue ;; esac
     [ -z "$ids" ] || case " $ids " in (*" ${p##*/} "*) ;; (*) continue ;; esac
     # (a message consumed since it was listed is skipped, unless it was named, which stops read as one not in the inbox
     # does; one still there that can't be copied or read stops read, as does its .sig: neither is read as no mail, or
@@ -2217,7 +2217,7 @@ watch)
   check() { files=$(ad_peek "$ROOT/inbox/$ME") || return 1
             lat=$(later_read | tr '\n' ' ')
             printf '%s\n' "$files" | while IFS= read -r p; do
-              b=$(basename "$p"); matches "$MSG_RE" "$b"; case $? in (0) ;; (1) continue ;; (*) exit 1 ;; esac
+              b=${p##*/}; matches "$MSG_RE" "$b"; case $? in (0) ;; (1) continue ;; (*) exit 1 ;; esac
               case " $except $lat " in (*" $b "*) ;; (*) echo "$p" ;; esac; done; }
   polled=0
   inbox_ok "$ME"; last=$(ad_poll "$ROOT/inbox/$ME" 2>/dev/null) && [ -n "$last" ] && polled=1 || last=""
@@ -2414,11 +2414,11 @@ doctor)
         # is counted, and nothing said: load_adapter stops with 1 or 2 then, so 3 says the inbox couldn't be listed)
         n=$( AGENT_MAILBOX_LOCK_WAIT=5; export AGENT_MAILBOX_LOCK_WAIT
           load_adapter >/dev/null 2>&1 || exit 2
-          di_ib=$(inbox_files "$ME") || exit 3
+          di_ib=$(inbox_files "$ME" 2>/dev/null) || exit 3
           printf '%s\n' "$di_ib" | while IFS= read -r p; do
             [ -n "$p" ] || continue
             case "$mf" in (*" ${p##*/} "*) echo x ;; esac
-          done | { di_c=$(grep -c .); di_r=$?; [ "$di_r" -le 1 ] || exit 3; printf '%s\n' "$di_c"; } ) 2>/dev/null; di_r=$?
+          done | { di_c=$(grep -c .); di_r=$?; [ "$di_r" -le 1 ] || exit 3; printf '%s\n' "$di_c"; } ); di_r=$?
         if [ "$di_r" = 3 ]; then
           echo "warn mail for $ME was reported $(ago "$lm") ago and nothing has read, consumed, sent or deferred mail here since, but $ROOT/inbox/$ME couldn't be listed to check whether it's still waiting"
         elif [ "$di_r" = 0 ] && matches '^[0-9]+$' "$n" && [ "$n" -gt 0 ]; then
