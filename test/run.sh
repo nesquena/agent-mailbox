@@ -11819,16 +11819,17 @@ tmp8=$(find "$R" -name '*.tmp.*' ! -name ".wa1@$sid.health.tmp.$p7" 2>/dev/null)
   no "stopping a second watcher by TERM while the first runs didn't restore the first" "p7=[$p7] p8=[$p8] l7=[$l7] pid=[$pid8] atpid=[$atpid8] tmp=[$tmp8] doc=[$doc]"
 # same when stopped by INT (run watch in the foreground — and with perl restoring SIG_DFL when available — so `&` in a
 # non-interactive shell doesn't leave INT ignored; re-seed W1's pid files only if the TERM check above failed and left
-# them missing, so INT is still tested on its own). INT is sent again each second until the watcher is gone: bash 3.2 and
-# 5.2 now and then lose a trapped signal that comes as they start a command. Bash 5.2 can also, very rarely, spin on one
-# for good, so a watcher still there after 30 s is killed: the check fails rather than hangs
+# them missing, so INT is still tested on its own). One INT must do, but under bash it's sent again each second: bash 3.2
+# and 5.2 now and then lose a trapped signal that comes as they start a command. Bash 5.2 can also, very rarely, spin on
+# one for good, so a watcher still there after 30 s is killed: the check fails rather than hangs
 [ -s "$R/wa1.pid" ] || { printf '%s\n' "$l7" > "$R/wa1.pid"; printf '%s\n' "$l7" > "$R/wa1@$sid.pid"; }
 rm -f "$T/p9"
 ( i=0; while i_p=$(cut -d' ' -f1 "$R/wa1.pid" 2>/dev/null)
     [ -z "$i_p" ] || [ "$i_p" = "$p7" ] || [ "$(cut -d' ' -f1 "$R/wa1@$sid.pid" 2>/dev/null)" != "$i_p" ]; do
     [ $i -lt 600 ] || exit 1; sleep 0.1; i=$((i+1)); done
-  echo "$i_p" > "$T/p9"; i=0
-  while kill -INT "$i_p" 2>/dev/null && [ $i -lt 30 ]; do sleep 1; i=$((i+1)); done
+  echo "$i_p" > "$T/p9"; i=0 i_s=INT
+  while kill -"$i_s" "$i_p" 2>/dev/null && [ $i -lt 30 ]; do
+    sleep 1; i=$((i+1)); [ -n "$("$SH" -c 'echo "${BASH_VERSION:-}"')" ] || i_s=0; done
   [ $i -lt 30 ] || kill -KILL "$i_p" 2>/dev/null ) & j9=$!
 if command -v perl >/dev/null 2>&1; then
   HOME="$W/home-wa1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
@@ -11848,7 +11849,7 @@ tmp9=$(find "$R" -name '*.tmp.*' ! -name ".wa1@$sid.health.tmp.$p7" 2>/dev/null)
   ok "stopping a second watcher by INT while the first runs restores both pid files and doctor reports the first" ||
   no "stopping a second watcher by INT while the first runs didn't restore the first (exit $rc9)" "p7=[$p7] p9=[$p9] l7=[$l7] pid=[$pid9] atpid=[$atpid9] tmp=[$tmp9] doc=[$doc]"
 # if a third watcher takes over before the second exits, the second's exit leaves the third untouched
-[ -s "$R/wa1.pid" ] || { printf '%s\n' "$l7" > "$R/wa1.pid"; printf '%s\n' "$l7" > "$R/wa1@$sid.pid"; }
+[ "$(cat "$R/wa1.pid" 2>/dev/null)" = "$l7" ] || { printf '%s\n' "$l7" > "$R/wa1.pid"; printf '%s\n' "$l7" > "$R/wa1@$sid.pid"; }
 as wa1 watch 1 60 >/dev/null 2>&1 & j10=$!
 took "$j10" "$p7"; p10=$wp
 as wa1 watch 1 60 >/dev/null 2>&1 & j11=$!
@@ -13026,16 +13027,27 @@ out=$(in_dir "$T/dashkey" sh -c 'HOME="$1" XDG_CONFIG_HOME= XDG_STATE_HOME= AGEN
   ok "register --key -k.pub registers a leading-dash key path" ||
   no "register --key -k.pub failed (exit $rc)" "$out"
 rm -rf "$A/ud.md" "$A/ud.md.sig" "$I/ud"
-# and one with a passphrase, named by AGENT_MAILBOX_KEY, is read too: with no one to type the passphrase, register stops at
-# signing. Before, it recorded the agent with no key
+# and one with a passphrase, named by AGENT_MAILBOX_KEY, is read too: with an askpass that gives none, register stops at
+# signing. Before, it read no key there. With the .pub missing, or empty for --key, it stops too, rather than record the
+# agent with no key
 ssh-keygen -q -t ed25519 -N 'a passphrase' -C ud2 -f "$T/dashkey/-p"
-as ud2 setup --store "$T/store" --adapter dir --name ud2 >/dev/null 2>&1
-out=$(in_dir "$T/dashkey" env HOME="$W/home-ud2" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
-  AGENT_MAILBOX_NAME= AGENT_MAILBOX_KEY=-p SSH_ASKPASS_REQUIRE=never "$SH" "$CLI" register --kind t --about t </dev/null 2>&1); rc=$?
-[ "$rc" = 1 ] && [ ! -e "$A/ud2.md" ] && printf '%s\n' "$out" | grep -qF "signing failed with ./-p" &&
-  ok "a leading-dash key with a passphrase, named by AGENT_MAILBOX_KEY, isn't recorded as no key" ||
+printf '#!/bin/sh\nexit 1\n' > "$T/dashkey/noask"; chmod +x "$T/dashkey/noask"
+as ud2 setup --store "$T/dashstore" --adapter dir --name ud2 >/dev/null 2>&1; mkdir -p "$T/dashstore"; as ud2 init >/dev/null 2>&1
+ud2_reg() { in_dir "$T/dashkey" env HOME="$W/home-ud2" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
+  AGENT_MAILBOX_NAME= DISPLAY=:0 SSH_ASKPASS="$T/dashkey/noask" SSH_ASKPASS_REQUIRE=force "$@" </dev/null 2>&1; }
+no_ud2() { [ "$rc" = 1 ] && [ -z "$(find "$T/dashstore" -name 'ud2.md*')" ] && printf '%s\n' "$out" | grep -qF "$1"; }
+out=$(ud2_reg AGENT_MAILBOX_KEY=-p "$SH" "$CLI" register --kind t --about t); rc=$?
+no_ud2 "signing failed with ./-p" && ok "a leading-dash key with a passphrase, named by AGENT_MAILBOX_KEY, is read" ||
   no "a leading-dash key with a passphrase, named by AGENT_MAILBOX_KEY, wasn't read (exit $rc)" "$out"
-rm -rf "$T/dashkey" "$A/ud2.md" "$A/ud2.md.sig" "$I/ud2"
+: > "$T/dashkey/-p.pub"
+out=$(ud2_reg "$SH" "$CLI" register --kind t --about t --key ./-p.pub); rc=$?
+no_ud2 "isn't the public half of" && ok "register --key refuses an empty .pub" ||
+  no "register --key with an empty .pub registered the agent, or said something else (exit $rc)" "$out"
+rm -f "$T/dashkey/-p.pub"
+out=$(ud2_reg AGENT_MAILBOX_KEY="$T/dashkey/-p" "$SH" "$CLI" register --kind t --about t); rc=$?
+no_ud2 "can't read the public half of" && ok "register refuses a key whose public half it can't read" ||
+  no "register with a key whose public half it can't read recorded the agent, or said something else (exit $rc)" "$out"
+rm -rf "$T/dashkey" "$T/dashstore"
 chmod -R u+rwX "$T/store" 2>/dev/null
 # in agents / agents --names only, a non-file entry at <name>.md (folder, FIFO, or link to either) is skipped with a
 # warning on stderr so the rest still list, while a dangling link still stops the listing and single-agent commands stop

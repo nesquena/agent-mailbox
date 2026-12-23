@@ -1259,7 +1259,7 @@ register|update)
       [ -f "$keyfile" ] || die "no such key file $keyfile"
       pub=$(cut -d' ' -f1,2 "$keyfile"); KEY="${keyfile%.pub}"
       [ -f "$KEY" ] || die "the private key ${KEY} (beside $keyfile) is missing"
-      [ "$(own_pub)" = "$pub" ] || die "$keyfile isn't the public half of $KEY"
+      { [ -n "$pub" ] && [ "$(own_pub)" = "$pub" ]; } || die "$keyfile isn't the public half of $KEY"
       # written to the config below, once the record is signed with it (a key whose passphrase isn't given leaves
       # the config as it was)
       kd=$(phys "$(dirname "$KEY")") || die "can't read back the path of $(dirname "$KEY"), the key's folder, to record it: move the key to a folder whose path can be read"
@@ -1276,6 +1276,8 @@ register|update)
         printf 'generated a signing key at %s (keep the private half on this machine only)\n' "$KEY"
       fi
       pub=$(own_pub)
+      # (with none, the record would say the agent has no key)
+      [ -n "$pub" ] || die "can't read the public half of $KEY: restore it with 'ssh-keygen -y -f $KEY > $KEY.pub', then run register again"
     else
       require_sigs && die "this store requires signatures, and ssh-keygen (OpenSSH 8.1+) isn't available here"
       warn "ssh-keygen -Y (OpenSSH 8.1+) isn't available: registering without a signing key (mail from you will be unsigned)"
