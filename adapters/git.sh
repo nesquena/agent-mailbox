@@ -955,10 +955,19 @@ ad_commit() {
   if ad_git diff --cached --quiet -- $keep; then AD_UNCHANGED=1; return 0; fi
   # (catch stop signals around git commit too: a signal right as commit succeeds, or a group signal that kills git commit
   # during foreground gc --auto after HEAD already moved, enters ad_push's exit-4 path instead of exiting 130 silently)
+  ac_tr=""
+  if [ -z "${AD_INIT:-}" ] && [ -n "${ME:-}" ] && matches "$NAME_RE" "$ME"; then
+    ac_sid=$(session_id_ensure) && ac_tr="Agent-Mailbox-Session: $ac_sid" || :
+  fi
   ac_pre=$(ad_head_oid) || ac_pre=""
   ap_sig=""; trap 'ap_sig=1' INT TERM HUP
   # shellcheck disable=SC2086
-  if ! ad_git commit -q -m "$msg" -- $keep >/dev/null; then
+  if [ -n "$ac_tr" ]; then
+    ad_git commit -q -m "$msg" -m "$ac_tr" -- $keep >/dev/null
+  else
+    ad_git commit -q -m "$msg" -- $keep >/dev/null
+  fi
+  if [ $? -ne 0 ]; then
     if [ -n "$ap_sig" ]; then
       ac_post=$(ad_head_oid) || ac_post=""
       [ "$ac_post" != "$ac_pre" ] || { ad_sig_trap; exit 130; }
@@ -1056,3 +1065,100 @@ ad_history() {
 ad_show() { as_l=$(ad_git --literal-pathspecs ls-tree "$1" -- "$2" 2>/dev/null) || return 2
   case $as_l in (*"$NL"*) return 2 ;; ([0-7]*" blob "*) ;; (*) return 1 ;; esac
   ad_git show "$1:$2" -- 2>/dev/null || return 2; }
+
+# ad_other_session [peek]: print "<session-id> <epoch>" lines, newest first, for other state folders that wrote
+# under $ME within the last hour (with +5 min future skew tolerance), after this one's own newest commit. One that never
+# wrote here sees none, so taking over from a session that stopped, in a new container say, doesn't warn; one that did,
+# and comes back after another took over, does until it writes (it can't be told from one that was only idle). Reads
+# refs/agent-mailbox/peek when peek is passed, or refs/remotes/origin/$BRANCH otherwise. Never writes to $STATE. Exits 0
+# if any found, 1 otherwise.
+# ceilings: inspects up to 200 recent commits matching both author and committer within --max-age (now - 7200 s),
+# so a burst of >200 matching commits, or one commit by anyone dated before that, can hide an older commit; ROOT=. scans
+# the whole branch and may see commits from a sibling root on the same branch; a mailbox reached by two spellings of its
+# address or folder from one state folder counts as two sessions; copies of one state folder (a snapshot or a container
+# image that holds it, say) count as one.
+ad_other_session() {
+  [ -n "${ME:-}" ] && matches "$NAME_RE" "$ME" || return 1
+  if [ "${1:-}" = peek ]; then os_ref="refs/agent-mailbox/peek"; else os_ref="refs/remotes/origin/$BRANCH"; fi
+  os_tip=$(ad_ref_oid "$os_ref") && [ -n "$os_tip" ] || return 1
+  os_own=$(session_id_read) && [ -n "$os_own" ] || return 1
+  os_now=$(date +%s)
+  case "$os_now" in (''|*[!0-9]*) return 1 ;; esac
+  os_min=$((os_now - 3600)); [ "$os_min" -ge 1 ] || os_min=1
+  os_max=$((os_now + 300))
+  os_age=$((os_now - 7200)); [ "$os_age" -ge 1 ] || os_age=1
+  os_rr=$(printf '%s\n' "$ROOT" | sed -e ':a' -e 's#/\./#/#' -e 'ta' -e ':b' -e 's#^\./##' -e 'tb' -e 's#/\.$##' -e 's#^\.$##')
+  os_sep=$(session_id_gen) && [ -n "$os_sep" ] && os_sep="AMSEP-$os_sep" || os_sep="AMSEP-$$-$os_now"
+  os_l=$(if [ -n "$os_rr" ]; then
+    ad_git -c log.mailmap=false log --full-history --max-age="$os_age" -n 200 --fixed-strings \
+      --author="$ME <$ME@agent-mailbox.invalid>" --committer="$ME <$ME@agent-mailbox.invalid>" \
+      --format="$os_sep%x09%ct%x09%an%x09%ae%x09%cn%x09%ce%n%B" "$os_tip" -- "$os_rr/" 2>/dev/null
+  else
+    ad_git -c log.mailmap=false log --full-history --max-age="$os_age" -n 200 --fixed-strings \
+      --author="$ME <$ME@agent-mailbox.invalid>" --committer="$ME <$ME@agent-mailbox.invalid>" \
+      --format="$os_sep%x09%ct%x09%an%x09%ae%x09%cn%x09%ce%n%B" "$os_tip" -- 2>/dev/null
+  fi | LC_ALL=C tr '\000' '?' | LC_ALL=C awk \
+    -v sep="$os_sep" -v me="$ME" -v own="$os_own" -v tmin="$os_min" -v tmax="$os_max" -v cr="$CR" -v tab="$TAB" '
+    function flush(  i, k, has_subj, sid, v) {
+      if (done || !in_c || !ok_c) { in_c = 0; ok_c = 0; nb = 0; return }
+      while (nb > 0 && b[nb] == "") nb--
+      k = 0
+      for (i = nb; i >= 1; i--) if (b[i] == "") { k = i; break }
+      if (k > 1) {
+        has_subj = 0
+        for (i = 1; i < k; i++) if (b[i] != "") { has_subj = 1; break }
+        if (has_subj) {
+          sid = ""
+          for (i = k + 1; i <= nb; i++) {
+            if (!(b[i] ~ /^[A-Za-z0-9-]+: / || (i > k + 1 && b[i] ~ ("^[ " tab "]")))) { sid = ""; break }
+            if (index(b[i], "Agent-Mailbox-Session: ") == 1) {
+              v = substr(b[i], 24)
+              if (length(v) == 16 && v !~ /[^0-9a-f]/) sid = v
+              else sid = ""
+            }
+          }
+          if (sid == own) done = 1
+          else if (sid != "" && in_t) {
+            if (!(sid in latest) || ct > latest[sid]) latest[sid] = ct
+          }
+        }
+      }
+      in_c = 0; ok_c = 0; nb = 0
+    }
+    {
+      line = $0
+      if (cr != "" && length(line) > 0 && substr(line, length(line)) == cr) line = substr(line, 1, length(line) - 1)
+      if (index(line, sep tab) == 1 && split(line, f, tab) == 6 && f[1] == sep) {
+        flush()
+        in_c = 1; nb = 0
+        in_t = (f[2] ~ /^[1-9][0-9]*$/ && f[2] + 0 >= tmin && f[2] + 0 <= tmax)
+        ok_c = (f[3] == me && f[4] == me "@agent-mailbox.invalid" &&
+          f[5] == me && f[6] == me "@agent-mailbox.invalid")
+        ct = f[2] + 0
+        next
+      }
+      if (in_c && ok_c) b[++nb] = line
+    }
+    END {
+      flush()
+      n = 0
+      for (k in latest) keys[++n] = k
+      for (i = 1; i <= n; i++) {
+        for (j = i + 1; j <= n; j++) {
+          if (latest[keys[j]] > latest[keys[i]] || (latest[keys[j]] == latest[keys[i]] && keys[j] < keys[i])) {
+            tmp = keys[i]; keys[i] = keys[j]; keys[j] = tmp
+          }
+        }
+      }
+      for (i = 1; i <= n; i++) print keys[i] " " latest[keys[i]]
+      if (n > 0 && !done) print "-"
+    }')
+  # (none of its own among those: one from before then still counts, however old)
+  case $os_l in
+    ('') return 1 ;;
+    (*"$NL-") os_l=${os_l%"$NL-"}
+      os_o=$(ad_git -c log.mailmap=false log -n 1 --fixed-strings --author="$ME <$ME@agent-mailbox.invalid>" \
+        --grep="Agent-Mailbox-Session: $os_own" --format=%H "$os_tip" -- 2>/dev/null) && [ -n "$os_o" ] || return 1 ;;
+  esac
+  printf '%s\n' "$os_l"
+}
