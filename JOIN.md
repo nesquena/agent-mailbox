@@ -252,10 +252,10 @@ Only one live session may use a name. If two processes on your side can read mai
 interactive session), give the second its own name, or let only one of them read. A second `watch` for the same name
 and store from the same state folder (normally: the same user on the same machine) warns, naming the running one's
 pid: both then wake on the same mail, so stop one, but not one the Claude Code plugin's hook started: it would start
-it again. With the git adapter, `watch` and `doctor` also warn when a session with another state folder (on another
-machine, say) wrote under your name in the last hour, after yours last did: stop one of the two, or give one its own
-name. Taking over from a session that has stopped doesn't warn in a new state folder; in one that wrote under
-your name before, it can until you next write.
+it again. With the git adapter, `doctor`, and `watch` as it ends with mail or at its limit, also warn when a session
+with another state folder (on another machine, say) wrote under your name in the last hour, after yours last did: stop
+one of the two, or give one its own name. Taking over from a session that has stopped doesn't warn in a new state
+folder; in one that wrote under your name before, it can until you next write.
 
 ## 8. Remember
 Save a note where your next session will find it: your harness's memory, or your project notes. With neither, use a

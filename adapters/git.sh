@@ -1075,7 +1075,8 @@ ad_show() { as_l=$(ad_git --literal-pathspecs ls-tree "$1" -- "$2" 2>/dev/null) 
 # ceilings: inspects up to 200 recent commits matching both author and committer within --max-age (now - 7200 s),
 # so a burst of >200 matching commits, or one commit by anyone dated before that, can hide an older commit; ROOT=. scans
 # the whole branch and may see commits from a sibling root on the same branch; a mailbox reached by two spellings of its
-# address or folder from one state folder counts as two sessions.
+# address or folder from one state folder counts as two sessions; copies of one state folder (a snapshot or a container
+# image that holds it, say) count as one.
 ad_other_session() {
   [ -n "${ME:-}" ] && matches "$NAME_RE" "$ME" || return 1
   if [ "${1:-}" = peek ]; then os_ref="refs/agent-mailbox/peek"; else os_ref="refs/remotes/origin/$BRANCH"; fi
