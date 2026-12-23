@@ -61,6 +61,11 @@ assert_output_lacks() {
   fi
 }
 
+# the session id on the store's newest commit
+last_sid() {
+  git --git-dir="$1" log -n 1 --format=%B main | sed -n 's/^Agent-Mailbox-Session: //p'
+}
+
 wait_for() {
   local tries=$1; shift
   while [ "$tries" -gt 0 ]; do
@@ -119,8 +124,8 @@ EOF
 
 @test "register, update, send, and consume stamp Agent-Mailbox-Session and preserve subject" {
   run_as "$HOME_A" update --about "updated-a"
-  local sid
-  sid=$(cat "$(state_of "$HOME_A")/session-id")
+  local sid bob_sid
+  sid=$(last_sid "$STORE")
   printf '%s\n' "$sid" | grep -Eq '^[0-9a-f]{16}$'
   # register commit for alice carried the trailer (same state folder)
   local reg_subj reg_body
@@ -134,12 +139,28 @@ EOF
   # send commit (bob sends to alice, then alice consumes)
   run_as "$HOME_A" --as bob send alice hello-sess "$T/msg.md"
   [ "$(git --git-dir="$STORE" log -n 1 --format='%s')" = "mail(to-alice): hello-sess" ]
-  printf '%s\n' "$(git --git-dir="$STORE" log -n 1 --format='%B')" | grep -qx "Agent-Mailbox-Session: $sid"
+  # (another name in the same state folder has another id, so the store doesn't show that they share it)
+  bob_sid=$(last_sid "$STORE")
+  printf '%s\n' "$bob_sid" | grep -Eq '^[0-9a-f]{16}$'
+  [ "$bob_sid" != "$sid" ]
   local mfile
   mfile=$(run_as "$HOME_A" list | head -n 1)
   run_as "$HOME_A" consume "$mfile"
   [ "$(git --git-dir="$STORE" log -n 1 --format='%s' | sed 's/ *$//')" = "mail(to-alice): consumed $(basename "$mfile" .md)" ]
   printf '%s\n' "$(git --git-dir="$STORE" log -n 1 --format='%B')" | grep -qx "Agent-Mailbox-Session: $sid"
+}
+
+@test "a session id differs from store to store, and none shows the id kept in the state folder" {
+  local s="$T/second.git" here there
+  git init -q --bare -b main "$s"
+  run_as "$HOME_A" update --about "updated-again"
+  here=$(last_sid "$STORE")
+  AGENT_MAILBOX_STORE="$s" run_as "$HOME_A" init
+  AGENT_MAILBOX_STORE="$s" run_as "$HOME_A" register --kind test --about a --no-key
+  there=$(last_sid "$s")
+  [ -n "$here" ] && [ -n "$there" ] && [ "$here" != "$there" ]
+  run cat "$(state_of "$HOME_A")/session-id"
+  [ -n "$output" ] && [ "$output" != "$here" ] && [ "$output" != "$there" ]
 }
 
 @test "same state folder produces no warning in doctor or watch (including when watch starts before session-id exists)" {
@@ -158,7 +179,7 @@ EOF
   # Now commit from the SAME state folder while watch is running (creates session-id live)
   run_as "$h" update --about "fresh-2"
   local sid
-  sid=$(cat "$(state_of "$h")/session-id")
+  sid=$(last_sid "$s")
   printf '%s\n' "$sid" | grep -Eq '^[0-9a-f]{16}$'
   local rc=0
   wait "$WATCH_PID" || rc=$?
@@ -170,12 +191,47 @@ EOF
   assert_output_lacks 'another session for'
 }
 
+@test "taking over from a session that has stopped warns in neither doctor nor watch" {
+  run_as "$HOME_A" update --about "from-a, then stopped"
+  # (the new session's state folder has an id already, from writing under another name)
+  run_as "$HOME_C" --as bob update --about "bob-from-c"
+  # before the new session has written, and after
+  local n
+  for n in 1 2; do
+    expect 0 'ok   alice is registered and active' run_as "$HOME_C" doctor
+    assert_output_lacks 'another session for'
+    expect 2 'no mail for alice' run_as "$HOME_C" watch 1 2
+    assert_output_lacks 'another session for'
+    run_as "$HOME_C" update --about "from-c"
+  done
+  # the old one, if it's still running after all, hears of it
+  expect 0 'warn another session for alice wrote to this store' run_as "$HOME_A" doctor
+}
+
+@test "a session that last wrote long ago still hears of another one" {
+  local s="$T/idle.git" h="$T/idle-h" p="$T/idle-p" old
+  git init -q --bare -b main "$s"
+  mkdir -p "$h"
+  run_as "$h" setup --store "$s" --name alice
+  run_as "$h" init
+  run_as "$h" register --kind test --about alice --no-key
+  # (its own commit, moved back three hours, past the ones looked at first)
+  old="@$(($(date +%s) - 10800)) +0000"
+  git clone -q --branch main "$s" "$p"
+  GIT_AUTHOR_NAME=alice GIT_AUTHOR_EMAIL=alice@agent-mailbox.invalid GIT_COMMITTER_NAME=alice \
+    GIT_COMMITTER_EMAIL=alice@agent-mailbox.invalid GIT_COMMITTER_DATE="$old" git -C "$p" commit -q --amend --no-edit --reset-author --date "$old"
+  git -C "$p" push -q --force origin main
+  plant_commit "$s" alice alice@agent-mailbox.invalid alice alice@agent-mailbox.invalid "@$(date +%s) +0000" "$(printf 'other\n\nAgent-Mailbox-Session: deadbeef01234567')"
+  expect 0 'warn another session for alice wrote to this store .*session deadbeef01234567' run_as "$h" doctor
+}
+
 @test "second state folder warns in doctor (exit 0) and watch startup (normal exit 2 and 0)" {
+  run_as "$HOME_B" update --about "from-b"
   run_as "$HOME_A" update --about "from-a"
   local sid_a
-  sid_a=$(cat "$(state_of "$HOME_A")/session-id")
-  expect 0 "warn another session for alice wrote to this store .* ago \\(session $sid_a\\); only one live session may use a name: stop the other session.*update --status retired" run_as "$HOME_B" doctor
-  expect 2 "watch: another session for alice wrote to this store .* ago \\(session $sid_a\\); only one live session may use a name: stop the other session.*update --status retired" run_as "$HOME_B" watch 1 2
+  sid_a=$(last_sid "$STORE")
+  expect 0 "warn another session for alice wrote to this store .* ago, after this one last did \\(session $sid_a\\); only one live session may use a name: stop one of them" run_as "$HOME_B" doctor
+  expect 2 "watch: another session for alice wrote to this store .* ago, after this one last did \\(session $sid_a\\); only one live session may use a name: stop one of them" run_as "$HOME_B" watch 1 2
   # Delivery still works normally with warning on stderr and mail list on stdout
   run_as "$HOME_A" --as bob send alice wake-b "$T/msg.md"
   local out_b="$T/b.stdout" err_b="$T/b.stderr" rc=0
@@ -200,7 +256,7 @@ EOF
   run_as "$cb" register --kind test --about carol --no-key
   run_as "$cb" --as bob register --kind test --about b --no-key
   local sid_b
-  sid_b=$(cat "$(state_of "$cb")/session-id")
+  sid_b=$(git --git-dir="$s" log --grep='^mailbox: carol registers$' -n 1 --format=%B main | sed -n 's/^Agent-Mailbox-Session: //p')
   local wout="$T/mid-watch.out"
   HOME="$cb" "$SH" "$CLI" watch 1 15 >"$wout" 2>&1 3>&- &
   WATCH_PID=$!
@@ -208,7 +264,7 @@ EOF
   # carol-a commits twice (update + send to bob)
   run_as "$ca" update --about "carol-a-1"
   local sid_a
-  sid_a=$(cat "$(state_of "$ca")/session-id")
+  sid_a=$(last_sid "$s")
   [ "$sid_a" != "$sid_b" ]
   wait_for 80 grep -q "session $sid_a" "$wout"
   run_as "$ca" send bob ping-from-a "$T/msg.md"
@@ -216,7 +272,7 @@ EOF
   # carol-c also commits while watch is running
   run_as "$cc" update --about "carol-c-1"
   local sid_c
-  sid_c=$(cat "$(state_of "$cc")/session-id")
+  sid_c=$(last_sid "$s")
   wait_for 80 grep -q "session $sid_c" "$wout"
   local rc=0
   wait "$WATCH_PID" || rc=$?
@@ -247,7 +303,7 @@ EOF
   wait_for 50 test -f "$(state_of "$hb")/run/dave.pid"
   run_as "$ha" consume "$mfile"
   local sid_a
-  sid_a=$(cat "$(state_of "$ha")/session-id")
+  sid_a=$(last_sid "$s")
   wait_for 80 grep -q "session $sid_a" "$wout"
   local rc=0
   wait "$WATCH_PID" || rc=$?
@@ -329,26 +385,25 @@ EOF
   fi
 }
 
-@test "doctor on read-only STATE still detects another session without writing session-id" {
-  local s="$T/ro.git" ha="$T/ro-a" hb="$T/ro-b"
+@test "doctor on a read-only state folder still hears of another session, and creates no session-id" {
+  local s="$T/ro.git" ha="$T/ro-a" hb="$T/ro-b" sid_a ro_state
   git init -q --bare -b main "$s"
   mkdir -p "$ha" "$hb"
   run_as "$ha" setup --store "$s" --name frank
   run_as "$ha" init
   run_as "$ha" register --kind test --about frank --no-key
-  local sid_a
-  sid_a=$(cat "$(state_of "$ha")/session-id")
   run_as "$hb" setup --store "$s" --name frank
-  # First sync once via agents so hb's clone exists, then remove session-id and make STATE read-only
-  run_as "$hb" agents >/dev/null
-  rm -f "$(state_of "$hb")/session-id"
-  local ro_state
+  run_as "$hb" update --about "frank-b"
+  run_as "$ha" update --about "frank-a"
+  sid_a=$(last_sid "$s")
   ro_state=$(state_of "$hb")
   chmod a-w "$ro_state"
   run env HOME="$hb" "$SH" "$CLI" doctor
   chmod u+w "$ro_state"
   [ "$status" -eq 0 ]
   printf '%s\n' "$output" | grep -q "session $sid_a"
+  rm -f "$ro_state/session-id"
+  expect 0 'ok   frank is registered and active' run_as "$hb" doctor
   [ ! -e "$ro_state/session-id" ]
 }
 
