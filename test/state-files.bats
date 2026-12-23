@@ -882,7 +882,7 @@ tmpbin() {
     left=$(find "$STATE/rewake/alice/s-stage@"* -name "${k#*:}" -size +0)
     rm -rf "$STATE/rewake/alice/s-stage@"*
     [ "$status" -eq 2 ] && [ -z "$left" ] &&
-      printf '%s\n' "$output" | grep -q "couldn't record that in .*/s-stage@badcafe[ab]/${k#*:} (is the disk full" ||
+      printf '%s\n' "$output" | grep -q "couldn't record that in .*/agent-mailbox-rewake\.[A-Za-z0-9]* (is the disk full" ||
       { rm -f "$msg"; echo "$k: status $status, left [$left], output: $output"; return 1; }
   done
   rm -f "$msg" "$STATE/session-stores/s-stage"
@@ -905,7 +905,9 @@ tmpbin() {
   printf '%s alice %s\n' "$SID" "$CFG" > "$STATE/session-stores/s-nopid"
   d="$STATE/rewake/alice/s-nopid@$SID"
   mkdir "$T/pidbin"
-  printf '#!/bin/sh\ncase "$*" in (*/pid) exit 1 ;; esac\nexec "%s" "$@"\n' "$(command -v mv)" > "$T/pidbin/mv"
+  # (nor the note while the mutex is there, as when it holds the disk's last room)
+  printf '#!/bin/sh\ncase "$*" in (*/pid) exit 1 ;; (*/declined) [ ! -e "%s/claiming" ] || exit 1 ;; esac\nexec "%s" "$@"\n' \
+    "$d" "$(command -v mv)" > "$T/pidbin/mv"
   chmod +x "$T/pidbin/mv"
   run bounded 15 rewake_pty '{"session_id":"s-nopid","prompt_id":"p-nopid"}' AGENT_MAILBOX_REWAKE_MAX=12 PATH="$T/pidbin:$PATH"
   declined=$(cat "$d/declined" 2>/dev/null) || declined=""
@@ -936,11 +938,36 @@ tmpbin() {
 }
 
 @test "the rewake hook's mutex names its owner, and can be taken with no room for the name" {
-  # the hook's own functions; a file size limit of 0 stands in for a full disk
+  # the hook's own functions; a file size limit of 0 stands in for a full disk, and the printf for a stop sent to the
+  # whole process group as the name is written
   sed -n '/^plain()/p;/^claim() {/,/^unclaim()/p' "$ROOTDIR/hooks/claude-rewake.sh" > "$T/claim.sh"
   mkdir "$T/claimrun"
   run "$SH" -c '. "$1"; run=$2; claim && holding && ! claim && unclaim && ! holding && echo named
-    ulimit -f 0; claim && ! claim && ! holding && unclaim && [ ! -e "$run/claiming" ] && echo unnamed' sh "$T/claim.sh" "$T/claimrun"
+    printf() { sh -c "kill -TERM \$PPID"; command printf "$@"; }; claim && holding && unclaim && echo stopped
+    unset -f printf; ulimit -f 0; claim && ! claim && ! holding && unclaim && [ ! -e "$run/claiming" ] && echo unnamed' sh "$T/claim.sh" "$T/claimrun"
   [ "$output" = "named
-unnamed" ]
+stopped
+unnamed" ] || { printf 'output: %s\n' "$output"; return 1; }
+}
+
+@test "the multi-store rewake hook keeps a staged file whole or not at all" {
+  sed -n '/^stage()/p' "$ROOTDIR/hooks/claude-rewake.sh" > "$T/stage.sh"
+  run "$SH" -c '. "$1"; echo a | stage "$2" && [ -s "$2" ] && echo whole
+    ulimit -f 1; head -c 5000 /dev/zero | stage "$2" || { [ ! -e "$2" ] && echo none; }' sh "$T/stage.sh" "$T/staged"
+  [ "$output" = "whole
+none" ] || { printf 'output: %s\n' "$output"; return 1; }
+}
+
+@test "the multi-store rewake hook records mail in its store's folder when its list of folders is lost" {
+  need_pty
+  printf 'hi\n' > "$T/dirs-body"
+  "$SH" "$CLI" send alice dirs-msg "$T/dirs-body" >/dev/null 2>&1
+  msg=$(find "$T/store/mailbox/inbox/alice" -name '*-alice-dirs-msg.md')
+  printf 'badcaff1 alice %s\nbadcaff2 alice %s\n' "$CFG" "$CFG" > "$STATE/session-stores/s-dirs"
+  tmpbin dirs
+  run bounded 25 rewake_pty '{"session_id":"s-dirs"}' AGENT_MAILBOX_REWAKE_MAX=20 PATH="$T/tmpbin:$PATH"
+  got=$(cat "$STATE/rewake/alice/s-dirs@"*/woke 2>/dev/null) || got=""
+  rm -rf "$STATE/rewake/alice/s-dirs@"* "$STATE/session-stores/s-dirs"; rm -f "$msg"
+  [ "$status" -eq 2 ]
+  printf '%s\n' "$got" | grep -q 'alice-dirs-msg.md$' || { printf 'recorded [%s], output: %s\n' "$got" "$output"; return 1; }
 }

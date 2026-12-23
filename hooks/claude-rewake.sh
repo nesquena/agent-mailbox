@@ -209,7 +209,8 @@ if [ "$n" -ge 2 ]; then
       j=1; while [ "$j" -le "$i" ]; do
         if [ -f "$each/wake.$j" ]; then
           fr=2
-          d=$(sed -n "${j}p" "$each/dirs")
+          # (from the list its run was started from: dirs may have found no room)
+          split "$(sed -n "${j}p" "$each/list")"; d="$state/rewake/$name/$sid@$store"
           # (a run that woke always says why: with nothing here, the temporary folder had no room for it)
           [ -s "$each/err.$j" ] || printf '%s\n' "agent-mailbox: a watcher woke this session, but what it said couldn't be kept in ${each%/*} (is the disk full?): read your mail, or run doctor." >&2
           [ ! -f "$each/wake.$j.pending" ] || state_append "$d/woke" < "$each/wake.$j.pending" || unsaved "$d/woke"
@@ -393,9 +394,9 @@ esac
 # owner's pid, written as it's created, so a stop at any point can tell whether the mutex is this hook's. An empty
 # file needs no room, so on a full disk the claim still stands, without the pid: there a stop before the unclaim
 # leaves it for the next hook to clear after a minute. A stop sent to the whole process group doesn't end the claim
-# halfway)
+# halfway. The subshell's own output goes nowhere: macOS's bash prints there, as it exits, a pid it couldn't write)
 claim() { [ ! -e "$run/claiming" ] && [ ! -L "$run/claiming" ] &&
-  ( trap '' XFSZ TERM INT HUP; set -C; { printf '%s\n' $$ || :; } > "$run/claiming" ) 2>/dev/null; }
+  ( trap '' XFSZ TERM INT HUP; set -C; { printf '%s\n' $$ || :; } > "$run/claiming" ) > /dev/null 2>&1; }
 holding() { hp=""; { plain "$run/claiming" && read -r hp < "$run/claiming"; } 2>/dev/null; [ "$hp" = $$ ]; }
 unclaim() { rm -f "$run/claiming" 2>/dev/null; }
 # note <name>: a note for the guard naming the latest stop's key (a hook can run on through several stops)
@@ -487,10 +488,11 @@ if mine; then takeover || { ! plain "$run/committed.$mp" || note last; unclaim; 
 # live hook holds the lock, as it may be that hook's; old committed markers go too)
 rm -f "$run/deadline" "$run"/committed.* 2>/dev/null
 printf '%s %s\n' $$ "$start" | state_replace "$run/started" || :
-# (with no room for the pid file, the hook would hold no lock and each later stop would start another: it steps aside)
+# (with no room for the pid file, the hook would hold no lock and each later stop would start another: it steps aside,
+# the mutex given up first, as it may hold the room the note needs)
 ours=1
 printf '%s %s %s%s\n' $$ "$sid" "${ccpid:--}" "${hs:+ $hs}" | state_replace "$run/pid" ||
-  { printf '%s\n' "$key" | state_replace "$run/declined" || :; ours=""; unclaim; exit 0; }
+  { ours=""; unclaim; printf '%s\n' "$key" | state_replace "$run/declined" || :; exit 0; }
 unclaim
 set -- --as "$name"; [ -z "$conf" ] || set -- --config "$conf" "$@"
 # word <text>: <text> as one shell word, quoted unless it's only characters the shell reads literally
@@ -583,7 +585,7 @@ while :; do
       # never step on each other's pending mail and the parent records it only after passing the wake on)
       # (no names in the watcher's output: it couldn't be kept, as on a full disk, so there's nothing to record)
       if [ "$nm" = 0 ]; then unsaved "$run/out"
-      elif [ -n "$kid" ] && [ -n "$commit" ]; then printf '%s\n' "$new" | stage "$commit.pending" || unsaved "$run/woke"
+      elif [ -n "$kid" ] && [ -n "$commit" ]; then printf '%s\n' "$new" | stage "$commit.pending" || unsaved "${commit%/*}"
       else printf '%s\n' "$new" | state_append "$run/woke" || unsaved "$run/woke"; fi
       exit 2 ;;
     2)
@@ -607,7 +609,7 @@ while :; do
     printf '%s\n' "agent-mailbox: the watcher for $name can't go on (exit $rc). See why: $(cmd) agents, or the watcher's last output in $(word "$run/out"). It keeps retrying quietly; tell your human." >&2
     # (a run for one of several stores stages the error beside its wake marker in the parent's temp folder, so hooks
     # never step on each other's pending error and the parent records it only after passing the wake on)
-    if [ -n "$kid" ] && [ -n "$commit" ]; then printf '%s' "$ek" | stage "$commit.err" || unsaved "$run/error"; else printf '%s' "$ek" | state_replace "$run/error" || unsaved "$run/error"; fi
+    if [ -n "$kid" ] && [ -n "$commit" ]; then printf '%s' "$ek" | stage "$commit.err" || unsaved "${commit%/*}"; else printf '%s' "$ek" | state_replace "$run/error" || unsaved "$run/error"; fi
     exit 2
   fi
   [ $(( $(date +%s) - start )) -lt "$max" ] || { commit_wake; note last
