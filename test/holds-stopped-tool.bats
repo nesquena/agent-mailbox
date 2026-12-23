@@ -57,3 +57,39 @@ TOOL
   expect 0 'o/r#2 released by rel at v1 .*verified' as reader holds "o/r#2" --version v1
   [ "$(printf '%s\n' "$output" | grep -c 'released by rel')" -eq 1 ]
 }
+
+@test "holds never passes a held item when its shell can't open another file" {
+  [ -n "$SSH" ] || skip "needs ssh-keygen -Y (OpenSSH 8.1+)"
+  command -v prlimit >/dev/null || skip "needs prlimit"
+  # ls runs last before the records are read: from there on, the shell running the CLI can open nothing (in bash, a
+  # $(...) it can't make a pipe for gives nothing, and 0)
+  mkdir "$T/bin-ls"
+  printf '#!/bin/sh\nprlimit --pid "$(cat "%s")" --nofile=3:3\nexec "%s" "$@"\n' "$T/cli.pid" "$(command -v ls)" > "$T/bin-ls/ls"
+  chmod +x "$T/bin-ls/ls"
+  run env PATH="$T/bin-ls:$PATH" HOME="$T/reader" AGENT_MAILBOX_KEY="$T/reader/key" sh -c 'echo $$ > "$1"; shift; exec "$@"' sh \
+    "$T/cli.pid" "$SH" "$CLI" holds "o/r#1" --version v1
+  [ "$status" -ne 0 ] || { printf 'holds passed:\n%s\n' "$output" >&2; return 1; }
+}
+
+# mail_between_looks <topic> <send option> <value>: run holds on o/r#3, which rel released at v1, with that mail from hld
+# arriving once the first look is done (it removes its temp folder)
+mail_between_looks() {
+  local bin="$T/bin-rm-$1"; mkdir "$bin"
+  cat > "$bin/rm" <<TOOL
+#!/bin/sh
+"$(command -v rm)" "\$@" || exit
+case "\$*" in (*tmp.holds.*) ;; (*) exit 0 ;; esac
+[ ! -e "$bin/sent" ] || exit 0
+: > "$bin/sent"
+PATH="$PATH" HOME="$T/hld" AGENT_MAILBOX_KEY="$T/hld/key" "$SH" "$CLI" send reader "$1" "$T/msg.md" "$2" "$3" >/dev/null 2>&1
+TOOL
+  chmod +x "$bin/rm"
+  PATH="$bin:$PATH" as reader holds "o/r#3" --version v1
+}
+
+@test "holds goes by the second look when it finds a hold, and stops when the looks don't agree" {
+  [ -n "$SSH" ] || skip "needs ssh-keygen -Y (OpenSSH 8.1+)"
+  as rel send reader rel3 "$T/msg.md" --release "o/r#3 v1"
+  expect 1 "didn't agree .*run holds again" mail_between_looks hld3a --release "o/r#3 v1"
+  expect 5 'o/r#3 is held by hld at v1' mail_between_looks hld3b --hold "o/r#3 v1"
+}
