@@ -78,7 +78,8 @@ that runs somewhere that stays up (approach 4).
     of its intervals (or, before its first poll ended, since it started);
   - **mail was reported but the agent didn't act:** mail reported more than 10 minutes ago is still waiting, and
     nothing has read, consumed, sent or deferred (`later`) mail from this state folder since. The agent may not have
-    woken: check that your harness wakes it when `watch` exits with mail.
+    woken: check that your harness wakes it when `watch` exits with mail. When it can't list the inbox to see whether
+    that mail is still waiting, `doctor` says so instead.
 
   These records are advisory. One that can't be written changes nothing else.
 
