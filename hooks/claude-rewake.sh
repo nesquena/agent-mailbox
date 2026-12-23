@@ -82,6 +82,8 @@ state_append() ( sa_f=$1
   clear_way "$sa_f" || exit 1
   trap '' XFSZ; { cat >> "$sa_f"; } 2>/dev/null )
 state_touch() { state_replace "$1" < /dev/null; }
+# stage <path>: stdin at <path> in the hook's own temporary folder, whole or not at all
+stage() { ( trap '' XFSZ; cat > "$1" ) 2>/dev/null || { rm -f -- "$1"; return 1; }; }
 # unsaved <path>: what the session was just told couldn't be recorded there, so say why it may hear it again
 unsaved() { printf '%s\n' "agent-mailbox: couldn't record that in $1 (is the disk full, or the file read-only?), so you may be told again." >&2; }
 stores() { plain "$state/session-stores/$sid" || return 0
@@ -207,7 +209,10 @@ if [ "$n" -ge 2 ]; then
       j=1; while [ "$j" -le "$i" ]; do
         if [ -f "$each/wake.$j" ]; then
           fr=2
-          d=$(sed -n "${j}p" "$each/dirs")
+          # (from the list its run was started from: dirs may have found no room)
+          split "$(sed -n "${j}p" "$each/list")"; d="$state/rewake/$name/$sid@$store"
+          # (a run that woke always says why: with nothing here, the temporary folder had no room for it)
+          [ -s "$each/err.$j" ] || printf '%s\n' "agent-mailbox: a watcher woke this session, but what it said couldn't be kept in ${each%/*} (is the disk full?): read your mail, or run doctor." >&2
           [ ! -f "$each/wake.$j.pending" ] || state_append "$d/woke" < "$each/wake.$j.pending" || unsaved "$d/woke"
           # (a staged error is recorded only if the store's error state hasn't changed since it was staged: a newer
           # hook that cleared it with a wake, or recorded another, wins. The record keeps the time its error was
@@ -385,17 +390,21 @@ esac
 # everywhere: some coreutils check, then create). One left by a hook that died while holding it goes after a minute,
 # and so does the folder an older version used. ceiling: two hooks clearing the same stale one at once can both get
 # in (one removes the other's fresh claim); that needs a hook killed while holding it, then two starting together
-# (anything already there is a claim that's taken: noclobber alone would open a FIFO, and wait on it)
-claim() { [ ! -e "$run/claiming" ] && [ ! -L "$run/claiming" ] && ( set -C; : > "$run/claiming" ) 2>/dev/null; }
+# (anything already there is a claim that's taken: noclobber alone would open a FIFO, and wait on it. It holds its
+# owner's pid, written as it's created, so a stop at any point can tell whether the mutex is this hook's. An empty
+# file needs no room, so on a full disk the claim still stands, without the pid: there a stop before the unclaim
+# leaves it for the next hook to clear after a minute. A stop sent to the whole process group doesn't end the claim
+# halfway. The subshell's own output goes nowhere: macOS's bash prints there, as it exits, a pid it couldn't write)
+claim() { [ ! -e "$run/claiming" ] && [ ! -L "$run/claiming" ] &&
+  ( trap '' XFSZ TERM INT HUP; set -C; { printf '%s\n' $$ || :; } > "$run/claiming" ) > /dev/null 2>&1; }
+holding() { hp=""; { plain "$run/claiming" && read -r hp < "$run/claiming"; } 2>/dev/null; [ "$hp" = $$ ]; }
 unclaim() { rm -f "$run/claiming" 2>/dev/null; }
 # note <name>: a note for the guard naming the latest stop's key (a hook can run on through several stops)
 note() { k=$({ plain "$run/key" && cat -- "$run/key"; } 2>/dev/null); printf '%s\n' "${k:-$key}" | state_replace "$run/$1" || :; }
-# (held: this hook holds the mutex, from the moment it takes it until the pid file is written, so a stop in between can
-# still release it, and clear the file; cleanup's own claim would fail while it's held. ours: it took the mutex, so it
-# may have a pid file to clear; until then cleanup leaves the mutex alone, so a hook that loses the claim and exits
-# never takes it, even for a moment, from one starting just then. Both are cleared once cleanup has run under the
-# mutex, so the EXIT trap's pass after a stop's doesn't take it again, from a hook starting just then)
-child="" dog="" held="" ours=""
+# (ours: this hook may have a pid file to clear; until then cleanup never takes the mutex, so a hook that loses the
+# claim and exits doesn't keep it, even for a moment, from one starting just then. Cleared once cleanup has run under
+# the mutex, so the EXIT trap's pass after a stop's doesn't take it again, from a hook starting just then)
+child="" dog="" ours=""
 # cleanup: the watcher and the watchdog, and everything under them (a sleep, a git fetch and its ssh), deepest first,
 # so none outlives the lock
 stop() { for k in $(pgrep -P "$1" 2>/dev/null); do stop "$k"; done; kill "$1" 2>/dev/null; }
@@ -405,8 +414,8 @@ stop() { for k in $(pgrep -P "$1" 2>/dev/null); do stop "$k"; done; kill "$1" 2>
 # exit 2 into exit 0)
 cleanup() { trap '' TERM INT HUP; sr_ign=1
   [ -z "$child" ] || stop "$child"; [ -z "$dog" ] || stop "$dog"
-  if [ -n "$held" ] || { [ -n "$ours" ] && claim; }; then
-    [ "$({ plain "$run/pid" && cut -d' ' -f1 -- "$run/pid"; } 2>/dev/null)" != $$ ] || rm -f -- "$run/pid" "$run/started" 2>/dev/null; held="" ours=""; unclaim
+  if holding || { [ -n "$ours" ] && claim; }; then
+    [ "$({ plain "$run/pid" && cut -d' ' -f1 -- "$run/pid"; } 2>/dev/null)" != $$ ] || rm -f -- "$run/pid" "$run/started" 2>/dev/null; ours=""; unclaim
   fi; }
 # commit_wake: ignore stop signals and mark this run's commit point (both for a multi-store parent and for a later
 # turn's hook considering a hand-off) before writing notes/notice
@@ -468,27 +477,23 @@ trap 'trap "" TERM INT HUP
     printf "%s\\n" "agent-mailbox: the watcher for $name reached its daily limit; nothing to do: end this turn and a new watcher starts." >&2; exit 2; fi
   cleanup; exit 0' TERM INT HUP
 trap cleanup EXIT
-# (held is set on the claim's own line: dash and bash run the trap for a stop that lands during claim's subshell (about
-# a fork's time) only once it has returned, before held is set, so such a stop leaves the mutex, which the next hook
-# clears after a minute)
-if claim && held=1 ours=1; then :; else
+if claim; then :; else
   [ -n "$(find "$run/claiming" -prune -mmin +1 2>/dev/null)" ] &&
-    { rm -f "$run/claiming" 2>/dev/null; rmdir "$run/claiming" 2>/dev/null; claim && held=1 ours=1; } || exit 0
+    { rm -f "$run/claiming" 2>/dev/null; rmdir "$run/claiming" 2>/dev/null; claim; } || exit 0
 fi
-# (both cleared before the unclaim: cleared after it, cleanup could remove a mutex another hook had just taken; if
-# stepping aside because the older hook committed a wake meanwhile, rewrite `last` for this stop in case the earlier
-# `rm -f "$run/last"` raced with its `note last`)
-if mine; then takeover || { ! plain "$run/committed.$mp" || note last; held="" ours=""; unclaim; exit 0; }; fi
+# (if stepping aside because the older hook committed a wake meanwhile, rewrite `last` for this stop in case the
+# earlier `rm -f "$run/last"` raced with its `note last`)
+if mine; then takeover || { ! plain "$run/committed.$mp" || note last; unclaim; exit 0; }; fi
 # (a deadline file an older version wrote, under the shared name, is no deadline of this run's; it goes only once no
 # live hook holds the lock, as it may be that hook's; old committed markers go too)
 rm -f "$run/deadline" "$run"/committed.* 2>/dev/null
 printf '%s %s\n' $$ "$start" | state_replace "$run/started" || :
-# (a stop between clearing held and the unclaim, one builtin's time, leaves the mutex, which the next hook clears after
-# a minute; clearing held after the unclaim instead would let cleanup remove a mutex another hook had just taken)
-# (with no room for the pid file, the hook would hold no lock and each later stop would start another: it steps aside)
+# (with no room for the pid file, the hook would hold no lock and each later stop would start another: it steps aside,
+# the mutex given up first, as it may hold the room the note needs)
+ours=1
 printf '%s %s %s%s\n' $$ "$sid" "${ccpid:--}" "${hs:+ $hs}" | state_replace "$run/pid" ||
-  { printf '%s\n' "$key" | state_replace "$run/declined" || :; exit 0; }
-held=""; unclaim
+  { ours=""; unclaim; printf '%s\n' "$key" | state_replace "$run/declined" || :; exit 0; }
+unclaim
 set -- --as "$name"; [ -z "$conf" ] || set -- --config "$conf" "$@"
 # word <text>: <text> as one shell word, quoted unless it's only characters the shell reads literally
 word() { case "$1" in (*[!A-Za-z0-9_./@%+:,-]*|'') printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")" ;; (*) printf '%s' "$1" ;; esac; }
@@ -578,7 +583,10 @@ while :; do
       printf '%s\n' "agent-mailbox: new mail for $name$m. Read it: $(cmd) read" >&2
       # (a run for one of several stores stages its list beside its wake marker in the parent's temp folder, so hooks
       # never step on each other's pending mail and the parent records it only after passing the wake on)
-      if [ -n "$kid" ] && [ -n "$commit" ]; then printf '%s\n' "$new" > "$commit.pending"; else printf '%s\n' "$new" | state_append "$run/woke" || unsaved "$run/woke"; fi
+      # (no names in the watcher's output: it couldn't be kept, as on a full disk, so there's nothing to record)
+      if [ "$nm" = 0 ]; then unsaved "$run/out"
+      elif [ -n "$kid" ] && [ -n "$commit" ]; then printf '%s\n' "$new" | stage "$commit.pending" || unsaved "${commit%/*}"
+      else printf '%s\n' "$new" | state_append "$run/woke" || unsaved "$run/woke"; fi
       exit 2 ;;
     2)
       commit_wake
@@ -601,7 +609,7 @@ while :; do
     printf '%s\n' "agent-mailbox: the watcher for $name can't go on (exit $rc). See why: $(cmd) agents, or the watcher's last output in $(word "$run/out"). It keeps retrying quietly; tell your human." >&2
     # (a run for one of several stores stages the error beside its wake marker in the parent's temp folder, so hooks
     # never step on each other's pending error and the parent records it only after passing the wake on)
-    if [ -n "$kid" ] && [ -n "$commit" ]; then printf '%s' "$ek" > "$commit.err"; else printf '%s' "$ek" | state_replace "$run/error" || unsaved "$run/error"; fi
+    if [ -n "$kid" ] && [ -n "$commit" ]; then printf '%s' "$ek" | stage "$commit.err" || unsaved "${commit%/*}"; else printf '%s' "$ek" | state_replace "$run/error" || unsaved "$run/error"; fi
     exit 2
   fi
   [ $(( $(date +%s) - start )) -lt "$max" ] || { commit_wake; note last
