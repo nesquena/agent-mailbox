@@ -1591,7 +1591,7 @@ agents)
   listable "$M/agents"
   for r in "$M"/agents/*.md; do { [ -e "$r" ] || [ -L "$r" ]; } || continue
     n=$(basename "$r" .md); ! matches "$NAME_RE" "$n" || { [ -e "$r" ] && [ ! -f "$r" ]; } || record_ok "$n" || :; done
-  [ -n "$names" ] || printf '%-24s %-8s %-10s %-4s %-9s %-16s %-8s %-24s %s\n' NAME STATUS KIND KEY SIG HUMAN ENV GROUPS ABOUT; fps=
+  [ -n "$names" ] || printf '%-24s %-8s %-10s %-4s %-9s %-16s %-8s %-24s %s\n' NAME STATUS KIND KEY SIG HUMAN ENV GROUPS ABOUT; fps= nosig=
   for r in "$M"/agents/*.md; do
     { [ -e "$r" ] || [ -L "$r" ]; } || continue
     n=$(basename "$r" .md); matches "$NAME_RE" "$n" || continue
@@ -1604,7 +1604,8 @@ agents)
     # (--names: each active agent whose record names it, one per line, ready for a loop that sends to each)
     if [ -n "$names" ]; then [ "$(field name "$r")" = "$n" ] && [ "$(field status "$r")" = active ] && echo "$n"; continue; fi
     k=no; rk=$(reg_key "$r") && k=yes
-    sig=$(verify_record "$n") || exit 1
+    # (a signature that can't be checked never hides the list: the row says ?, and the reason comes once, below)
+    sig=$(verify_record "$n" 2>/dev/null) || { sig="?"; [ -n "$nosig" ] || nosig=$( (verify_record "$n") 2>&1 >/dev/null | sed 's/^agent-mailbox: //'); }
     [ "$(field name "$r")" = "$n" ] || n="$n(!name)"
     [ -z "$rk" ] || { fp=$(fpnote "$rk"); [ -z "$fp" ] || fps="$fps$(printf '%-24s %s' "$n" "$fp")$NL"; }
     # the record's status, kind and about are escaped and cut to 200 bytes each, so no record can draw rows; human, env
@@ -1614,6 +1615,7 @@ agents)
         printf '%-24s %-8s %-10s %-4s %-9s %-16s %-8s %-24s %s\n' "$n" "$s" "$kd" "$k" "$sig" "${h:--}" "${e:--}" "$(printf '%s' "${g:--}" | tr ' ' ,)" "$ab"; }
   done
   [ -z "$names" ] || exit 0
+  [ -z "$nosig" ] || warn "SIG ? is a signature that couldn't be checked: $nosig"
   # each key's fingerprint, to compare with its agent's human out of band (`trust` prints the one it pins)
   [ -z "$fps" ] || printf '\nkey fingerprints:\n%s' "$fps" ;;
 trust)

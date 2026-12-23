@@ -583,3 +583,20 @@ setup_file() {
   lacks "^warn $ome's record signature"
   lacks "gop's record signature"
 }
+
+@test "agents still lists everyone when a signature can't be checked, and says why once" {
+  [ "$(id -u)" -ne 0 ] || skip "root can write anywhere"
+  have_ssh || skip "needs ssh-keygen -Y"
+  init_store ro dir
+  as ro-a register --kind t --about first >/dev/null
+  as ro-b setup --store "$STORE" --adapter dir --name ro-b >/dev/null
+  as ro-b register --kind t --about second >/dev/null
+  chmod a-w "$(state_of ro-a)"
+  run as ro-a agents
+  chmod u+w "$(state_of ro-a)"
+  [ "$status" -eq 0 ] || fails "agents stopped" "$output"
+  has '^ro-a  *active  *t  *yes  *\?  .*first$'
+  has '^ro-b  *active  *t  *yes  *\?  .*second$'
+  [ "$(printf '%s\n' "$output" | grep -c "couldn't be checked: can't write")" -eq 1 ] || fails "the reason should come once" "$output"
+  has '^key fingerprints:$'
+}
