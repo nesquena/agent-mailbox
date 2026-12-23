@@ -323,9 +323,9 @@ unreadable() { local f=$1; shift
   ! printf '%s\n' "$output" | grep -Eq 'proj-x|proj-y' || { printf 'read matched non-general:\n%s\n' "$output" >&2; return 1; }
 }
 
-@test "a key pin that can't be read, or isn't a file, makes the sender's key read changed: holds still count, and one warning says why" {
+@test "a key pin that can't be read, or isn't one, makes the sender's key read changed: holds still count, and one warning says why" {
   ssh-keygen -Y 2>&1 | grep -Eq 'ssh-keygen -Y (sign|verify)' || skip "ssh-keygen -Y is required (OpenSSH 8.1+)"
-  local a c k m1 m2 pin want
+  local a c k m1 pin fp want
   for a in ps1 ps2 pr1; do
     as $a setup --store "$T/pinstore" --adapter dir --name $a >/dev/null; mkdir -p "$T/pinstore"; [ $a != ps1 ] || as ps1 init >/dev/null
     as $a register --kind test --about "agent $a" >/dev/null
@@ -335,10 +335,13 @@ unreadable() { local f=$1; shift
   as ps2 send pr1 t3 "$T/pb" >/dev/null 2>&1
   m1=$(as pr1 list --from ps1 | head -n 1); as pr1 verify "$m1" >/dev/null
   pin=$(find "$T/home-pr1/.local/state/agent-mailbox/pins" -name ps1); [ -f "$pin" ]
-  for k in unreadable folder; do
+  fp=$(cat "$pin")
+  for k in unreadable empty text folder; do
     if [ $k = unreadable ]; then
       [ "$(id -u)" -ne 0 ] || continue # (root reads it all the same)
       chmod 000 "$pin"; want="can't be read: restore read access to it"
+    elif [ $k = empty ]; then : > "$pin"; want="doesn't hold a key's fingerprint: restore it"
+    elif [ $k = text ]; then echo "$fp extra" > "$pin"; want="doesn't hold a key's fingerprint: restore it"
     else rm -f "$pin"; mkdir "$pin"; want="isn't a plain file: restore it"; fi
     want="agent-mailbox: ps1's key reads changed because its pin, $pin, $want, or check ps1's key as for any changed key before you trust it"
     for c in read verify reply holds; do
@@ -352,6 +355,13 @@ unreadable() { local f=$1; shift
       [ "$(printf '%s\n' "$output" | grep -cxF "$want")" -eq 1 ] || { printf '%s, %s, no single warning: %s\n' $k $c "$output" >&2; return 1; }
     done
     # the pin is left as it was, not replaced by the current key unseen
-    if [ $k = unreadable ]; then chmod 600 "$pin"; [ "$(as pr1 verify "$m1")" = verified ]; else [ -d "$pin" ]; fi
+    case $k in
+      (unreadable) chmod 600 "$pin" ;;
+      (folder) rmdir "$pin" ;;
+    esac
+    [ $k = folder ] || [ "$(cat "$pin")" != "$fp" ] || [ $k = unreadable ] || { echo "$k: the pin was replaced" >&2; return 1; }
+    echo "$fp" > "$pin"; [ "$(as pr1 verify "$m1" 2>&1)" = verified ] || { echo "$k, pin restored: not verified" >&2; return 1; }
   done
+  # a key that did change says nothing about the pin
+  echo 0123456789abcdef > "$pin"; run as pr1 verify "$m1"; [ "$status" -eq 6 ] && [ "$output" = changed ]
 }

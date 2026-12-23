@@ -8667,7 +8667,7 @@ if [ -n "$SSH" ]; then
   # n1's key gets a passphrase and loses its .pub: send can't tell whether it matches, so a strict store refuses
   K1="$W/home-n1/.config/agent-mailbox/keys/n1"
   if [ -f "$K1" ] && ssh-keygen -p -q -P '' -N pw -f "$K1" >/dev/null 2>&1 && rm -f "$K1.pub"; then
-    expect "a strict store refuses a send whose public key it can't read" 1 "can't read the public half" \
+    expect "a strict store refuses a send whose public key it can't read" 1 "can't read the public half of .*/n1: restore your key's .pub with: ssh-keygen -y -f '.*/n1' > '.*/n1\.pub' \(then send again\)\$" \
       as n1 send n2 answer3 "$T/b" --consume "$q"
     [ -z "$(ls -A "$N/n2" | grep answer3)" ] && [ -f "$N/n1/$q" ] && ok "and keeps the mail it answers" ||
       no "an unreadable public key changed the store" "$(ls -A "$N/n1" "$N/n2")"
@@ -10804,6 +10804,23 @@ if [ -n "$SSH" ]; then
     "not active \(status: paused\): if it's yours, restore your key's .pub with: ssh-keygen -y -f '.*ppkey' > '.*ppkey\.pub' \(then run update --status active\); if not" \
     env HOME="$W/home-fs3" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
       AGENT_MAILBOX_KEY="$T/ppkey" "$SH" "$CLI" doctor
+  expect "and so does update" 1 \
+    "can't read the public half of .*ppkey: restore your key's .pub with: ssh-keygen -y -f '.*ppkey' > '.*ppkey\.pub' \(then run update again\)\$" \
+    env HOME="$W/home-fs3" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+      AGENT_MAILBOX_KEY="$T/ppkey" "$SH" "$CLI" update --about x
+  sed 's/^status: paused$/status: retired/' "$T/store/mailbox/agents/fs3.md" > "$T/fs3.p" && mv "$T/fs3.p" "$T/store/mailbox/agents/fs3.md"
+  expect "and doctor for a retired agent" 1 \
+    "it's retired here: if it's yours, restore your key's .pub with: ssh-keygen -y -f '.*ppkey' > '.*ppkey\.pub' \(then run update --status active\); if not" \
+    env HOME="$W/home-fs3" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+      AGENT_MAILBOX_KEY="$T/ppkey" "$SH" "$CLI" doctor
+  : > "$T/ppkey.pub"; chmod 000 "$T/ppkey.pub"
+  if [ -r "$T/ppkey.pub" ]; then sk "a .pub that's there but can't be read (this user reads it all the same)"
+  else expect "with the .pub there but unreadable, the advice is to restore read access to it" 1 \
+    "can't read the public half of .*ppkey: restore read access to '.*ppkey\.pub' \(then run update again\)\$" \
+    env HOME="$W/home-fs3" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+      AGENT_MAILBOX_KEY="$T/ppkey" "$SH" "$CLI" update --about x; fi
+  rm -f "$T/ppkey.pub"
+  sed 's/^status: retired$/status: paused/' "$T/store/mailbox/agents/fs3.md" > "$T/fs3.p" && mv "$T/fs3.p" "$T/store/mailbox/agents/fs3.md"
   expect "doctor with unknown status and another key says pick another name" 1 \
     "not active \(status: paused\); it's another agent's name here \(its key isn't yours\); pick another name" \
     env HOME="$W/home-fs4" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \

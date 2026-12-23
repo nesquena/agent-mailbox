@@ -996,9 +996,12 @@ key_note() { kn_from=$(field from "$1"); kn_pub=""; kn_v=bad
 # pin_warn <message path>, for one whose sender's key reads changed: says so when that's because the pin itself can't be
 # used, once for each sender in a run (so not in $(...), which would forget whom it has named)
 pin_warn() { pw_n=$(field from "$1"); pw_p="$STATE/pins/$STORE_ID/$pw_n"
-  there "$pw_p" && ! { plain "$pw_p" && cat -- "$pw_p" >/dev/null 2>&1; } || return 0
+  if ! there "$pw_p"; then return 0
+  elif ! plain "$pw_p"; then pw_w="isn't a plain file: restore it"
+  elif ! pw_v=$(cat -- "$pw_p" 2>/dev/null); then pw_w="can't be read: restore read access to it"
+  elif ! matches '^[0-9a-f]{16}$' "$pw_v"; then pw_w="doesn't hold a key's fingerprint: restore it"
+  else return 0; fi
   case " ${PINS_SAID:-} " in (*" $pw_n "*) return 0 ;; esac; PINS_SAID="${PINS_SAID:-} $pw_n"
-  if plain "$pw_p"; then pw_w="can't be read: restore read access to it"; else pw_w="isn't a plain file: restore it"; fi
   warn "$pw_n's key reads changed because its pin, $pw_p, $pw_w, or check $pw_n's key as for any changed key before you trust it"; }
 # sign_file <file>: write <file>.sig, created with noclobber so a link at that name is never followed
 # (`; exit $?` stops dash from exec'ing ssh-keygen, so a SIGXFSZ from a size limit doesn't make the outer shell print
@@ -1069,13 +1072,13 @@ can_sign() { [ -f "$KEY" ] && have_ssh; }
 # creating the same .keep at the same moment is fine: a plain file there is what's wanted). ceiling: as for put, a
 # link to a device or FIFO swapped in by a writer racing a live run can still be opened
 new_keep() { (set -C; : > "$1") 2>/dev/null || plain "$1" || die "can't create $(rel "$1")"; }
-# own_pub: the public half of $KEY as "<type> <base64>", derived from the key, or from $KEY.pub for one with a passphrase
 # pub_fix <then>: how to restore $KEY's .pub, and what to do then. pub_lost <then>: that, and why
 pub_fix() { ! there "$KEY.pub" || [ -r "$KEY.pub" ] || { printf "restore read access to %s (then %s)\n" "$(word "$KEY.pub")" "$1"; return; }
   case "$KEY" in
   (*.pub) printf "give the path of your private key, without .pub, as the key, not this public one (then %s)\n" "$1" ;;
   (*) printf "restore your key's .pub with: ssh-keygen -y -f %s > %s (then %s)\n" "$(word "$KEY")" "$(word "$KEY.pub")" "$1" ;; esac; }
 pub_lost() { printf "can't read the public half of %s: %s\n" "$KEY" "$(pub_fix "$1")"; }
+# own_pub: the public half of $KEY as "<type> <base64>", derived from the key, or from $KEY.pub for one with a passphrase
 own_pub() { op=$(ssh-keygen -y -P '' -f "$KEY" 2>/dev/null | cut -d' ' -f1,2); matches "$KEY_RE" "$op" || op=$(cut -d' ' -f1,2 "$KEY.pub" 2>/dev/null)
   printf '%s\n' "$op"; }
 
