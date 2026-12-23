@@ -203,18 +203,18 @@ setup() {
   printf '#!/bin/sh\necho "$$ $PPID" > '"'%s'"'\nexec sleep 30\n' "$pids" > "$shims/mv"
   chmod +x "$shims/mv"
   # (an rm that is stopped again, as by a second stop of the whole group: first install.sh, then rm itself)
-  printf '#!/bin/sh\ncase "$*" in (*.agent-mailbox.tmp.*) [ ! -s "%s" ] || { kill -TERM "$PPID"; kill -TERM $$; } ;; esac\nexec "%s" "$@"\n' "$pids" "$(command -v rm)" > "$shims/rm"
+  printf '#!/bin/sh\ncase "$*" in (*.agent-mailbox.tmp.*) [ ! -s "%s" ] || { kill -"$STOP_SIG" "$PPID"; kill -"$STOP_SIG" $$; } ;; esac\nexec "%s" "$@"\n' "$pids" "$(command -v rm)" > "$shims/rm"
   chmod +x "$shims/rm"
   for sig in TERM HUP; do
     # (a signal ignored when the suite began can't be trapped by any shell it starts)
     "$SH" -c "trap 'exit 0' $sig; kill -$sig \$\$; sleep 1; exit 1" 2>/dev/null || continue
     tried=1; rm -f "$pids"; n=0
-    PATH="$shims:$PATH" "$SH" "$INST" --prefix "$p" >/dev/null 2>&1 3>&- &
+    STOP_SIG=$sig PATH="$shims:$PATH" "$SH" "$INST" --prefix "$p" >/dev/null 2>&1 3>&- &
     w=$!
     while [ ! -s "$pids" ] && [ "$n" -lt 100 ]; do sleep 0.1; n=$((n + 1)); done
     read -r mp sp < "$pids"
     [ -L "$p/bin/.agent-mailbox.tmp.$sp" ]
-    kill -"$sig" "$sp"; kill "$mp"
+    kill -"$sig" "$sp"; kill -KILL "$mp"
     n=0; wait "$w" || n=$?
     [ -z "$(find "$p/bin" -name '.agent-mailbox.tmp.*')" ] || { echo "$sig: left $(ls -A "$p/bin")"; return 1; }
     [ "$(readlink "$p/bin/agent-mailbox")" = "$T/earlier-stop-target" ]
