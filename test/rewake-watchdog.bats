@@ -30,9 +30,12 @@ gone() { case "$(ps -o stat= -p "$1" 2>/dev/null | tr -d ' ')" in (''|Z*) return
 # within <seconds> <command...>: wait until the command succeeds
 within() { local n=$(($1 * 10)); shift; while ! "$@"; do [ "$n" -gt 0 ] || return 1; n=$((n - 1)); sleep 0.1; done; }
 
+# one_dog: set DOG to the hook's only child besides its watcher (it also starts short-lived ones as it settles)
+one_dog() { DOG=$(kids "$HOOK" | grep -vx "$CHILD"); case "$DOG" in (''|*[!0-9]*) return 1 ;; esac; }
+
 # start_hook: start it for a session of this test's own; sets CC, TOP, HOOK, CHILD (its watcher) and DOG (its watchdog)
 start_hook() {
-  command -v python3 >/dev/null 2>&1 || skip "python3 is required for the terminal"
+  python3 -c 'import pty' 2>/dev/null || skip "python3 with pty is required for the terminal"
   export S="wd$BATS_TEST_NUMBER" D="$T/$BATS_TEST_NUMBER"; mkdir "$D"; RUN="$RUNS/$S@$SID"
   printf '%s alice %s\n' "$SID" "$HOME/.config/agent-mailbox/config" > "$SS/$S"
   env AI_AGENT=claude-code_2-1-318_harness AGENT_MAILBOX_REWAKE_INTERVAL=1 AGENT_MAILBOX_REWAKE_MAX=60 \
@@ -41,7 +44,7 @@ start_hook() {
   BG=$!
   within 15 test -s "$RUN/child" || { ls -lR "$RUNS" "$D" >&2; return 1; }
   CC=$(cat "$D/cc") TOP=$(cat "$D/top") HOOK=$(cut -d' ' -f1 "$RUN/pid") CHILD=$(cat "$RUN/child")
-  DOG=$(kids "$HOOK" | grep -vx "$CHILD")
+  within 10 one_dog || { echo "the hook's children: $(kids "$HOOK")" >&2; return 1; }
   local p; for p in "$CC" "$TOP" "$HOOK" "$CHILD" "$DOG"; do ! gone "$p" || { echo "not running: $CC $TOP $HOOK $CHILD $DOG" >&2; return 1; }; done
 }
 

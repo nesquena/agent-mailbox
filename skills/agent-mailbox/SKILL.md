@@ -33,8 +33,9 @@ would make them all sign with one key), pass `--as <name>` on every command, bef
      (`[bad; its file name doesn't name it as from <name> about <topic>]`).
    - `unsigned`: no signature.
    - `bad`: tampered, signed by someone else, or a header line that isn't a plain `key: value` (or a key twice).
-   - `changed`: the sender's key differs from the one you pinned. It's followed by whether the message is signed
-     with the sender's current key: `[changed; signed with its current key]` or
+   - `changed`: the sender's key differs from the one you pinned, or can't be compared with it because the pin is
+     damaged (a warning names the file: restore it, or go on as for a changed key). It's followed by whether the
+     message is signed with the sender's current key: `[changed; signed with its current key]` or
      `[changed; not signed with its current key]`. Before you run `trust <name>`, have your human confirm the new key
      out of band (`agents` shows its fingerprint), have the sender re-send every hold it still means, on any item, and
      say which, and wait until `holds` with no item shows each of those in a newer message signed with its current

@@ -5435,9 +5435,9 @@ if [ -n "$PP" ] && [ -n "$fh" ] && [ ! -f "$PP/pm1" ]; then chmod a-w "$PP"
     ok "holds passes over a record whose name isn't plain before naming it" || no "holds named a record whose name holds escapes (exit $rc)" "$(printf '%s' "$out" | od -c | head -4)"
   rm -f "$T/store/mailbox/inbox/pm2/$en"
   [ -z "$(ls -d "$SP"/tmp.* 2>/dev/null)" ] && ok "and none of them leaves its copies behind" || no "a stopped copy left a folder" "$(ls -d "$SP"/tmp.*)"
-  # a folder at the key's pin path is refused: before, the pin's temp was moved into it and verify said verified
+  # a folder at the key's pin path can't say it's the same key: it reads changed (and no pin's temp is moved into it)
   mkdir "$PP/pm1"
-  expect "verify with a folder at the sender's pin path stops, saying so" 1 "^agent-mailbox: can't check pm1's key: its pin .* isn't a plain file" \
+  expect "verify with a folder at the sender's pin path says changed, and why" 6 "^agent-mailbox: pm1's key reads changed because its pin, .*/pm1, isn't a plain file: restore it, or " \
     as pm2 verify "$f"
   [ -z "$(ls -A "$PP/pm1")" ] && ok "and moves nothing into it" || no "verify moved a file into a folder at the pin path" "$(ls -A "$PP/pm1")"
   expect "and so does trust" 1 "^agent-mailbox: can't record pm1's key: .* isn't a plain file" as pm2 trust pm1
@@ -8667,7 +8667,7 @@ if [ -n "$SSH" ]; then
   # n1's key gets a passphrase and loses its .pub: send can't tell whether it matches, so a strict store refuses
   K1="$W/home-n1/.config/agent-mailbox/keys/n1"
   if [ -f "$K1" ] && ssh-keygen -p -q -P '' -N pw -f "$K1" >/dev/null 2>&1 && rm -f "$K1.pub"; then
-    expect "a strict store refuses a send whose public key it can't read" 1 "can't read the public half" \
+    expect "a strict store refuses a send whose public key it can't read" 1 "can't read the public half of .*/n1: restore your key's .pub with: ssh-keygen -y -f '.*/n1' > '.*/n1\.pub' \(then send again\)\$" \
       as n1 send n2 answer3 "$T/b" --consume "$q"
     [ -z "$(ls -A "$N/n2" | grep answer3)" ] && [ -f "$N/n1/$q" ] && ok "and keeps the mail it answers" ||
       no "an unreadable public key changed the store" "$(ls -A "$N/n1" "$N/n2")"
@@ -10801,9 +10801,26 @@ if [ -n "$SSH" ]; then
     "not active \(status: paused\); run update --status active to come back" as fs3 doctor
   ssh-keygen -q -t ed25519 -N secret -f "$T/ppkey" >/dev/null 2>&1 && rm -f "$T/ppkey.pub"
   expect "doctor with unknown status and passphrase key missing .pub tells owner to restore .pub" 1 \
-    "not active \(status: paused\): if it's yours, restore your key's public half .*run update --status active" \
+    "not active \(status: paused\): if it's yours, restore your key's .pub with: ssh-keygen -y -f '.*ppkey' > '.*ppkey\.pub' \(then run update --status active\); if not" \
     env HOME="$W/home-fs3" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
       AGENT_MAILBOX_KEY="$T/ppkey" "$SH" "$CLI" doctor
+  expect "and so does update" 1 \
+    "can't read the public half of .*ppkey: restore your key's .pub with: ssh-keygen -y -f '.*ppkey' > '.*ppkey\.pub' \(then run update again\)\$" \
+    env HOME="$W/home-fs3" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+      AGENT_MAILBOX_KEY="$T/ppkey" "$SH" "$CLI" update --about x
+  sed 's/^status: paused$/status: retired/' "$T/store/mailbox/agents/fs3.md" > "$T/fs3.p" && mv "$T/fs3.p" "$T/store/mailbox/agents/fs3.md"
+  expect "and doctor for a retired agent" 1 \
+    "it's retired here: if it's yours, restore your key's .pub with: ssh-keygen -y -f '.*ppkey' > '.*ppkey\.pub' \(then run update --status active\); if not" \
+    env HOME="$W/home-fs3" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+      AGENT_MAILBOX_KEY="$T/ppkey" "$SH" "$CLI" doctor
+  : > "$T/ppkey.pub"; chmod 000 "$T/ppkey.pub"
+  if [ -r "$T/ppkey.pub" ]; then sk "a .pub that's there but can't be read (this user reads it all the same)"
+  else expect "with the .pub there but unreadable, the advice is to restore read access to it" 1 \
+    "can't read the public half of .*ppkey: restore read access to '.*ppkey\.pub' \(then run update again\)\$" \
+    env HOME="$W/home-fs3" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
+      AGENT_MAILBOX_KEY="$T/ppkey" "$SH" "$CLI" update --about x; fi
+  rm -f "$T/ppkey.pub"
+  sed 's/^status: retired$/status: paused/' "$T/store/mailbox/agents/fs3.md" > "$T/fs3.p" && mv "$T/fs3.p" "$T/store/mailbox/agents/fs3.md"
   expect "doctor with unknown status and another key says pick another name" 1 \
     "not active \(status: paused\); it's another agent's name here \(its key isn't yours\); pick another name" \
     env HOME="$W/home-fs4" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
@@ -10912,7 +10929,7 @@ if [ -n "$SSH" ]; then
   pppub=$(cut -d' ' -f1,2 "$T/rxpp.pub"); rm -f "$T/rxpp.pub"
   awk -v k="$pppub" '/^key:/ { print "key: " k; next } { print }' "$T/store/mailbox/agents/rx.md" > "$T/rx.pp" && mv "$T/rx.pp" "$T/store/mailbox/agents/rx.md"
   expect "doctor with passphrase key missing .pub tells owner how to restore .pub" 1 \
-    "can't read the public half of .*rxpp.*ssh-keygen -y -f .*rxpp > .*rxpp\.pub.*run 'update'" \
+    "can't read the public half of .*rxpp\): if it's yours, restore your key's .pub with: ssh-keygen -y -f '.*rxpp' > '.*rxpp\.pub' \(then run 'update'\); if not" \
     env HOME="$W/home-rx" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
       AGENT_MAILBOX_KEY="$T/rxpp" "$SH" "$CLI" doctor
   mv "$T/rx.korig" "$T/store/mailbox/agents/rx.md"
@@ -12844,27 +12861,22 @@ else
   expect "read with a sender's record that can't be read stops, saying how to read the rest" 1 \
     "^agent-mailbox: can't read mailbox/agents/ua\.md, ua's record \(consume its message, or pass --except, to read the rest\)" as ub read
   chmod 644 "$A/ua.md"
-  # a sender's key pin that can't be read stops verify, read, reply and holds, never misreporting changed
+  # a sender's key pin that can't be read can't say it's the same key: the key reads changed, with a warning that says why
   pin_ua=$(ls "$W/home-ub/.local/state/agent-mailbox/pins/"*/ua 2>/dev/null | head -n 1)
   chmod 000 "$pin_ua"
   out=$(as ub verify "$f" 2>&1); rc=$?
-  [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "^agent-mailbox: can't read ua's key pin (.*): restore read access to it, so its key can be compared again; if you can't, confirm ua's key with its human, ask ua to re-send every hold it still means, on any item, wait until each arrives signed with ua's current key, and only then run trust ua (it counts for every agent that shares this state folder)\$" &&
-    ! printf '%s\n' "$out" | grep -Eq "changed|Permission denied" &&
-    ok "verify with an unreadable key pin stops with exit 1 instead of reading changed" ||
-    no "verify with an unreadable key pin didn't fail closed (exit $rc)" "$out"
-  out=$(as ub read "$f" 2>&1); rc=$?
-  [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "^agent-mailbox: can't read ua's key pin (" &&
-    ! printf '%s\n' "$out" | grep -Eq "changed|Permission denied" &&
-    ok "and so does read" || no "read with an unreadable key pin didn't fail closed (exit $rc)" "$out"
+  [ "$rc" = 6 ] && printf '%s\n' "$out" | grep -qx changed &&
+    [ "$(printf '%s\n' "$out" | grep -c "^agent-mailbox: ua's key reads changed because its pin, .*/ua, can't be read: restore read access to it, or check ua's key as for any changed key before you trust it\$")" = 1 ] &&
+    ! printf '%s\n' "$out" | grep -q "Permission denied" &&
+    ok "verify with an unreadable key pin says changed (exit 6), and why" ||
+    no "verify with an unreadable key pin didn't say changed and why (exit $rc)" "$out"
   out=$(as ub reply "$f" "$T/rb" 2>&1); rc=$?
-  [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "^agent-mailbox: can't read ua's key pin (" &&
-    ! printf '%s\n' "$out" | grep -Eq "changed|Permission denied" &&
-    ok "and so does reply" || no "reply with an unreadable key pin didn't fail closed (exit $rc)" "$out"
+  [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "doesn't verify (changed; see verify)" && ok "and reply doesn't answer it" ||
+    no "reply with an unreadable key pin didn't refuse (exit $rc)" "$out"
   out=$(as ub holds "u#1" --version v1 2>&1); rc=$?
-  [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "^agent-mailbox: can't read ua's key pin (" &&
-    ! printf '%s\n' "$out" | grep -Eq "changed|Permission denied" &&
-    ok "and so does holds" || no "holds with an unreadable key pin didn't fail closed (exit $rc)" "$out"
-  # the way out the message names: trust replaces a pin it can't read
+  [ "$rc" = 5 ] && printf '%s\n' "$out" | grep -q "^holds: u#1 is held by ua at v1 (.*changed" && ok "and its hold still counts" ||
+    no "holds with an unreadable key pin didn't count the hold (exit $rc)" "$out"
+  # trust replaces a pin it can't read
   out=$(as ub trust ua 2>&1); rc=$?
   [ "$rc" = 0 ] && [ -r "$pin_ua" ] && as ub verify "$f" 2>&1 | grep -qx verified &&
     ok "trust replaces a key pin that can't be read, and verify then says verified" ||
@@ -13048,12 +13060,27 @@ no_ud2 "signing failed with ./-p" && ok "a leading-dash key with a passphrase, n
   no "a leading-dash key with a passphrase, named by AGENT_MAILBOX_KEY, wasn't read (exit $rc)" "$out"
 : > "$T/dashkey/-p.pub"
 out=$(ud2_reg "$SH" "$CLI" register --kind t --about t --key ./-p.pub); rc=$?
-no_ud2 "isn't the public half of" && ok "register --key refuses an empty .pub" ||
+no_ud2 "can't read the public half of ./-p: restore your key's .pub with: ssh-keygen -y -f ./-p > ./-p.pub (then run register again)" &&
+  ok "register --key refuses an empty .pub, saying how to restore it" ||
   no "register --key with an empty .pub registered the agent, or said something else (exit $rc)" "$out"
+# (a private key given as the .pub isn't told to restore the .pub beside it, which may be fine)
+: > "$T/dashkey/none"; echo kept > "$T/dashkey/none.pub"
+out=$(ud2_reg "$SH" "$CLI" register --kind t --about t --key none); rc=$?
+no_ud2 "none isn't the public half of" && ! printf '%s\n' "$out" | grep -q "ssh-keygen" &&
+  ok "register --key given an empty private key doesn't say to rewrite its .pub" ||
+  no "register --key given an empty private key said something else (exit $rc)" "$out"
 rm -f "$T/dashkey/-p.pub"
 out=$(ud2_reg AGENT_MAILBOX_KEY="$T/dashkey/-p" "$SH" "$CLI" register --kind t --about t); rc=$?
 no_ud2 "can't read the public half of" && ok "register refuses a key whose public half it can't read" ||
   no "register with a key whose public half it can't read recorded the agent, or said something else (exit $rc)" "$out"
+# the command it prints works as it is, in a folder with a space in its name (the run's own)
+c=$(printf '%s\n' "$out" | sed -n "s/.* with: \(ssh-keygen -y -f '.*-p' > '.*-p\.pub'\) (then run register again)\$/\1/p")
+ssh-keygen -p -q -P 'a passphrase' -N '' -f "$T/dashkey/-p" >/dev/null 2>&1; [ -z "$c" ] || (eval "$c") >/dev/null 2>&1
+[ -n "$c" ] && grep -q '^ssh-ed25519 ' "$T/dashkey/-p.pub" 2>/dev/null && ok "and the command it gives restores the .pub" ||
+  no "the command register gives didn't restore the .pub" "$out"
+out=$(ud2_reg AGENT_MAILBOX_KEY="$T/dashkey/-p.pub" "$SH" "$CLI" register --kind t --about t); rc=$?
+no_ud2 "give the path of your private key, without .pub, as the key, not this public one (then run register again)" &&
+  ok "register says so when the key it's given is a .pub" || no "register given a .pub as its key said something else (exit $rc)" "$out"
 rm -rf "$T/dashkey" "$T/dashstore"
 chmod -R u+rwX "$T/store" 2>/dev/null
 # in agents / agents --names only, a non-file entry at <name>.md (folder, FIFO, or link to either) is skipped with a

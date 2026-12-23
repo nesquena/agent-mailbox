@@ -695,6 +695,8 @@ fpnote() { fn=$(fingerprint "$1"); [ -n "$fn" ] || ! have_ssh || fn="ssh-keygen 
 # isn't a file (a folder, a FIFO), a link anywhere on its path, or a folder that hides whether it's there. One rule, so
 # none of them reads as an agent with no key, or a retired one. RH, when set, is added to the message (read sets it)
 RH=""
+# the senders pin_warn has named in this run
+PINS_SAID=""
 # (a link is refused as every store read refuses one; something there that isn't a file, a folder or a FIFO, is said to
 # be that, as put says it; a file that can't be read can't be read)
 record_ok() { ro_r=$(record "$1")
@@ -728,7 +730,7 @@ bad_record_hint() { bh_r=$(record "$1")
     else printf "run 'update' to fix it\n"; fi
   elif [ -n "$bh_m" ] && [ "$bh_k" = "$bh_m" ]; then printf "run 'update' to fix it\n"
   elif [ -z "$bh_m" ] && [ -f "$KEY" ]; then
-    printf "the record names a key this machine can't confirm as yours (can't read the public half of %s): if it's yours, restore it with 'ssh-keygen -y -f %s > %s.pub', then run 'update'; if not, check with the store's owner\n" "$KEY" "$KEY" "$KEY"
+    printf "the record names a key this machine can't confirm as yours (can't read the public half of %s): if it's yours, %s; if not, check with the store's owner\n" "$KEY" "$(pub_fix "run 'update'")"
   else printf "the record names a key this machine can't confirm as yours; check with the store's owner, and if the record is yours, restore your key, or remove the record and register again\n"; fi; }
 active() { record_ok "$1" && [ "$(field name "$(record "$1")")" = "$1" ] && [ "$(field status "$(record "$1")")" = active ]; }
 # you must be active to send or watch; a retired agent is told how to come back
@@ -985,8 +987,10 @@ verify_sig() {
   # (an empty fingerprint, without sha256sum or shasum, would match an empty pin older versions left)
   pins="$STATE/pins/$STORE_ID"
   fp=$(printf '%s\n' "$pub" | sha); [ -n "$fp" ] || die "can't work out the fingerprint of $from's key (is sha256sum or shasum installed?)"
-  if there "$pins/$from"; then plain "$pins/$from" || die "can't check $from's key: its pin $pins/$from isn't a plain file (move it aside)${RH:-}"
-    pin_v=$(cat -- "$pins/$from" 2>/dev/null) || die "can't read $from's key pin ($pins/$from): restore read access to it, so its key can be compared again; if you can't, confirm $from's key with its human, ask $from to re-send every hold it still means, on any item, wait until each arrives signed with $from's current key, and only then run trust $from (it counts for every agent that shares this state folder)${RH:-}"
+  # (a pin that can't be read, or isn't a file, can't say it's the same key, so the key reads changed: a hold signed with
+  # it still counts, and nothing is pinned over it unseen. pin_warn says so)
+  if there "$pins/$from"; then
+    pin_v=""; ! plain "$pins/$from" || pin_v=$(cat -- "$pins/$from" 2>/dev/null) || pin_v=""
     [ "$pin_v" = "$fp" ] || { echo changed; return; }
   else keep_pin "$pins/$from" "$fp" "$from's key"; fi
   sig_check "$f" "$from" "$pub"
@@ -1033,6 +1037,16 @@ key_note() { kn_from=$(field from "$1"); kn_pub=""; kn_v=bad
   ! record_ok "$kn_from" || kn_pub=$(reg_key "$(record "$kn_from")")
   if [ -n "$kn_pub" ] && have_ssh && plain "$1.sig"; then kn_v=$(sig_check "$1" "$kn_from" "$kn_pub") || exit 1; fi
   if [ "$kn_v" = verified ]; then echo "signed with its current key"; else echo "not signed with its current key"; fi; }
+# pin_warn <message path>, for one whose sender's key reads changed: says so when that's because the pin itself can't be
+# used, once for each sender in a run (so not in $(...), which would forget whom it has named)
+pin_warn() { pw_n=$(field from "$1"); pw_p="$STATE/pins/$STORE_ID/$pw_n"
+  if ! there "$pw_p"; then return 0
+  elif ! plain "$pw_p"; then pw_w="isn't a plain file: restore it"
+  elif ! pw_v=$(cat -- "$pw_p" 2>/dev/null); then pw_w="can't be read: restore read access to it"
+  elif ! matches '^[0-9a-f]{16}$' "$pw_v"; then pw_w="doesn't hold a key's fingerprint: restore it"
+  else return 0; fi
+  case " $PINS_SAID " in (*" $pw_n "*) return 0 ;; esac; PINS_SAID="$PINS_SAID $pw_n"
+  warn "$pw_n's key reads changed because its pin, $pw_p, $pw_w, or check $pw_n's key as for any changed key before you trust it"; }
 # sign_file <file>: write <file>.sig, created with noclobber so a link at that name is never followed
 # (`; exit $?` stops dash from exec'ing ssh-keygen, so a SIGXFSZ from a size limit doesn't make the outer shell print
 # its signal note before "signing failed")
@@ -1102,6 +1116,12 @@ can_sign() { [ -f "$KEY" ] && have_ssh; }
 # creating the same .keep at the same moment is fine: a plain file there is what's wanted). ceiling: as for put, a
 # link to a device or FIFO swapped in by a writer racing a live run can still be opened
 new_keep() { (set -C; : > "$1") 2>/dev/null || plain "$1" || die "can't create $(rel "$1")"; }
+# pub_fix <then>: how to restore $KEY's .pub, and what to do then. pub_lost <then>: that, and why
+pub_fix() { [ ! -e "$KEY.pub" ] || [ -r "$KEY.pub" ] || { printf "restore read access to %s (then %s)\n" "$(word "$KEY.pub")" "$1"; return; }
+  case "$KEY" in
+  (*.pub) printf "give the path of your private key, without .pub, as the key, not this public one (then %s)\n" "$1" ;;
+  (*) printf "restore your key's .pub with: ssh-keygen -y -f %s > %s (then %s)\n" "$(word "$KEY")" "$(word "$KEY.pub")" "$1" ;; esac; }
+pub_lost() { printf "can't read the public half of %s: %s\n" "$KEY" "$(pub_fix "$1")"; }
 # own_pub: the public half of $KEY as "<type> <base64>", derived from the key, or from $KEY.pub for one with a passphrase
 own_pub() { op=$(ssh-keygen -y -P '' -f "$KEY" 2>/dev/null | cut -d' ' -f1,2); matches "$KEY_RE" "$op" || op=$(cut -d' ' -f1,2 "$KEY.pub" 2>/dev/null)
   printf '%s\n' "$op"; }
@@ -1148,7 +1168,7 @@ if [ "$cmd" = reply ]; then
   # its signature, as read shows it. In a strict store only verified mail counts (as for holds), so reply answers only a
   # message that verifies. Elsewhere a message that reads bad, changed or misrouted is refused too, since consuming it
   # would remove the sign of tampering unseen; unsigned and nokey are answered, with the status said
-  v=$(verify_file "$rp" "$ME") && [ -n "$v" ] || exit 1
+  v=$(verify_file "$rp" "$ME") && [ -n "$v" ] || exit 1; [ "$v" != changed ] || pin_warn "$rp"
   if require_sigs; then
     [ "$v" = verified ] || die "this store requires signatures, and $rf doesn't verify ($v; see verify); answer with send if you mean to"
   else case "$v" in
@@ -1311,7 +1331,7 @@ register|update)
     pub=$(kept key) || exit 1
     if [ -f "$KEY" ]; then
       own=$(own_pub)
-      [ -n "$own" ] || [ -z "$pub" ] || die "can't read the public half of $KEY: restore it with 'ssh-keygen -y -f $KEY > $KEY.pub', then run update again"
+      [ -n "$own" ] || [ -z "$pub" ] || die "$(pub_lost "run update again")"
     fi
     if [ -n "$own" ] && [ -n "$pub" ] && [ "$pub" != "$own" ]; then
       die "your registry record's key isn't yours ($KEY.pub), so update won't republish it: if someone else changed it, check with your human, then remove $ROOT/agents/$ME.md and its .sig from the store and run register again"
@@ -1328,8 +1348,10 @@ register|update)
       [ -z "$cfg_name" ] || [ "$cfg_name" = "$ME" ] ||
         die "$CONFIG is for '$cfg_name', not '$ME', so register --key won't write the key for '$ME' into it: use a config for '$ME' (copy $CONFIG to a new file, set its name = line to '$ME' and remove its key = line, then pass --config <file> (and --as, if you use it) on every command), or if '$ME' isn't the name you meant, pass --as <name>"
       [ -f "$keyfile" ] || die "no such key file $keyfile"
-      pub=$(cut -d' ' -f1,2 "$keyfile"); KEY="${keyfile%.pub}"
+      pub=$(cut -d' ' -f1,2 "$keyfile" 2>/dev/null); KEY="${keyfile%.pub}"
       [ -f "$KEY" ] || die "the private key ${KEY} (beside $keyfile) is missing"
+      # (a private key given as the .pub says nothing about the .pub beside it, which may be fine)
+      [ -n "$pub" ] || [ "$keyfile" = "$KEY" ] || die "$(pub_lost "run register again")"
       { [ -n "$pub" ] && [ "$(own_pub)" = "$pub" ]; } || die "$keyfile isn't the public half of $KEY"
       # written to the config below, once the record is signed with it (a key whose passphrase isn't given leaves
       # the config as it was)
@@ -1348,7 +1370,7 @@ register|update)
       fi
       pub=$(own_pub)
       # (with none, the record would say the agent has no key)
-      [ -n "$pub" ] || die "can't read the public half of $KEY: restore it with 'ssh-keygen -y -f $KEY > $KEY.pub', then run register again"
+      [ -n "$pub" ] || die "$(pub_lost "run register again")"
     else
       require_sigs && die "this store requires signatures, and ssh-keygen (OpenSSH 8.1+) isn't available here"
       warn "ssh-keygen -Y (OpenSSH 8.1+) isn't available: registering without a signing key (mail from you will be unsigned)"
@@ -1617,7 +1639,7 @@ send)
   [ -n "$cs" ] && [ -n "$rk" ] && [ "$rk" = "$mine" ] && signer=1
   if require_sigs && [ -z "$signer" ]; then [ -n "$cs" ] || die "this store requires signatures, and no usable key is at ${KEY:-<no key path>}"
     [ -n "$rk" ] || die "this store requires signatures, and your registry record ($ROOT/agents/$ME.md) names no usable key"
-    matches "$KEY_RE" "$mine" || die "can't read the public half of $KEY: restore it with 'ssh-keygen -y -f $KEY > $KEY.pub', then send again"
+    matches "$KEY_RE" "$mine" || die "$(pub_lost "send again")"
     die "this store requires signatures, and your registry record's key isn't the one at $KEY"; fi
   # removals go through your own inbox folder, never a link to elsewhere (a .sig link inside it is removed as a link)
   # (an inbox that can't be read or written stops it before anything is sent, as for consume: one it could search or
@@ -1849,7 +1871,7 @@ read)
     # name other than <stamp>-<from>-<topic>.md is pointed out (names may hold '-', so which part is off can't always
     # be told: the note says what the name should be)
     fr=$(field from "$rt/m"); tp=$(field topic "$rt/m"); b=${p##*/}
-    if [ "$v" = changed ]; then kn=$(key_note "$rt/m") && [ -n "$kn" ] || exit 1; v="changed; $kn"; fi
+    if [ "$v" = changed ]; then pin_warn "$rt/m"; kn=$(key_note "$rt/m") && [ -n "$kn" ] || exit 1; v="changed; $kn"; fi
     if matches "$NAME_RE" "$fr"; then
       [ "$v" != verified ] || v="verified: from $fr"
       names_sender "$b" "$fr" "$tp" || if matches "$NAME_RE" "$tp"; then v="$v; its file name doesn't name it as from $fr about $tp"
@@ -2005,7 +2027,7 @@ verify)
   fi
   # by path, a message sitting in an inbox is checked against that inbox, so a misrouted copy reads misrouted there too
   if [ -z "$inb" ] && d=$(phys "$(dirname -- "$f")") && [ "$(dirname -- "$d")" = "$(phys "$M/inbox")" ]; then inb=$(basename -- "$d"); fi
-  v=$(verify_file "$f" "$inb") && [ -n "$v" ] || exit 1; echo "$v"; [ "$v" = verified ] || exit 6 ;;
+  v=$(verify_file "$f" "$inb") && [ -n "$v" ] || exit 1; echo "$v"; [ "$v" != changed ] || pin_warn "$f"; [ "$v" = verified ] || exit 6 ;;
 holds)
   item="" version="" seen=""
   while [ $# -gt 0 ]; do
@@ -2018,9 +2040,12 @@ holds)
   done
   need_me; [ -z "$version" ] || [ -n "$item" ] || die "--version needs an item"
   load_adapter; ad_sync; need_store; tmp_sweep
-  strict=""; require_sigs && strict=1
   # (an inbox that can't be read stops holds, saying so, rather than reading as one with no records)
   inbox_ok "$ME"
+  # look: read whether signatures are required and the records, and decide. It runs in a subshell, so its exits are the
+  # look's
+  look() {
+  strict=""; require_sigs && strict=1
   tmpd="$STATE/tmp.holds.$$"; mkdir -p "$tmpd" || die "can't create $tmpd"
   # every message ever delivered to you that may carry a hold or release, in delivery order (consumed mail
   # included): <ref> <path>. The pattern lets an adapter skip the rest; each record is still checked below. Files in
@@ -2073,7 +2098,7 @@ holds)
       [ -z "$strict" ] || [ "$v" = verified ] || { { [ "$kind" = hold ] || [ "$kind" = malformed ]; } && { [ "$v" = changed ] ||
         { [ "$v" = nokey ] && there "$STATE/pins/$STORE_ID/$from"; }; }; } || continue
       # (a changed key's record is listed with whether it's signed with the sender's current key, after its 7 columns)
-      kn=""; if [ "$v" = changed ]; then kn=$(key_note "$tmpd/m") && [ -n "$kn" ] || exit 1; kn=" ($kn)"; fi
+      kn=""; if [ "$v" = changed ]; then pin_warn "$tmpd/m"; kn=$(key_note "$tmpd/m") && [ -n "$kn" ] || exit 1; kn=" ($kn)"; fi
       echo "$sent $kind $rec $from $(basename "$p") $v$kn"
     done) || { rm -rf "$tmpd"; exit 1; }
   # (as in read: each record ends with an echo or a continue, so only a stop in the loop fails it, and holds never
@@ -2127,7 +2152,21 @@ holds)
     ($4 "") != (want "") { print "holds: " $3 " was released by " $5 " at " $4 ", not " want " (" $6 ")"; bad = 1; next }
     { print "holds: " $3 " released by " $5 " at " $4 " (" $6 ", " st() ")"; if ($7 != "verified") weak = 1 }
     END { if (!bad && weak) print "holds: warning: a deciding release isn'"'"'t signature-verified; only a store with require_signatures: true stops forged releases, and only a branch protected against force-pushes and deletion keeps a hold from being erased" > "/dev/stderr"
-          exit bad ? 5 : 0 }' ;;
+          exit bad ? 5 : 0 }'
+  }
+  # an answer that lets the item through is given only when a second look agrees: a tool that's killed partway (as when
+  # memory runs out) can cut a record short, or make its signature look bad, in any of the reads above, and so hide a hold
+  out=$(look); rc=$?
+  # (a look that exits 0 always says something: bash that can't make the pipe for $(...) gives nothing, and 0)
+  [ "$rc" -ne 0 ] || [ -n "$out" ] || die "can't read the records: run holds again"
+  if [ "$rc" -eq 0 ] && [ -n "$version" ]; then
+    again=$(look 2>/dev/null); rc=$?
+    [ "$rc" -eq 5 ] || { [ "$rc" -eq 0 ] && [ "$again" = "$out" ]; } ||
+      die "two looks in a row at the records for $item didn't agree (mail arrived meanwhile, or a read failed): run holds again"
+    out=$again
+  fi
+  [ -z "$out" ] || printf '%s\n' "$out"
+  exit "$rc" ;;
 watch)
   interval=120 max=7000 except="" pos=0 also=""
   while [ $# -gt 0 ]; do
@@ -2352,12 +2391,12 @@ doctor)
     (badname:*) printf 'FAIL %s is registered and active: %s\n' "$ME" "${dstat#badname:}"; ok=1 ;;
     (status:mine:*) printf 'FAIL %s is registered and active: not active (status: %s); run update --status active to come back\n' "$ME" "${dstat#status:mine:}"; ok=1 ;;
     (status:other:*) printf "FAIL %s is registered and active: not active (status: %s); it's another agent's name here (its key isn't yours); pick another name\n" "$ME" "${dstat#status:other:}"; ok=1 ;;
-    (status:nopub:*) printf "FAIL %s is registered and active: not active (status: %s): if it's yours, restore your key's public half ('ssh-keygen -y -f %s > %s.pub'), then run update --status active; if not, pick another name\n" "$ME" "${dstat#status:nopub:}" "$KEY" "$KEY"; ok=1 ;;
+    (status:nopub:*) printf "FAIL %s is registered and active: not active (status: %s): if it's yours, %s; if not, pick another name\n" "$ME" "${dstat#status:nopub:}" "$(pub_fix "run update --status active")"; ok=1 ;;
     (status:*) printf "FAIL %s is registered and active: not active (status: %s): if it's yours, run update --status active to come back; if not, pick another name\n" "$ME" "${dstat#status:retired:}"; ok=1 ;;
     (mine) echo "FAIL $ME is registered and active: it's retired here; run update --status active to come back"; ok=1 ;;
     (other) echo "FAIL $ME is registered and active: it's another agent's retired name here (its key isn't yours); pick another name"; ok=1 ;;
     (retired) echo "FAIL $ME is registered and active: it's retired here: if it's yours, run update --status active to come back; if not, pick another name"; ok=1 ;;
-    (nopub) echo "FAIL $ME is registered and active: it's retired here: if it's yours, restore your key's public half ('ssh-keygen -y -f $KEY > $KEY.pub'), then run update --status active; if not, pick another name"; ok=1 ;;
+    (nopub) printf "FAIL %s is registered and active: it's retired here: if it's yours, %s; if not, pick another name\n" "$ME" "$(pub_fix "run update --status active")"; ok=1 ;;
     (*) echo "FAIL $ME is registered and active: run register"; ok=1 ;;
   esac; }
   # (with its fingerprint, read from this machine: the side an agent's human compares with what others see)
