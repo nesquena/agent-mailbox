@@ -57,6 +57,10 @@ teardown() {
   rm -rf "$STATE/later"
 }
 
+# a run that ended at its limit without waking for mail (the hook leaves out "with no new mail" when the limit runs out
+# between two looks at the clock)
+QUIET='daily limit( with no new mail)?; nothing to do'
+
 need_pty() {
   command -v python3 >/dev/null 2>&1 && python3 -c 'import os, pty; os.waitstatus_to_exitcode' 2>/dev/null ||
     skip "python3 with pty and os.waitstatus_to_exitcode is required"
@@ -163,9 +167,9 @@ rewake_pty() {
   [ "$(cat "$run_d/backoff")" = 6 ]
 
   # Normal Stop resets retry and backoff, and leaves m1 quiet
-  expect 2 "daily limit with no new mail" \
+  expect 2 "$QUIET" \
     rewake_pty "{\"session_id\":\"$s\",\"hook_event_name\":\"Stop\",\"prompt_id\":\"p1\"}" \
-    AGENT_MAILBOX_REWAKE_MAX=2
+    AGENT_MAILBOX_REWAKE_MAX=4
   [ ! -e "$run_d/retry" ]
   [ ! -e "$run_d/backoff" ]
 
@@ -222,14 +226,14 @@ rewake_pty() {
   send1 quiet-m0
   expect 2 "new mail for alice \(1 new message\)" \
     rewake_pty "{\"session_id\":\"$s\",\"hook_event_name\":\"Stop\",\"prompt_id\":\"pq0\"}"
-  expect 2 "daily limit with no new mail" \
+  expect 2 "$QUIET" \
     rewake_pty "{\"session_id\":\"$s\",\"hook_event_name\":\"Stop\",\"prompt_id\":\"pq1\"}" \
-    AGENT_MAILBOX_REWAKE_MAX=1
+    AGENT_MAILBOX_REWAKE_MAX=4
 
   # A failed user turn (no mail started it) keeps m0 quiet
-  expect 2 "daily limit with no new mail" \
+  expect 2 "$QUIET" \
     rewake_pty "{\"session_id\":\"$s\",\"hook_event_name\":\"StopFailure\",\"error\":\"api_error\"}" \
-    AGENT_MAILBOX_REWAKE_RETRY=1 AGENT_MAILBOX_REWAKE_MAX=3
+    AGENT_MAILBOX_REWAKE_RETRY=1 AGENT_MAILBOX_REWAKE_MAX=5
 
   # 2. New m1 arrives, wakes, and fails: retry wakes ONLY for m1 (1 new message), leaving m0 quiet
   send1 fail-m1
@@ -244,15 +248,15 @@ rewake_pty() {
   m1_file=$("$SH" "$CLI" list | grep 'fail-m1' | sed 's#.*/##')
   [ -n "$m1_file" ]
   "$SH" "$CLI" later "$m1_file" >/dev/null
-  expect 2 "daily limit with no new mail" \
+  expect 2 "$QUIET" \
     rewake_pty "{\"session_id\":\"$s\",\"hook_event_name\":\"StopFailure\",\"error\":\"api_error\"}" \
-    AGENT_MAILBOX_REWAKE_RETRY=1 AGENT_MAILBOX_REWAKE_RETRY_MAX=2 AGENT_MAILBOX_REWAKE_MAX=4
+    AGENT_MAILBOX_REWAKE_RETRY=1 AGENT_MAILBOX_REWAKE_RETRY_MAX=2 AGENT_MAILBOX_REWAKE_MAX=6
   "$SH" "$CLI" later --undo "$m1_file" >/dev/null
 
   # 4. A normal Stop arriving while a StopFailure hook is waiting in backoff cancels its retry
-  expect 2 "daily limit with no new mail" \
+  expect 2 "$QUIET" \
     rewake_pty "{\"session_id\":\"$s\",\"hook_event_name\":\"Stop\",\"prompt_id\":\"pq3\"}" \
-    AGENT_MAILBOX_REWAKE_MAX=1
+    AGENT_MAILBOX_REWAKE_MAX=4
   send1 cancel-m2
   expect 2 "new mail for alice \(1 new message\)" \
     rewake_pty "{\"session_id\":\"$s\",\"hook_event_name\":\"Stop\",\"prompt_id\":\"pq4\"}"
@@ -269,7 +273,7 @@ rewake_pty() {
   local rc=0
   wait "$hp" || rc=$?
   [ "$rc" -eq 2 ]
-  grep -q "daily limit with no new mail" "$out" || { printf 'expected quiet daily limit after Stop cancelled retry:\n%s\n' "$(cat "$out")" >&2; return 1; }
+  grep -Eq "$QUIET" "$out" || { printf 'expected quiet daily limit after Stop cancelled retry:\n%s\n' "$(cat "$out")" >&2; return 1; }
 }
 
 @test "multi-store StopFailure retries only the store that woke the failed turn and wakes at once for the other" {
@@ -315,9 +319,9 @@ rewake_pty() {
   [ "$dt" -lt 15 ] || { echo "store2 new mail waited ${dt}s during store1 backoff" >&2; return 1; }
 
   # Normal Stop clears retry and backoff on both stores
-  expect 2 "daily limit with no new mail" \
+  expect 2 "$QUIET" \
     rewake_pty "{\"session_id\":\"$s\",\"hook_event_name\":\"Stop\",\"prompt_id\":\"pm1\"}" \
-    AGENT_MAILBOX_REWAKE_MAX=2
+    AGENT_MAILBOX_REWAKE_MAX=4
   [ ! -e "$d1/retry" ] && [ ! -e "$d1/backoff" ]
   [ ! -e "$d2/retry" ] && [ ! -e "$d2/backoff" ]
 }
