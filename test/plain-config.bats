@@ -74,6 +74,7 @@ last-empty|store = /tmp/first\nstore =\n
 last-ws-empty|store = /tmp/first\nstore =   \t\r\013\014\n
 only-at-start| store = /tmp/indented\n# store = /tmp/comment\nxstore = /tmp/prefix\nstore2 = /tmp/suffix\nother = store = /tmp/mid\n
 no-eq-ignored|store = /tmp/keep\nstore   \nstore extra = /tmp/nope\n
+blank-lines-only|\n\n
 equals-in-val|store = a=b==c=\n
 eq-right-after|store ==/tmp/eq\n
 globs-in-val|store = * ? [a-z] [!x] [foo] ]bar\n
@@ -121,6 +122,12 @@ utf8-nbsp|store = \302\240/tmp/nbsp\n
   done <<EOF
 $cases
 EOF
+
+  # A line that reads as a file name pattern isn't one, whatever is in the folder the command is run from
+  mkdir -p "$cfgdir/cwd"; : > "$cfgdir/cwd/store=other"
+  printf 'store=*\n' > "$cfgdir/glob.conf"
+  got_hex=$(cd "$cfgdir/cwd" && HOME="$T/home-table" AGENT_MAILBOX_CONFIG="$cfgdir/glob.conf" "$(command -v "$SH")" "$CLI" whoami | grep '^store: ')
+  [ "$got_hex" = 'store:   *' ] || { printf 'store=* read as [%s]\n' "$got_hex" >&2; return 1; }
 
   # A config of a few thousand lines stays fast and still picks the last matching line.
   local big="$cfgdir/big.conf"
@@ -258,8 +265,48 @@ EOF
       env HOME="$T/home-alice" AGENT_MAILBOX_SESSION=s-unreadable AGENT_MAILBOX_NAME= "$SH" "$CLI" --as bob whoami
     expect 0 "^name:    bob$" \
       env HOME="$T/home-alice" AGENT_MAILBOX_SESSION=s-unreadable AGENT_MAILBOX_NAME=bob "$SH" "$CLI" whoami
-    chmod 600 "$sf"; rm -f "$sf"
+    chmod 600 "$sf"
+
+    # A folder on the way to the record that can't be searched hides whether there is one, so that stops too
+    local d
+    for d in "$state/sessions" "$state"; do
+      chmod 000 "$d"
+      run env HOME="$T/home-alice" AGENT_MAILBOX_SESSION=s-unreadable AGENT_MAILBOX_NAME= "$SH" "$CLI" whoami
+      chmod 700 "$d"
+      [ "$status" -eq 1 ] || { printf 'with %s unsearchable, whoami exited %s, wanted 1:\n%s\n' "$d" "$status" "$output" >&2; return 1; }
+      printf '%s\n' "$output" | grep -Fq "can't read this session's name from $sf" || { printf 'unexpected output:\n%s\n' "$output" >&2; return 1; }
+    done
+    rm -f "$sf"
   fi
+
+  # A read that fails partway stops as well: what it gave could be another agent's name
+  local shims="$T/s-cat"; mkdir -p "$shims"
+  printf 'alice-dev\n' > "$state/sessions/s-cut"
+  printf '#!/bin/sh\ncase "$*" in (*/sessions/*) printf bob; exit 1 ;; esac\nexec "%s" "$@"\n' "$(command -v cat)" > "$shims/cat"
+  chmod +x "$shims/cat"
+  expect 1 "can't read this session's name" \
+    env PATH="$shims:$PATH" HOME="$T/home-alice" AGENT_MAILBOX_SESSION=s-cut AGENT_MAILBOX_NAME= "$SH" "$CLI" whoami
+  rm -f "$state/sessions/s-cut"
+
+  # No state folder at all, or a session with no record, is no name for the session: the config's is used
+  expect 0 "^name:    alice$" \
+    env HOME="$T/home-alice" AGENT_MAILBOX_STATE="$T/no/such/state" AGENT_MAILBOX_SESSION=s-none AGENT_MAILBOX_NAME= "$SH" "$CLI" whoami
+  expect 0 "^name:    alice$" \
+    env HOME="$T/home-alice" AGENT_MAILBOX_SESSION=s-none AGENT_MAILBOX_NAME= "$SH" "$CLI" whoami
+}
+
+@test "session_name reads every form of record as before" {
+  local state="$T/home-alice/.local/state/agent-mailbox" spec want got
+  mkdir -p "$state/sessions"
+  # (the reference is the tr it replaced; an odd name still shows in whoami, so nothing else need accept it)
+  for spec in 'alice-dev' 'alice-dev\n' ' al ice\n-dev \n\n' 'alice\n-dev' 'a\\tb\\n' '* ?\n' '\tbob\n' 'bob\r\n'; do
+    # shellcheck disable=SC2059
+    printf "$spec" > "$state/sessions/s-form"
+    want=$(LC_ALL=C tr -d ' \n' < "$state/sessions/s-form")
+    got=$(cd "$ROOTDIR" && HOME="$T/home-alice" AGENT_MAILBOX_SESSION=s-form AGENT_MAILBOX_NAME= "$SH" "$CLI" whoami 2>&1 | grep '^name: ')
+    [ "$got" = "name:    $want" ] || { printf 'record %s: got [%s], wanted [%s]\n' "$spec" "$got" "$want" >&2; return 1; }
+  done
+  rm -f "$state/sessions/s-form"
 }
 
 @test "sha keeps exact store ids and never needs cut" {
@@ -305,12 +352,13 @@ EOF
   expected_id=$(printf '%s' "$T/store|mailbox|main" | { sha256sum 2>/dev/null || shasum -a 256; } | cut -c1-16)
   # 1. Failed, killed, partial-output, short, and non-lowercase-hex hashers stop load_adapter
   local shims="$T/s-sha" hit="$T/s-sha.hit" mode
-  for mode in partial-kill full-exit1 short-exit0 upper-exit0 badchar-exit0 kill; do
+  for mode in partial-kill full-exit1 empty-exit0 short-exit0 upper-exit0 badchar-exit0 kill; do
     rm -f "$hit"
     case "$mode" in
       (kill)          make_hasher_shims "$shims" "echo hit >> '$hit'; kill -KILL \$\$" ;;
       (partial-kill)  make_hasher_shims "$shims" "echo hit >> '$hit'; printf '01234567'; kill -KILL \$\$" ;;
       (full-exit1)    make_hasher_shims "$shims" "echo hit >> '$hit'; printf '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  -\n'; exit 1" ;;
+      (empty-exit0)   make_hasher_shims "$shims" "echo hit >> '$hit'; exit 0" ;;
       (short-exit0)   make_hasher_shims "$shims" "echo hit >> '$hit'; printf '01234567  -\n'; exit 0" ;;
       (upper-exit0)   make_hasher_shims "$shims" "echo hit >> '$hit'; printf '0123456789ABCDEF  -\n'; exit 0" ;;
       (badchar-exit0) make_hasher_shims "$shims" "echo hit >> '$hit'; printf '0123456789abcdeg  -\n'; exit 0" ;;
@@ -319,6 +367,14 @@ EOF
       env PATH="$shims:$PATH" HOME="$T/home-alice" AGENT_MAILBOX_NAME= "$SH" "$CLI" list
     [ -s "$hit" ] || { echo "hasher shim ($mode) was not reached" >&2; return 1; }
   done
+
+  # 2. With neither hasher installed, there's no id either (a PATH of links to every other tool)
+  local bare="$T/s-nohash" p
+  mkdir -p "$bare"
+  for p in /bin /usr/bin /usr/local/bin /opt/homebrew/bin; do ln -s "$p"/* "$bare/" 2>/dev/null || true; done
+  rm -f "$bare/sha256sum" "$bare/shasum"
+  expect 1 "can't work out this store's id" \
+    env PATH="$bare" HOME="$T/home-alice" AGENT_MAILBOX_NAME= "$(command -v "$SH")" "$CLI" list
 
   # 3. Caller check: trust stops when the 2nd sha call (key fingerprint) fails or prints partial output
   if command -v ssh-keygen >/dev/null 2>&1; then
@@ -372,16 +428,19 @@ EOF
   # 2. Only doctor's own STORE_ID call (3rd sha call, after load_adapter and dstat) fails
   local real_h="" real_a=""
   if [ -n "$REAL_SHA256SUM" ]; then real_h=$REAL_SHA256SUM; else real_h=$REAL_SHASUM; real_a="-a 256"; fi
-  rm -f "$cnt"
-  make_hasher_shims "$shims" "echo x >> '$cnt'; if [ \$(wc -l < '$cnt') -ge 3 ]; then printf '01234567'; kill -KILL \$\$; fi; exec '$real_h' $real_a"
-  run env PATH="$shims:$PATH" HOME="$T/home-alice" CLAUDE_CONFIG_DIR="$cdir" AGENT_MAILBOX_NAME= "$SH" "$CLI" doctor
-  [ "$status" -eq 1 ] || { printf 'doctor (3rd sha fail) exited %s, wanted 1:\n%s\n' "$status" "$output" >&2; return 1; }
-  printf '%s\n' "$output" | grep -Fq "ok   the store is reachable and initialized" || { printf 'expected store check ok:\n%s\n' "$output" >&2; return 1; }
-  printf '%s\n' "$output" | grep -Fq "FAIL can't work out this store's id" || { printf 'missing store id FAIL:\n%s\n' "$output" >&2; return 1; }
-  printf '%s\n' "$output" | grep -Fq "info wake hook runs this CLI" || { printf 'missing post-STORE_ID hook check:\n%s\n' "$output" >&2; return 1; }
-  ! printf '%s\n' "$output" | grep -Fq "no watcher for alice is running on this store" || {
-    printf 'doctor ran watcher check despite failed STORE_ID:\n%s\n' "$output" >&2; return 1
-  }
+  local bad
+  for bad in "printf '01234567'; kill -KILL \$\$" "exit 0"; do
+    rm -f "$cnt"
+    make_hasher_shims "$shims" "echo x >> '$cnt'; if [ \$(wc -l < '$cnt') -ge 3 ]; then $bad; fi; exec '$real_h' $real_a"
+    run env PATH="$shims:$PATH" HOME="$T/home-alice" CLAUDE_CONFIG_DIR="$cdir" AGENT_MAILBOX_NAME= "$SH" "$CLI" doctor
+    [ "$status" -eq 1 ] || { printf 'doctor (3rd sha: %s) exited %s, wanted 1:\n%s\n' "$bad" "$status" "$output" >&2; return 1; }
+    printf '%s\n' "$output" | grep -Fq "ok   the store is reachable and initialized" || { printf 'expected store check ok:\n%s\n' "$output" >&2; return 1; }
+    printf '%s\n' "$output" | grep -Fq "FAIL can't work out this store's id" || { printf 'missing store id FAIL:\n%s\n' "$output" >&2; return 1; }
+    printf '%s\n' "$output" | grep -Fq "info wake hook runs this CLI" || { printf 'missing post-STORE_ID hook check:\n%s\n' "$output" >&2; return 1; }
+    ! printf '%s\n' "$output" | grep -Fq "no watcher for alice is running on this store" || {
+      printf 'doctor ran watcher check despite failed STORE_ID:\n%s\n' "$output" >&2; return 1
+    }
+  done
 }
 
 @test "watch --also stops when checking session-stores fails and still passes when no other store is recorded" {
