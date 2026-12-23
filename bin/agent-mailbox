@@ -2202,21 +2202,18 @@ watch)
     prev_w=$wl
     warn "watch: another watcher for $ME is running (pid $wp); both wake on the same mail: stop this one, or pid $wp unless the Claude Code plugin's hook started it (its parent is claude-rewake.sh; the hook would start it again)"; break
   done
-  # another live session (another state folder, e.g. another machine) that wrote under this name recently: warn once
-  # per distinct session id and carry on, both at startup (from the synced branch) and as watch polls (from peek)
-  seen_other=""
+  # another live session (another state folder, on another machine say) that wrote under this name recently: said as the
+  # watch ends with mail or at its limit, never when it can't go on, so a listener that compares one failure's output
+  # with the last still sees the same failure
   warn_other_sessions() {
-    os_list=$(ad_other_session "${1:-}" 2>/dev/null) || return 0
+    os_list=$(ad_other_session peek 2>/dev/null) || return 0
     while IFS=' ' read -r os_id os_t; do
       matches '^[0-9a-f]{16}$' "$os_id" && matches '^[1-9][0-9]{0,11}$' "$os_t" || continue
-      case " $seen_other " in (*" $os_id "*) continue ;; esac
-      seen_other="$seen_other $os_id"
       warn "watch: another session for $ME wrote to this store $(ago "$os_t") ago, after this one last did (session $os_id); only one live session may use a name: stop one of them, or give one its own name (ignore this if the other has already stopped)"
     done <<EOF_OTHER
 $os_list
 EOF_OTHER
   }
-  warn_other_sessions
   # (touched only while it still names this watcher: another watcher for the name may have started since. If an earlier
   # watcher found above still runs, put its saved line back via temp-then-rename so doctor still reports it; otherwise
   # remove the file. The traps are set before the files are written, so a TERM or INT the moment they appear still cleans up)
@@ -2270,9 +2267,9 @@ EOF_OTHER
   polled=0
   inbox_ok "$ME"; last=$(ad_poll "$ROOT/inbox/$ME" 2>/dev/null) && [ -n "$last" ] && polled=1 || last=""
   llat=$(later_read)
-  if mail=$(check); then polled=1 lo=$(date +%s); warn_other_sessions peek; else last="" mail=""; fi
+  if mail=$(check); then polled=1 lo=$(date +%s); else last="" mail=""; fi
   hput
-  [ -z "$mail" ] || { seen_mail; echo "mail for $ME:"; printf '%s\n' "$mail" | clean; exit 0; }
+  [ -z "$mail" ] || { seen_mail; warn_other_sessions; echo "mail for $ME:"; printf '%s\n' "$mail" | clean; exit 0; }
   # a store it can't reach or read ends the watch loudly after 10 failures in a row, or if max expires without any poll
   # or check succeeding during the watch, so the agent wakes and sees why instead of getting "no mail" (exit 2)
   start=$(date +%s); fail_why=""
@@ -2288,11 +2285,10 @@ EOF_OTHER
     if ! mail=$(check); then fails=$((fails+1)) fail_why="can't read the store" le="$(date +%s) can't read the store"; hput
       [ "$fails" -lt 10 ] && continue; die "watch: $fail_why ($fails tries in a row)"; fi
     polled=1 fails=0 last=$now llat=$nlat lo=$(date +%s); hput
-    warn_other_sessions peek
-    [ -n "$mail" ] && { seen_mail; echo "mail for $ME:"; printf '%s\n' "$mail" | clean; exit 0; }
+    [ -n "$mail" ] && { seen_mail; warn_other_sessions; echo "mail for $ME:"; printf '%s\n' "$mail" | clean; exit 0; }
   done
   [ "$polled" -eq 0 ] && [ "$fails" -gt 0 ] && die "watch: $fail_why ($fails tries in a row)"
-  echo "no mail for $ME after ${max}s"; exit 2 ;;
+  warn_other_sessions; echo "no mail for $ME after ${max}s"; exit 2 ;;
 whoami)
   [ $# -eq 0 ] || unknown "$1"
   printf 'name:    %s\nstore:   %s\nadapter: %s\nroot:    %s\nbranch:  %s\nconfig:  %s\nkey:     %s%s\nstate:   %s\n' \

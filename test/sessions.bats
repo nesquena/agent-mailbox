@@ -244,7 +244,7 @@ EOF
   run_as "$HOME_B" consume "$mfile"
 }
 
-@test "watch warns mid-watch once per distinct other session id on new send and update commits" {
+@test "watch names each other session that wrote during it once, as it ends" {
   local s="$T/mid.git" ca="$T/carol-a" cb="$T/carol-b" cc="$T/carol-c"
   git init -q --bare -b main "$s"
   mkdir -p "$ca" "$cb" "$cc"
@@ -258,7 +258,7 @@ EOF
   local sid_b
   sid_b=$(git --git-dir="$s" log --grep='^mailbox: carol registers$' -n 1 --format=%B main | sed -n 's/^Agent-Mailbox-Session: //p')
   local wout="$T/mid-watch.out"
-  HOME="$cb" "$SH" "$CLI" watch 1 15 >"$wout" 2>&1 3>&- &
+  HOME="$cb" "$SH" "$CLI" watch 1 20 >"$wout" 2>&1 3>&- &
   WATCH_PID=$!
   wait_for 50 test -f "$(state_of "$cb")/run/carol.pid"
   # carol-a commits twice (update + send to bob)
@@ -266,14 +266,11 @@ EOF
   local sid_a
   sid_a=$(last_sid "$s")
   [ "$sid_a" != "$sid_b" ]
-  wait_for 80 grep -q "session $sid_a" "$wout"
   run_as "$ca" send bob ping-from-a "$T/msg.md"
-  sleep 2
   # carol-c also commits while watch is running
   run_as "$cc" update --about "carol-c-1"
   local sid_c
   sid_c=$(last_sid "$s")
-  wait_for 80 grep -q "session $sid_c" "$wout"
   local rc=0
   wait "$WATCH_PID" || rc=$?
   WATCH_PID=""
@@ -283,7 +280,7 @@ EOF
   assert_file_lacks "session $sid_b" "$wout"
 }
 
-@test "consume commit from another session triggers mid-watch warning" {
+@test "a consume by another session is a write watch tells of" {
   local s="$T/cons.git" ha="$T/cons-a" hb="$T/cons-b"
   git init -q --bare -b main "$s"
   mkdir -p "$ha" "$hb"
@@ -304,7 +301,6 @@ EOF
   run_as "$ha" consume "$mfile"
   local sid_a
   sid_a=$(last_sid "$s")
-  wait_for 80 grep -q "session $sid_a" "$wout"
   local rc=0
   wait "$WATCH_PID" || rc=$?
   WATCH_PID=""
@@ -368,6 +364,29 @@ EOF
   plant_commit "$s" alice alice@agent-mailbox.invalid alice alice@agent-mailbox.invalid "@$in_fut +0000" "$(printf 'in-fut\n\nAgent-Mailbox-Session: feedface89abcdef')"
   expect 0 'warn another session for alice wrote to this store .* \(session deadbeef01234567\)' run_as "$h" doctor
   printf '%s\n' "$output" | grep -Eq 'warn another session for alice wrote to this store .* \(session feedface89abcdef\)'
+}
+
+@test "a watch that can't go on doesn't mention another session, so the same failure reads the same" {
+  local s="$T/fail.git" ha="$T/fail-a" p="$T/fail-p" first
+  git init -q --bare -b main "$s"
+  mkdir -p "$ha"
+  run_as "$ha" setup --store "$s" --name ivan
+  run_as "$ha" init
+  run_as "$ha" register --kind test --about a --no-key
+  git clone -q --branch main "$s" "$p"
+  rm -rf "$p/mailbox/inbox/ivan"
+  echo x > "$p/mailbox/inbox/ivan"
+  git -C "$p" add -A
+  git -C "$p" -c user.name=t -c user.email=t@t.invalid commit -q -m broken
+  git -C "$p" push -q origin main
+  run run_as "$ha" watch 1 2
+  [ "$status" -eq 1 ]
+  first=$output
+  plant_commit "$s" ivan ivan@agent-mailbox.invalid ivan ivan@agent-mailbox.invalid "@$(date +%s) +0000" "$(printf 'other\n\nAgent-Mailbox-Session: deadbeef01234567')"
+  run run_as "$ha" doctor
+  printf '%s\n' "$output" | grep -q 'warn another session for ivan wrote to this store .*deadbeef01234567'
+  run run_as "$ha" watch 1 2
+  [ "$status" -eq 1 ] && [ "$output" = "$first" ]
 }
 
 @test "a mailbox at the store's root hears of another session, and not of itself" {

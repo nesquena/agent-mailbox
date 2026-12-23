@@ -6696,14 +6696,6 @@ echo "agent-mailbox: watch: HTTP 404 from the store" > "$T/fakeerr"
 wait "$bg"; rc=$?
 case "$rc $(cat "$T/bg.out")" in (*"HTTP 404"*) no "but a different error does" "exit $rc: $(cat "$T/bg.out")" ;;
   ("2 "*"can't go on"*) ok "but a different error does" ;; (*) no "but a different error does" "exit $rc: $(cat "$T/bg.out")" ;; esac
-# (watch's warning about another session says how long ago it wrote, in s, then min)
-printf '%s\n' "agent-mailbox: watch: another session for rw wrote to this store 119 s ago, after this one last did" "agent-mailbox: can't read the store" > "$T/fakeerr"
-rm -f "$R1/error"; (RWMAX=60 fk) >/dev/null 2>&1
-printf '%s\n' "agent-mailbox: watch: another session for rw wrote to this store {} min ago, after this one last did" "agent-mailbox: can't read the store" > "$T/fakeerr"
-fk AGENT_MAILBOX_REWAKE_MAX=60 CCOUT="$T/bg.out" & bg=$!
-sleep 3; [ -s "$R1/error" ] && [ ! -s "$T/bg.out" ] && kill -0 "$bg" 2>/dev/null && ok "nor does the same error after a warning whose age has grown" ||
-  no "nor does the same error after a warning whose age has grown" "$(cat "$T/bg.out"; cat "$R1/error" 2>&1)"
-echo "agent-mailbox: watch: HTTP 404 from the store" > "$T/fakeerr"; wait "$bg"
 rm -f "$R1/error"
 # a warning watch prints before its listing (a commit left from an earlier command, published) isn't counted as mail
 r=$(fk FAKEMAIL=20260101T000000Z-rx-fm.md AGENT_MAILBOX_REWAKE_MAX=60); rc=$?
