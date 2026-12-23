@@ -267,16 +267,21 @@ EOF
       env HOME="$T/home-alice" AGENT_MAILBOX_SESSION=s-unreadable AGENT_MAILBOX_NAME=bob "$SH" "$CLI" whoami
     chmod 600 "$sf"
 
-    # A folder on the way to the record that can't be searched hides whether there is one, so that stops too
-    local d
-    for d in "$state/sessions" "$state"; do
-      chmod 000 "$d"
-      run env HOME="$T/home-alice" AGENT_MAILBOX_SESSION=s-unreadable AGENT_MAILBOX_NAME= "$SH" "$CLI" whoami
-      chmod 700 "$d"
-      [ "$status" -eq 1 ] || { printf 'with %s unsearchable, whoami exited %s, wanted 1:\n%s\n' "$d" "$status" "$output" >&2; return 1; }
-      printf '%s\n' "$output" | grep -Fq "can't read this session's name from $sf" || { printf 'unexpected output:\n%s\n' "$output" >&2; return 1; }
-    done
+    # The records' folder, when it can't be searched, hides whether there is one, so that stops too
+    chmod 000 "$state/sessions"
+    run env HOME="$T/home-alice" AGENT_MAILBOX_SESSION=s-unreadable AGENT_MAILBOX_NAME= "$SH" "$CLI" whoami
+    chmod 700 "$state/sessions"
+    [ "$status" -eq 1 ] || { printf 'with its folder unsearchable, whoami exited %s, wanted 1:\n%s\n' "$status" "$output" >&2; return 1; }
+    printf '%s\n' "$output" | grep -Fq "can't read this session's name from $sf" || { printf 'unexpected output:\n%s\n' "$output" >&2; return 1; }
     rm -f "$sf"
+
+    # A relative state folder, from a folder that can't be searched: no record, and no hang looking for one
+    mkdir -p "$T/shut"
+    cd "$T/shut"; chmod 000 .
+    run env HOME="$T/home-alice" AGENT_MAILBOX_STATE=rel AGENT_MAILBOX_SESSION=s-none AGENT_MAILBOX_NAME= \
+      "$(command -v "$SH")" "$CLI" whoami
+    chmod 700 "$T/shut"; cd "$T"
+    [ "$status" -eq 0 ] || { printf 'a relative state folder: whoami exited %s, wanted 0:\n%s\n' "$status" "$output" >&2; return 1; }
   fi
 
   # A read that fails partway stops as well: what it gave could be another agent's name

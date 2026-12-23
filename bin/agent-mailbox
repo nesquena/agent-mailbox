@@ -283,13 +283,11 @@ state_replace() ( sr_f=$1; sr_d=${sr_f%/*}; sr_t="$sr_d/.${sr_f##*/}.tmp.$$"
   ( trap '' XFSZ; set -C; cat > "$sr_t" ) 2>/dev/null && [ -f "$sr_t" ] && [ ! -L "$sr_t" ] && mv -f -- "$sr_t" "$sr_f" 2>/dev/null ||
     { rm -f -- "$sr_t" 2>/dev/null; exit 1; } )
 # session_name: this session's recorded name (spaces and line breaks dropped, as watch writes it).
-# Status 0 with the name (possibly empty) on stdout; 1 when there's no plain record; 2 when one can't be read, or when
-# whether there's one can't be told, since a folder on the way to it can't be searched
+# Status 0 with the name (possibly empty) on stdout; 1 when there's no plain record; 2 when one can't be read, or its folder
+# can't be searched for one. ceiling: a state folder that can't be reached at all still reads as no record
 session_name() (
   [ -n "$SESSION" ] || exit 1
-  sn_d="$STATE/sessions"
-  until [ -d "$sn_d" ]; do case "$sn_d" in (*/*) sn_d=${sn_d%/*}; sn_d=${sn_d:-/} ;; (*) sn_d=. ;; esac; done
-  [ -x "$sn_d" ] || exit 2
+  [ ! -d "$STATE/sessions" ] || [ -x "$STATE/sessions" ] || exit 2
   plain "$STATE/sessions/$SESSION" || exit 1
   sn_v=$(cat -- "$STATE/sessions/$SESSION" 2>/dev/null) || exit 2
   set -f; IFS=" $NL"
@@ -338,7 +336,7 @@ session_watches() { [ -n "$SESSION" ] || return 1; t="$STATE/session-stores/$SES
 if [ -n "$AS" ]; then ME=$AS
 elif [ -n "${AGENT_MAILBOX_NAME:-}" ]; then ME=$AGENT_MAILBOX_NAME
 else
-  ME=$(session_name) || { [ $? -ne 2 ] ||
+  ME=$(session_name) || { [ $? -eq 1 ] ||
     die "can't read this session's name from $STATE/sessions/$SESSION: check its permissions and its folder's, or pass --as <name> (or set AGENT_MAILBOX_NAME)"; ME=""; }
 fi
 ME="${ME:-$(cfg name)}"
