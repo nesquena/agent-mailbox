@@ -323,107 +323,29 @@ unreadable() { local f=$1; shift
   ! printf '%s\n' "$output" | grep -Eq 'proj-x|proj-y' || { printf 'read matched non-general:\n%s\n' "$output" >&2; return 1; }
 }
 
-teardown() {
-  if [ -n "${PIN_CHMOD:-}" ] && [ -e "$PIN_CHMOD" ]; then chmod 600 "$PIN_CHMOD" 2>/dev/null || true; fi
-  PIN_CHMOD=""
-  return 0
-}
-
-pin_setup() {
+@test "read says how to read the rest when a sender's key pin can't be read or isn't a file; other commands don't" {
   ssh-keygen -Y 2>&1 | grep -Eq 'ssh-keygen -Y (sign|verify)' || skip "ssh-keygen -Y is required (OpenSSH 8.1+)"
-  local s="$1" d="$2" a k
+  hint=' (consume its message, or pass --except, to read the rest)'
   for a in ps1 ps2 pr1; do
-    HOME="$d/home-$a" AGENT_MAILBOX_NAME= "$SH" "$CLI" setup --store "$s" --adapter dir --name "$a" >/dev/null
+    as $a setup --store "$T/pinstore" --adapter dir --name $a >/dev/null; mkdir -p "$T/pinstore"; [ $a != ps1 ] || as ps1 init >/dev/null
+    as $a register --kind test --about "agent $a" >/dev/null
   done
-  HOME="$d/home-ps1" AGENT_MAILBOX_NAME= "$SH" "$CLI" init >/dev/null
-  for a in ps1 ps2 pr1; do
-    k="$d/home-$a/.config/agent-mailbox/keys/$a"
-    mkdir -p "${k%/*}"
-    ssh-keygen -q -t ed25519 -N '' -C "$a" -f "$k"
-    HOME="$d/home-$a" AGENT_MAILBOX_NAME= "$SH" "$CLI" register --kind test --about "$a" --key "$k.pub" >/dev/null
+  printf 'from a pin sender\n' > "$T/pb"
+  as ps1 send pr1 t1 "$T/pb" --hold "item#1 v1" >/dev/null 2>&1; as ps2 send pr1 t2 "$T/pb" >/dev/null 2>&1
+  m1=$(as pr1 list --from ps1); as pr1 verify "$m1" >/dev/null
+  pin=$(find "$T/home-pr1/.local/state/agent-mailbox/pins" -name ps1); [ -f "$pin" ]
+  for k in unreadable folder; do
+    if [ $k = unreadable ]; then
+      [ "$(id -u)" -ne 0 ] || continue # (root reads it all the same)
+      chmod 000 "$pin"; want="can't read ps1's key pin .* re-send every hold it still means, on any item, .* run trust ps1 (it counts .*)"
+    else rm -f "$pin"; mkdir "$pin"; want="can't check ps1's key: its pin .* isn't a plain file (move it aside)"; fi
+    run as pr1 read
+    [ "$status" -eq 1 ] && printf '%s\n' "$output" | grep -q "$want$hint\$" || { printf '%s, read: %s\n' $k "$output" >&2; return 1; }
+    run as pr1 read --except "${m1##*/}"
+    [ "$status" -eq 0 ] && printf '%s\n' "$output" | grep -q '^from: ps2' || { printf '%s, --except: %s\n' $k "$output" >&2; return 1; }
+    for c in verify reply holds; do
+      case $c in (verify) run as pr1 verify "$m1" ;; (reply) run as pr1 reply "$m1" "$T/pb" ;; (holds) run as pr1 holds "item#1" --version v1 ;; esac
+      [ "$status" -eq 1 ] && printf '%s\n' "$output" | grep -q "$want\$" || { printf '%s, %s: %s\n' $k $c "$output" >&2; return 1; }
+    done
   done
-  printf 'from ps1\n' > "$d/b1"
-  printf 'from ps2\n' > "$d/b2"
-  printf 'reply\n' > "$d/rb"
-  HOME="$d/home-ps1" AGENT_MAILBOX_NAME= "$SH" "$CLI" send pr1 t1 "$d/b1" --hold "item#1 v1" >/dev/null 2>&1
-  HOME="$d/home-ps2" AGENT_MAILBOX_NAME= "$SH" "$CLI" send pr1 t2 "$d/b2" >/dev/null 2>&1
-}
-
-@test "read shows the consume/--except hint and shared-state advice on an unreadable pin, while other commands omit the hint" {
-  [ "$(id -u)" -ne 0 ] || skip "root ignores file permissions"
-  local d="$T/pin-unreadable" s="$T/pin-unreadable/store" m1 pin
-  mkdir -p "$d"
-  pin_setup "$s" "$d"
-  m1=$(HOME="$d/home-pr1" AGENT_MAILBOX_NAME= "$SH" "$CLI" list | grep -- '-ps1-t1\.md$')
-  [ -n "$m1" ]
-  HOME="$d/home-pr1" AGENT_MAILBOX_NAME= "$SH" "$CLI" verify "$m1" >/dev/null
-  pin=$(ls "$d/home-pr1/.local/state/agent-mailbox/pins/"*/ps1 | head -n 1)
-  [ -f "$pin" ]
-  PIN_CHMOD="$pin"
-  chmod 000 "$pin"
-
-  run env HOME="$d/home-pr1" AGENT_MAILBOX_NAME= "$SH" "$CLI" read
-  [ "$status" -eq 1 ]
-  printf '%s\n' "$output" | grep -q "other agents sharing this state folder use the same pins"
-  printf '%s\n' "$output" | grep -q "run trust ps1 (consume its message, or pass --except, to read the rest)\$"
-
-  run env HOME="$d/home-pr1" AGENT_MAILBOX_NAME= "$SH" "$CLI" read --except "$(basename "$m1")"
-  [ "$status" -eq 0 ]
-  printf '%s\n' "$output" | grep -q 'from ps2'
-
-  run env HOME="$d/home-pr1" AGENT_MAILBOX_NAME= "$SH" "$CLI" verify "$m1"
-  [ "$status" -eq 1 ]
-  printf '%s\n' "$output" | grep -q "other agents sharing this state folder use the same pins"
-  printf '%s\n' "$output" | grep -q "run trust ps1\$"
-  ! printf '%s\n' "$output" | grep -q "consume its message, or pass --except"
-
-  run env HOME="$d/home-pr1" AGENT_MAILBOX_NAME= "$SH" "$CLI" reply "$m1" "$d/rb"
-  [ "$status" -eq 1 ]
-  printf '%s\n' "$output" | grep -q "run trust ps1\$"
-  ! printf '%s\n' "$output" | grep -q "consume its message, or pass --except"
-
-  run env HOME="$d/home-pr1" AGENT_MAILBOX_NAME= "$SH" "$CLI" holds "item#1" --version v1
-  [ "$status" -eq 1 ]
-  printf '%s\n' "$output" | grep -q "run trust ps1\$"
-  ! printf '%s\n' "$output" | grep -q "consume its message, or pass --except"
-
-  chmod 600 "$pin"
-  PIN_CHMOD=""
-}
-
-@test "read shows the consume/--except hint on a non-plain key pin, while other commands omit it" {
-  local d="$T/pin-nonplain" s="$T/pin-nonplain/store" m1 pin
-  mkdir -p "$d"
-  pin_setup "$s" "$d"
-  m1=$(HOME="$d/home-pr1" AGENT_MAILBOX_NAME= "$SH" "$CLI" list | grep -- '-ps1-t1\.md$')
-  [ -n "$m1" ]
-  HOME="$d/home-pr1" AGENT_MAILBOX_NAME= "$SH" "$CLI" verify "$m1" >/dev/null
-  pin=$(ls "$d/home-pr1/.local/state/agent-mailbox/pins/"*/ps1 | head -n 1)
-  rm -f "$pin"
-  mkdir "$pin"
-
-  run env HOME="$d/home-pr1" AGENT_MAILBOX_NAME= "$SH" "$CLI" read
-  [ "$status" -eq 1 ]
-  printf '%s\n' "$output" | grep -q "isn't a plain file (move it aside) (consume its message, or pass --except, to read the rest)\$"
-
-  run env HOME="$d/home-pr1" AGENT_MAILBOX_NAME= "$SH" "$CLI" read --except "$(basename "$m1")"
-  [ "$status" -eq 0 ]
-  printf '%s\n' "$output" | grep -q 'from ps2'
-
-  run env HOME="$d/home-pr1" AGENT_MAILBOX_NAME= "$SH" "$CLI" verify "$m1"
-  [ "$status" -eq 1 ]
-  printf '%s\n' "$output" | grep -q "isn't a plain file (move it aside)\$"
-  ! printf '%s\n' "$output" | grep -q "consume its message, or pass --except"
-
-  run env HOME="$d/home-pr1" AGENT_MAILBOX_NAME= "$SH" "$CLI" reply "$m1" "$d/rb"
-  [ "$status" -eq 1 ]
-  printf '%s\n' "$output" | grep -q "isn't a plain file (move it aside)\$"
-  ! printf '%s\n' "$output" | grep -q "consume its message, or pass --except"
-
-  run env HOME="$d/home-pr1" AGENT_MAILBOX_NAME= "$SH" "$CLI" holds "item#1" --version v1
-  [ "$status" -eq 1 ]
-  printf '%s\n' "$output" | grep -q "isn't a plain file (move it aside)\$"
-  ! printf '%s\n' "$output" | grep -q "consume its message, or pass --except"
-
-  rmdir "$pin"
 }

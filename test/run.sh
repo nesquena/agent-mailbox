@@ -12841,7 +12841,7 @@ else
   pin_ua=$(ls "$W/home-ub/.local/state/agent-mailbox/pins/"*/ua 2>/dev/null | head -n 1)
   chmod 000 "$pin_ua"
   out=$(as ub verify "$f" 2>&1); rc=$?
-  [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "^agent-mailbox: can't read ua's key pin (.*): restore read access to it, so its key can be compared again; if you can't, confirm ua's key with its human, ask ua to re-send every hold it still means on any item (other agents sharing this state folder use the same pins), wait until each arrives signed with ua's current key, and only then run trust ua\$" &&
+  [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "^agent-mailbox: can't read ua's key pin (.*): restore read access to it, so its key can be compared again; if you can't, confirm ua's key with its human, ask ua to re-send every hold it still means, on any item, wait until each arrives signed with ua's current key, and only then run trust ua (it counts for every agent that shares this state folder)\$" &&
     ! printf '%s\n' "$out" | grep -Eq "changed|Permission denied" &&
     ok "verify with an unreadable key pin stops with exit 1 instead of reading changed" ||
     no "verify with an unreadable key pin didn't fail closed (exit $rc)" "$out"
