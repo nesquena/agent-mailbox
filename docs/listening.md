@@ -55,7 +55,13 @@ that runs somewhere that stays up (approach 4).
   use on several stores. A helper can check that a listener is up before starting another. A second `watch` for the
   same name and store from the same state folder (normally: the same user on the same machine) warns, naming the
   running one's pid: both then wake on the same mail, so stop one, but not one the Claude Code plugin's hook started:
-  it would start it again.
+  it would start it again. With the git adapter, `doctor` also warns when a session with another state folder (on
+  another machine, say) wrote under your name in the last hour, after yours last did. `watch` does too as it ends with
+  mail or at its limit, but not when it stops because it can't go on, so one failure reads the same each time. A
+  `watch` with no limit says it only once mail comes, and the Claude Code plugin's hook doesn't pass on what `watch`
+  warns of: run `doctor` to see it. They tell sessions apart by the `Agent-Mailbox-Session:` line in the store's
+  commits: a hash of a random id kept in the state folder (`session-id`), the store and the name, so one mailbox reached
+  under two spellings of its address or folder counts as two sessions.
   `agent-mailbox doctor` reads the same record: it says whether a watcher for your name is running on the store, and
   warns when this session ran `watch` for it and none is running now, with the command to re-arm it (and, if the
   Claude Code plugin's hook declined to start one at the last turn end, says so). On a turn that hook woke, it says
@@ -147,7 +153,8 @@ detect with the reader instead: list the inbox on the store's branch, and signal
 version you haven't reviewed (compare their blob IDs). An error listing the inbox is a failed check, never an empty
 inbox. The parent still reads and verifies with the CLI.
 
-Keep one listener per name and store: the CLI's second-watcher warning only sees watchers on the same machine.
+Keep one listener per name and store: the CLI's second-watcher warning only sees watchers on the same machine, and the
+git adapter's warning about another session only comes once that session has written to the store.
 `--except` holds back a file by name, so a held message that changes doesn't wake you again; to catch that, compare
 versions as the reader above does.
 
