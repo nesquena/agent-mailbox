@@ -323,34 +323,35 @@ unreadable() { local f=$1; shift
   ! printf '%s\n' "$output" | grep -Eq 'proj-x|proj-y' || { printf 'read matched non-general:\n%s\n' "$output" >&2; return 1; }
 }
 
-@test "read says how to read the rest when a sender's key pin can't be read or isn't a file; other commands don't" {
+@test "a key pin that can't be read, or isn't a file, makes the sender's key read changed: holds still count, and one warning says why" {
   ssh-keygen -Y 2>&1 | grep -Eq 'ssh-keygen -Y (sign|verify)' || skip "ssh-keygen -Y is required (OpenSSH 8.1+)"
-  hint=' (consume its message, or pass --except, to read the rest)'
+  local a c k m1 m2 pin want
   for a in ps1 ps2 pr1; do
     as $a setup --store "$T/pinstore" --adapter dir --name $a >/dev/null; mkdir -p "$T/pinstore"; [ $a != ps1 ] || as ps1 init >/dev/null
     as $a register --kind test --about "agent $a" >/dev/null
   done
   printf 'from a pin sender\n' > "$T/pb"
-  as ps1 send pr1 t1 "$T/pb" --hold "item#1 v1" >/dev/null 2>&1; as ps2 send pr1 t2 "$T/pb" >/dev/null 2>&1
-  m1=$(as pr1 list --from ps1); as pr1 verify "$m1" >/dev/null
+  as ps1 send pr1 t1 "$T/pb" --hold "item#1 v1" >/dev/null 2>&1; as ps1 send pr1 t2 "$T/pb" >/dev/null 2>&1
+  as ps2 send pr1 t3 "$T/pb" >/dev/null 2>&1
+  m1=$(as pr1 list --from ps1 | head -n 1); as pr1 verify "$m1" >/dev/null
   pin=$(find "$T/home-pr1/.local/state/agent-mailbox/pins" -name ps1); [ -f "$pin" ]
-  fix="run: mv '$pin' '$pin~' && echo unknown > '$pin' (its key then reads changed, so its holds still count, and holds says how to check the key)"
   for k in unreadable folder; do
     if [ $k = unreadable ]; then
       [ "$(id -u)" -ne 0 ] || continue # (root reads it all the same)
-      chmod 000 "$pin"; want="can't read ps1's key pin ($pin): restore read access to it, so its key can be compared again; if you can't, $fix"
-    else rm -f "$pin"; mkdir "$pin"; want="can't check ps1's key: its pin $pin isn't a plain file; $fix"; fi
-    run as pr1 read
-    [ "$status" -eq 1 ] && printf '%s\n' "$output" | grep -qxF "agent-mailbox: $want$hint" || { printf '%s, read: %s\n' $k "$output" >&2; return 1; }
-    run as pr1 read --except "${m1##*/}"
-    [ "$status" -eq 0 ] && printf '%s\n' "$output" | grep -q '^from: ps2' || { printf '%s, --except: %s\n' $k "$output" >&2; return 1; }
-    for c in verify reply holds; do
-      case $c in (verify) run as pr1 verify "$m1" ;; (reply) run as pr1 reply "$m1" "$T/pb" ;; (holds) run as pr1 holds "item#1" --version v1 ;; esac
-      [ "$status" -eq 1 ] && printf '%s\n' "$output" | grep -qxF "agent-mailbox: $want" || { printf '%s, %s: %s\n' $k $c "$output" >&2; return 1; }
+      chmod 000 "$pin"; want="can't be read: restore read access to it"
+    else rm -f "$pin"; mkdir "$pin"; want="isn't a plain file: restore it"; fi
+    want="agent-mailbox: ps1's key reads changed because its pin, $pin, $want, or check ps1's key as for any changed key before you trust it"
+    for c in read verify reply holds; do
+      case $c in
+        (read) run as pr1 read; [ "$status" -eq 0 ] && printf '%s\n' "$output" | grep -q '^from: ps2' &&
+          [ "$(printf '%s\n' "$output" | grep -c '\[changed; signed with its current key\]')" -eq 2 ] ;;
+        (verify) run as pr1 verify "$m1"; [ "$status" -eq 6 ] && printf '%s\n' "$output" | grep -qx changed ;;
+        (reply) run as pr1 reply "$m1" "$T/pb"; [ "$status" -eq 1 ] && printf '%s\n' "$output" | grep -q "reads changed (see verify), so reply won't" ;;
+        (holds) run as pr1 holds "item#1" --version v1; [ "$status" -eq 5 ] && printf '%s\n' "$output" | grep -q "item#1 is held by ps1 at v1 .* ask ps1 to re-send" ;;
+      esac || { printf '%s, %s (exit %s): %s\n' $k $c "$status" "$output" >&2; return 1; }
+      [ "$(printf '%s\n' "$output" | grep -cxF "$want")" -eq 1 ] || { printf '%s, %s, no single warning: %s\n' $k $c "$output" >&2; return 1; }
     done
-    # what it says to run keeps the hold, and says what to do next
-    rm -f "$pin~"; c=${fix#run: }; (eval "${c%% (its key*}")
-    run as pr1 holds "item#1" --version v1
-    [ "$status" -eq 5 ] && printf '%s\n' "$output" | grep -q "item#1 is held by ps1 at v1 .* ask ps1 to re-send" || { printf '%s, then holds: %s\n' $k "$output" >&2; return 1; }
+    # the pin is left as it was, not replaced by the current key unseen
+    if [ $k = unreadable ]; then chmod 600 "$pin"; [ "$(as pr1 verify "$m1")" = verified ]; else [ -d "$pin" ]; fi
   done
 }

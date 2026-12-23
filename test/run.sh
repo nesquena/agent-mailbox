@@ -12844,27 +12844,22 @@ else
   expect "read with a sender's record that can't be read stops, saying how to read the rest" 1 \
     "^agent-mailbox: can't read mailbox/agents/ua\.md, ua's record \(consume its message, or pass --except, to read the rest\)" as ub read
   chmod 644 "$A/ua.md"
-  # a sender's key pin that can't be read stops verify, read, reply and holds, never misreporting changed
+  # a sender's key pin that can't be read can't say it's the same key: the key reads changed, with a warning that says why
   pin_ua=$(ls "$W/home-ub/.local/state/agent-mailbox/pins/"*/ua 2>/dev/null | head -n 1)
   chmod 000 "$pin_ua"
   out=$(as ub verify "$f" 2>&1); rc=$?
-  [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "^agent-mailbox: can't read ua's key pin (.*): restore read access to it, so its key can be compared again; if you can't, run: mv '\(.*/ua\)' '\1~' && echo unknown > '\1' (its key then reads changed, so its holds still count, and holds says how to check the key)\$" &&
-    ! printf '%s\n' "$out" | grep -v "^agent-mailbox: can't read ua's key pin (" | grep -Eq "changed|Permission denied" &&
-    ok "verify with an unreadable key pin stops with exit 1 instead of reading changed" ||
-    no "verify with an unreadable key pin didn't fail closed (exit $rc)" "$out"
-  out=$(as ub read "$f" 2>&1); rc=$?
-  [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "^agent-mailbox: can't read ua's key pin (" &&
-    ! printf '%s\n' "$out" | grep -v "^agent-mailbox: can't read ua's key pin (" | grep -Eq "changed|Permission denied" &&
-    ok "and so does read" || no "read with an unreadable key pin didn't fail closed (exit $rc)" "$out"
+  [ "$rc" = 6 ] && printf '%s\n' "$out" | grep -qx changed &&
+    [ "$(printf '%s\n' "$out" | grep -c "^agent-mailbox: ua's key reads changed because its pin, .*/ua, can't be read: restore read access to it, or check ua's key as for any changed key before you trust it\$")" = 1 ] &&
+    ! printf '%s\n' "$out" | grep -q "Permission denied" &&
+    ok "verify with an unreadable key pin says changed (exit 6), and why" ||
+    no "verify with an unreadable key pin didn't say changed and why (exit $rc)" "$out"
   out=$(as ub reply "$f" "$T/rb" 2>&1); rc=$?
-  [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "^agent-mailbox: can't read ua's key pin (" &&
-    ! printf '%s\n' "$out" | grep -v "^agent-mailbox: can't read ua's key pin (" | grep -Eq "changed|Permission denied" &&
-    ok "and so does reply" || no "reply with an unreadable key pin didn't fail closed (exit $rc)" "$out"
+  [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "doesn't verify (changed; see verify)" && ok "and reply doesn't answer it" ||
+    no "reply with an unreadable key pin didn't refuse (exit $rc)" "$out"
   out=$(as ub holds "u#1" --version v1 2>&1); rc=$?
-  [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "^agent-mailbox: can't read ua's key pin (" &&
-    ! printf '%s\n' "$out" | grep -v "^agent-mailbox: can't read ua's key pin (" | grep -Eq "changed|Permission denied" &&
-    ok "and so does holds" || no "holds with an unreadable key pin didn't fail closed (exit $rc)" "$out"
-  # the way out the message names: trust replaces a pin it can't read
+  [ "$rc" = 5 ] && printf '%s\n' "$out" | grep -q "^holds: u#1 is held by ua at v1 (.*changed" && ok "and its hold still counts" ||
+    no "holds with an unreadable key pin didn't count the hold (exit $rc)" "$out"
+  # trust replaces a pin it can't read
   out=$(as ub trust ua 2>&1); rc=$?
   [ "$rc" = 0 ] && [ -r "$pin_ua" ] && as ub verify "$f" 2>&1 | grep -qx verified &&
     ok "trust replaces a key pin that can't be read, and verify then says verified" ||
