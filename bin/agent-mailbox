@@ -2428,7 +2428,7 @@ doctor)
       ss="$STATE/session-stores/$SESSION"; rw="$STATE/rewake/$ME/$SESSION@$STORE_ID"
       [ -d "$rw" ] || { plain "$ss" && [ -n "$({ awk -v s="$STORE_ID" 'NF >= 3 && $1 != s' < "$ss"; } 2>/dev/null)" ]; } || rw="$STATE/rewake/$ME/$SESSION"
       # (the hook also steps aside while a folder is at one of its files: the same list as its own)
-      fb=""; for x in pid key start declined last started blocked child woke list out error error.cleared; do
+      fb=""; for x in pid key start declined last started blocked child woke list out error error.cleared retry kept backoff due; do
         [ ! -d "$rw/$x" ] || [ -L "$rw/$x" ] || { fb="$rw/$x"; break; }; done
       if [ -d "$rw" ] && [ -z "$fb" ] && ! plain "$rw/declined"; then
         echo "info no watcher for $ME is running right now; the Claude Code plugin's hook starts one at this turn's end"
