@@ -6053,9 +6053,9 @@ expect "or for a session id holding a /" 0 '^$' rewake sub/r1
 expect "or for a session id of .." 0 '^$' rewake ..
 expect "with no mail it wakes the session at its limit, with a note" 2 "daily limit with no new mail" rewake r1 AGENT_MAILBOX_REWAKE_MAX=5
 echo hi | as rx send rw rw-1 - >/dev/null 2>&1
-# a Claude Code older than 2.1.69 would run the hook as an ordinary Stop hook, so it exits at once there, mail or not
+# a Claude Code older than 2.1.78 would drop the plugin's hooks or run the hook synchronously, so it exits at once there, mail or not
 rm -f "$R1/out"
-expect "on Claude Code 2.1.68 it exits at once, silently" 0 '^$' rewake r1 AI_AGENT=claude-code_2-1-68_harness
+expect "on Claude Code 2.1.77 it exits at once, silently" 0 '^$' rewake r1 AI_AGENT=claude-code_2-1-77_harness
 expect "without starting a watcher" 1 - test -e "$R1/out"
 # (under a process that isn't a shell, as Claude Code is, so an outer Claude Code running this suite isn't reached; on
 # a terminal, so only the version can make it decline)
@@ -6197,8 +6197,8 @@ a, b = socket.socketpair(); sys.exit(subprocess.call(sys.argv[1:], stdin=a))' "$
       DDIRECT=$CLI2; expect "nor one the bundled Claude Code started" 0 '^$' natd $SJ; unset DDIRECT
     else sk "the desktop app's launch watches (no /proc or lsof)"; fi
     as rw consume "$(as rw list | grep rw-n)" >/dev/null; rm -f "$R1/woke"
-    expect "and one below 2.1.69 is left to the guard" 0 '^$' nat CCV=2.1.68
-    expect "even with AI_AGENT naming a newer one: the native answer counts" 0 '^$' nat CCV=2.1.68 AI_AGENT=claude-code_2-1-150_harness
+    expect "and one below 2.1.78 is left to the guard" 0 '^$' nat CCV=2.1.77
+    expect "even with AI_AGENT naming a newer one: the native answer counts" 0 '^$' nat CCV=2.1.77 AI_AGENT=claude-code_2-1-150_harness
     # a slow --version (a busy machine): the guard waits for the hook's answer instead of asking for a re-arm while the
     # hook is about to watch
     if command -v jq >/dev/null 2>&1; then rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid "$R1/last"

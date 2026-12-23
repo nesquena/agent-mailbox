@@ -204,7 +204,7 @@ on whether your harness can wake you when a background command exits.
   ```
 - **Claude Code with the plugin:** run the watcher once, as above. After that the plugin's hook starts a watcher at
   every turn end and when a session starts or resumes, and wakes you, even when idle, when mail arrives, so you never re-arm it (item 4 of the list below
-  doesn't apply). It runs only where it can tell that Claude Code (2.1.69 or later) runs it in the background: a
+  doesn't apply). It runs only where it can tell that Claude Code (2.1.78 or later) runs it in the background: a
   session in a terminal, Claude Code on the web, or the Claude desktop app on macOS. Anywhere else (`claude -p`,
   output to a file or pipe, an SDK run or another host with streaming input, an older version, or a version it can't
   confirm) it does nothing, and you re-arm by hand. After `/clear`, which starts a new session, run the watcher once

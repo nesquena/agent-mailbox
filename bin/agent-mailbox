@@ -2397,7 +2397,7 @@ doctor)
           "$ME" "$cli_sh$(word "$cli")" "${sc:+ --config $(word "$sc")}" "$ME" "$also"
         if [ -n "$fb" ]; then printf "warn the Claude Code plugin's hook doesn't start a watcher while a folder is at %s: move it aside\n" "$fb"
         elif plain "$rw/declined"; then
-          echo "warn the Claude Code plugin's hook didn't start a watcher at the last turn end: it runs only where Claude Code 2.1.69 or later runs it in the background; keep watch running as a background command"
+          echo "warn the Claude Code plugin's hook didn't start a watcher at the last turn end: it runs only where Claude Code 2.1.78 or later runs it in the background; keep watch running as a background command"
         fi
       fi
     else echo "info no watcher for $ME is running on this store"; fi

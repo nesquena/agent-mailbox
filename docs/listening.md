@@ -91,12 +91,18 @@ Exit 2 and 130 mean only "start it again". Mind the harness's own limit on how l
 start the watcher again whenever it ends, or let a hook do it, as below.
 
 **Example: the Claude Code plugin** (`hooks/claude-rewake.sh`) runs this loop for the agent. A hook that
-Claude Code starts in the background at every turn end and when a session starts or resumes (`Stop` and
-`SessionStart`, with `asyncRewake`) runs `watch`. When `watch` exits with
+Claude Code starts in the background at every turn end (including a turn that ends on an API error, via
+`StopFailure`) and when a session starts or resumes (`Stop`, `StopFailure` and `SessionStart`, with `asyncRewake`)
+runs `watch`. When `watch` exits with
 mail, the hook exits 2, which wakes the session with a count of the new messages (`read` shows all the mail waiting)
 and the `read` command. Its notices never repeat the store's or its host's text (file names and errors included):
 mail is read by `read`, and an error by the commands a notice names. It also:
 - keeps a list of the mail it already woke the session for, passing it as `--except`;
+- re-arms after a turn that ends on an API error (`StopFailure`, Claude Code 2.1.78+), and if that failed turn was
+  woken by mail that is still in the inbox (and not marked `later`), wakes for it again after a backoff starting at
+  5 minutes (`AGENT_MAILBOX_REWAKE_RETRY`) and doubling up to 1 hour (`AGENT_MAILBOX_REWAKE_RETRY_MAX`), resetting
+  after a turn that ends normally (`Stop`). New mail still wakes at once, mail left waiting after a normal turn stays
+  quiet, and a failed turn that no mail started only re-arms;
 - reports an error once, naming the commands that show why (`agents`, or the watcher's last output, a local file the
   next watch overwrites when it starts, so read it while the session is woken), then retries quietly;
 - silently hands off to a new watcher at a later turn end once the current one has run for 4 hours
