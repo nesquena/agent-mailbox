@@ -230,3 +230,21 @@ setup_file() {
   grep -qx 'runs_on: mini-box' "$s/mailbox/agents/m10.md"
   grep -qx 'about: minimal' "$s/mailbox/agents/m10.md"
 }
+
+@test "register --no-key never gets into a store that requires signatures when a read of store.md fails partway" {
+  local s="$T/req-store" h="$T/req-home" bin="$T/req-tr" log="$T/req-tr.log" n=0 real; real=$(command -v tr)
+  mkdir -p "$h" "$bin"
+  HOME="$h" "$SH" "$CLI" setup --store "$s" --adapter dir --name rq1 >/dev/null
+  HOME="$h" "$SH" "$CLI" init --require-signatures >/dev/null
+  # a tr that fails at one of the calls that read a header, each in turn; the state is cleared each time, since a store
+  # seen as requiring signatures is remembered as one
+  printf '#!/bin/sh\n[ "$*" = "%s" ] || exec "%s" "$@"\necho x >> "$TR_LOG"\n[ "$(grep -c x "$TR_LOG")" != "$TR_FAIL" ] || exit 1\nexec "%s" "$@"\n' \
+    '\000 \015' "$real" "$real" > "$bin/tr"; chmod +x "$bin/tr"
+  while n=$((n + 1)); do
+    : > "$log"; rm -rf "$h/.local/state/agent-mailbox"
+    run env TR_LOG="$log" TR_FAIL="$n" PATH="$bin:$PATH" HOME="$h" "$SH" "$CLI" register --kind test --about t --no-key
+    [ "$status" -eq 1 ] && [ ! -e "$s/mailbox/agents/rq1.md" ] || { printf 'call %s failed: exit %s\n%s\n' "$n" "$status" "$output" >&2; return 1; }
+    [ "$(grep -c x "$log")" -ge "$n" ] || break
+  done
+  [ "$n" -gt 2 ]
+}

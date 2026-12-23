@@ -91,7 +91,8 @@ AD_DIR= AD_PUBLISHED= AD_UNCHANGED= AD_HISTORY= AD_IN_PLACE=
 NAME_RE='^[a-z0-9][a-z0-9.-]{0,62}$'
 # a record's groups: up to 16 names, one space between each (PROTOCOL.md section 4)
 GROUPS_RE='^[a-z0-9][a-z0-9.-]{0,62}( [a-z0-9][a-z0-9.-]{0,62}){0,15}$'
-ITEM_RE='^[A-Za-z0-9._/#:@-]{1,200} [A-Za-z0-9._-]{1,64}$'
+# a hold's or release's item, its version, and the two together (PROTOCOL.md section 5)
+IT_RE='[A-Za-z0-9._/#:@-]{1,200}' VER_RE='[A-Za-z0-9._-]{1,64}'; ITEM_RE="^$IT_RE $VER_RE\$"
 # a message file name (PROTOCOL.md section 5); any other file in an inbox isn't a message, and is ignored
 MSG_RE='^[A-Za-z0-9._-]+\.md$'
 # a message's sent time, as send writes it
@@ -625,7 +626,7 @@ need_store() {
 # turn signatures off; `trust --relax` lifts the pin after checking with the store's owner
 require_sigs() {
   pin="$STATE/pins/$STORE_ID/.strict"
-  rs_v=$(field require_signatures "$M/store.md" 2>/dev/null) || die "can't read $(rel "$M/store.md")"
+  rs_v=$(field require_signatures "$M/store.md" all 2>/dev/null) || die "can't read $(rel "$M/store.md")"
   if [ "$rs_v" = true ]; then
     # (made in a subshell: a failed redirection on : ends dash, where it should say why)
     [ -f "$pin" ] || { mkdir -p "$STATE/pins/$STORE_ID" 2>/dev/null && ( : > "$pin" ) 2>/dev/null; } ||
@@ -1490,7 +1491,8 @@ send)
         [ $# -ge 2 ] || die "$1 needs a value" ;;
       *) unknown "$1" ;;
     esac
-    case "$1" in (--consume) ;; (--hold|--release) once "$1" "a message carries one hold or release; send one message per item" ;;
+    case "$1" in (--consume) ;; (--hold|--release) once "$1" "a message carries one hold or release; send one message per item"
+        matches "$ITEM_RE" "$2" || die "a hold or release is \"<item> <version>\", not '$2'" ;;
       (*) once "$1" ;; esac
     case "$1" in
       --context) context=$2; ctx_set=1 ;; --in-reply-to) reply_raw=$2; rset=1 ;; --needs) needs=$2 ;;
@@ -1505,7 +1507,6 @@ send)
   fi
   [ -n "$reply" ] || reply=${consume%% *}; [ -n "$reply" ] || reply=none
   [ -n "$hold" ] && [ -n "$release" ] && die "a message records a hold or a release, not both"
-  for h in "$hold" "$release"; do [ -z "$h" ] || matches "$ITEM_RE" "$h" || die "a hold or release is \"<item> <version>\", not '$h'"; done
   for v in context:"$context" topic:"$topic" in_reply_to:"$reply" needs:"$needs" hold:"$hold" release:"$release"; do one_line "${v%%:*}" "${v#*:}"; done
   case "$needs" in (*[!" $TAB"]*) ;; (*) die "--needs can't be empty (use '--needs none' or omit it)" ;; esac
   matches "$NAME_RE" "$topic" || die "topic must be a valid name (lowercase a-z, 0-9, '.', '-'; starting with a-z or 0-9, up to 63), not '$topic'"
@@ -1934,8 +1935,12 @@ verify)
 holds)
   item="" version="" seen=""
   while [ $# -gt 0 ]; do
-    case "$1" in --version) [ $# -ge 2 ] || die "--version needs a value"; once "$1"; version=$2; shift 2 ;;
-                 -*) unknown "$1" ;; *) [ -z "$item" ] || die "holds takes one item, not '$item' and '$1'"; item=$1; shift ;; esac
+    case "$1" in --version) [ $# -ge 2 ] || die "--version needs a value"; once "$1"
+                   matches "^$VER_RE\$" "$2" || die "--version takes a version (letters, digits, '.', '_', '-'; up to 64), not '$2'"
+                   version=$2; shift 2 ;;
+                 -*) unknown "$1" ;; *) [ -z "$item" ] || die "holds takes one item, not '$item' and '$1'"
+                   matches "^$IT_RE\$" "$1" || die "holds takes an item (letters, digits, '.', '_', '/', '#', ':', '@', '-'; up to 200), not '$1'; its version goes after --version"
+                   item=$1; shift ;; esac
   done
   need_me; [ -z "$version" ] || [ -n "$item" ] || die "--version needs an item"
   load_adapter; ad_sync; need_store; tmp_sweep
@@ -1973,7 +1978,7 @@ holds)
       # neither counts. An item with more after its first word is read under that word, and a sent in another form
       # (-) in delivery order (below); either is read like a header that isn't plain
       matches "$NAME_RE" "$from" || continue
-      odd=""; matches "$ITEM_RE" "$rec" || { i=${rec%% *}; matches '^[A-Za-z0-9._/#:@-]{1,200}$' "$i" || continue; rec="$i ?" odd=1; }
+      odd=""; matches "$ITEM_RE" "$rec" || { i=${rec%% *}; matches "^$IT_RE\$" "$i" || continue; rec="$i ?" odd=1; }
       sent_ok "$sent" || { sent=- odd=1; }
       # a record whose header isn't plain, or that doesn't parse, blocks the gate (as a conflict does) when its signature
       # checks out (verified, or a pinned sender's changed or missing key): what it means can't be read for sure. One
