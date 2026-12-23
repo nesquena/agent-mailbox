@@ -173,18 +173,21 @@ EOF
   plant_legacy_agent "$s" fresh
   [ ! -e "$(state_of "$h")/session-id" ]
   local wout="$T/fresh-watch.out"
-  HOME="$h" "$SH" "$CLI" watch 1 4 >"$wout" 2>&1 3>&- &
+  HOME="$h" "$SH" "$CLI" watch 1 300 >"$wout" 2>&1 3>&- &
   WATCH_PID=$!
-  wait_for 50 test -f "$(state_of "$h")/run/fresh.pid"
+  wait_for 300 test -f "$(state_of "$h")/run/fresh.pid"
   # Now commit from the SAME state folder while watch is running (creates session-id live)
   run_as "$h" update --about "fresh-2"
   local sid
   sid=$(last_sid "$s")
   printf '%s\n' "$sid" | grep -Eq '^[0-9a-f]{16}$'
+  # (mail ends the watch, however long the commands above took)
+  run_as "$h" send fresh done "$T/msg.md"
   local rc=0
   wait "$WATCH_PID" || rc=$?
   WATCH_PID=""
-  [ "$rc" -eq 2 ]
+  [ "$rc" -eq 0 ]
+  grep -qx 'mail for fresh:' "$wout"
   assert_file_lacks 'another session for' "$wout"
   # And doctor also emits no warning for its own session
   expect 0 'ok   fresh is registered and active' run_as "$h" doctor
@@ -258,9 +261,9 @@ EOF
   local sid_b
   sid_b=$(git --git-dir="$s" log --grep='^mailbox: carol registers$' -n 1 --format=%B main | sed -n 's/^Agent-Mailbox-Session: //p')
   local wout="$T/mid-watch.out"
-  HOME="$cb" "$SH" "$CLI" watch 1 20 >"$wout" 2>&1 3>&- &
+  HOME="$cb" "$SH" "$CLI" watch 1 300 >"$wout" 2>&1 3>&- &
   WATCH_PID=$!
-  wait_for 50 test -f "$(state_of "$cb")/run/carol.pid"
+  wait_for 300 test -f "$(state_of "$cb")/run/carol.pid"
   # carol-a commits twice (update + send to bob)
   run_as "$ca" update --about "carol-a-1"
   local sid_a
@@ -271,10 +274,13 @@ EOF
   run_as "$cc" update --about "carol-c-1"
   local sid_c
   sid_c=$(last_sid "$s")
+  # (mail ends the watch, however long the commands above took; the warnings come before its list)
+  run_as "$cb" --as bob send carol done "$T/msg.md"
   local rc=0
   wait "$WATCH_PID" || rc=$?
   WATCH_PID=""
-  [ "$rc" -eq 2 ]
+  [ "$rc" -eq 0 ]
+  [ "$(sed -n '/^mail for carol:$/,$p' "$wout" | grep -c .)" -eq 2 ]
   [ "$(grep -c "session $sid_a" "$wout")" -eq 1 ]
   [ "$(grep -c "session $sid_c" "$wout")" -eq 1 ]
   assert_file_lacks "session $sid_b" "$wout"
@@ -295,16 +301,18 @@ EOF
   mfile=$(run_as "$hb" list | head -n 1)
   run_as "$hb" later "$mfile"
   local wout="$T/cons-watch.out"
-  HOME="$hb" "$SH" "$CLI" watch 1 10 >"$wout" 2>&1 3>&- &
+  HOME="$hb" "$SH" "$CLI" watch 1 300 >"$wout" 2>&1 3>&- &
   WATCH_PID=$!
-  wait_for 50 test -f "$(state_of "$hb")/run/dave.pid"
+  wait_for 300 test -f "$(state_of "$hb")/run/dave.pid"
   run_as "$ha" consume "$mfile"
   local sid_a
   sid_a=$(last_sid "$s")
+  # (mail ends the watch, however long the commands above took)
+  run_as "$hb" --as bob send dave done "$T/msg.md"
   local rc=0
   wait "$WATCH_PID" || rc=$?
   WATCH_PID=""
-  [ "$rc" -eq 2 ]
+  [ "$rc" -eq 0 ]
   [ "$(grep -c "session $sid_a" "$wout")" -eq 1 ]
 }
 
