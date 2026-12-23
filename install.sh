@@ -15,7 +15,7 @@ NL='
 '
 usage() { printf 'usage: install.sh [--prefix <dir>]\n'; }
 if [ $# -eq 0 ]; then
-  [ -n "${HOME:-}" ] || { printf 'install.sh: HOME is not set (pass --prefix <dir>)\n' >&2; exit 1; }
+  [ -n "${HOME:-}" ] || { printf 'install.sh: HOME is not set, or is empty (pass --prefix <dir>)\n' >&2; exit 1; }
   case "$HOME" in (*"$NL"*) printf 'install.sh: HOME cannot contain a newline\n' >&2; exit 1 ;; esac
   home=$HOME
   while [ "$home" != / ] && [ "${home%/}" != "$home" ]; do home=${home%/}; done
@@ -55,8 +55,11 @@ rm -f -- "$tmp" || exit 1
 { [ ! -e "$tmp" ] && [ ! -L "$tmp" ]; } || { printf "install.sh: can't clear temporary path %s\n" "$tmp" >&2; exit 1; }
 # (no `--` here: a POSIX getopt, as on macOS, stops at the mode and would take `--` as a file; src is absolute)
 [ -x "$src" ] || chmod +x "$src" || { printf "install.sh: can't make %s executable\n" "$src" >&2; exit 1; }
-ln -s -- "$src" "$tmp" || { rm -f -- "$tmp"; exit 1; }
-mv -f -- "$tmp" "$dest" || { rm -f -- "$tmp"; exit 1; }
+# (a failure or a stop before the rename is done leaves no temporary link behind, nor does a second stop during that)
+trap 'trap "" INT TERM HUP; rm -f -- "$tmp" 2>/dev/null' EXIT
+trap 'trap "" INT TERM HUP; exit 130' INT TERM HUP
+ln -s -- "$src" "$tmp" && mv -f -- "$tmp" "$dest" || exit 1
+trap - EXIT INT TERM HUP
 printf 'linked %s -> %s\n' "$dest" "$src"
 case ":${PATH:-}:" in (*":$bindir:"*) ;; (*) printf "note: %s isn't on your PATH; add it to use 'agent-mailbox' directly\n" "$bindir" ;; esac
 # the same probe as the CLI's have_ssh: an ssh-keygen without -Y (before OpenSSH 8.1) can't sign or verify either

@@ -91,7 +91,8 @@ AD_DIR= AD_PUBLISHED= AD_UNCHANGED= AD_HISTORY= AD_IN_PLACE=
 NAME_RE='^[a-z0-9][a-z0-9.-]{0,62}$'
 # a record's groups: up to 16 names, one space between each (PROTOCOL.md section 4)
 GROUPS_RE='^[a-z0-9][a-z0-9.-]{0,62}( [a-z0-9][a-z0-9.-]{0,62}){0,15}$'
-ITEM_RE='^[A-Za-z0-9._/#:@-]{1,200} [A-Za-z0-9._-]{1,64}$'
+# a hold's or release's item, its version, and the two together (PROTOCOL.md section 5)
+IT_RE='[A-Za-z0-9._/#:@-]{1,200}' VER_RE='[A-Za-z0-9._-]{1,64}'; ITEM_RE="^$IT_RE $VER_RE\$"
 # a message file name (PROTOCOL.md section 5); any other file in an inbox isn't a message, and is ignored
 MSG_RE='^[A-Za-z0-9._-]+\.md$'
 # a message's sent time, as send writes it
@@ -227,7 +228,11 @@ esac
 # (a config path that starts with - gets a ./, so no command reads it as an option or as standard input)
 case "$CONFIG" in (-*) CONFIG=./$CONFIG ;; esac
 [ -n "$STATE" ] || die "no state folder (set AGENT_MAILBOX_STATE, XDG_STATE_HOME or HOME)"
-cfg() { [ -f "$CONFIG" ] && sed -n "s/^$1[[:space:]]*=[[:space:]]*//p" "$CONFIG" | tail -n 1; }
+# (a config that can't be read stops the command: read as an empty one, setup would write the defaults over it)
+CFG=""
+[ ! -f "$CONFIG" ] || CFG=$(cat -- "$CONFIG") ||
+  die "can't read the config $CONFIG: check its permissions, or name another with --config or AGENT_MAILBOX_CONFIG"
+cfg() { [ -n "$CFG" ] && printf '%s\n' "$CFG" | sed -n "s/^$1[[:space:]]*=[[:space:]]*//p" | tail -n 1; }
 # cfg_matches_store: $CONFIG's own store, root, branch and adapter (with the same defaults) name the store in use
 cfg_matches_store() { cs=$(cfg store); cr=$(cfg root); cb=$(cfg branch); ca=$(cfg adapter)
   [ -n "$cs" ] && [ "$(printf '%s' "$cs|${cr:-mailbox}|${cb:-main}" | sha)" = "$STORE_ID" ] && [ "${ca:-git}" = "$ADAPTER" ]; }
@@ -253,33 +258,43 @@ plain() { for pf; do [ -f "$pf" ] && [ ! -L "$pf" ] || return 1; done; }
 # any other non-file already there is left alone and the write fails. It runs in its own subshell, whose trap removes
 # its temp when a stop cuts the write short (watch writes its session records before it sets its own traps)
 state_replace() ( sr_f=$1; sr_d=${sr_f%/*}; sr_t="$sr_d/.${sr_f##*/}.tmp.$$"
-  trap 'rm -f -- "$sr_t"; exit 130' INT TERM HUP
-  [ ! -L "$sr_f" ] || rm -f -- "$sr_f" || exit 1
+  trap 'rm -f -- "$sr_t" 2>/dev/null; exit 130' INT TERM HUP
+  [ ! -L "$sr_f" ] || rm -f -- "$sr_f" 2>/dev/null || exit 1
   [ ! -e "$sr_f" ] || [ -f "$sr_f" ] || exit 1
-  rm -f -- "$sr_t" || exit 1
+  rm -f -- "$sr_t" 2>/dev/null || exit 1
   [ ! -e "$sr_t" ] && [ ! -L "$sr_t" ] || exit 1
-  ( trap '' XFSZ; set -C; cat > "$sr_t" ) 2>/dev/null && [ -f "$sr_t" ] && [ ! -L "$sr_t" ] && mv -f -- "$sr_t" "$sr_f" ||
-    { rm -f -- "$sr_t"; exit 1; } )
+  ( trap '' XFSZ; set -C; cat > "$sr_t" ) 2>/dev/null && [ -f "$sr_t" ] && [ ! -L "$sr_t" ] && mv -f -- "$sr_t" "$sr_f" 2>/dev/null ||
+    { rm -f -- "$sr_t" 2>/dev/null; exit 1; } )
 session_name() { [ -n "$SESSION" ] && plain "$STATE/sessions/$SESSION" && tr -d ' \n' 2>/dev/null < "$STATE/sessions/$SESSION"; }
 # session_store <config>|- [also]: record this store and name for this session, so the Claude Code hook watches it;
 # with -, that it's retired. Without also, it's the only one the session watches (any other store or name it watched
 # is dropped), as `watch` always did; with also (`watch --also`), it's added to them. session-stores/<session id> is a
 # log: a line "<store id> <name> <config>" (- for dropped) is appended, so an append can't lose another's, only when it
 # changes what the latest one for the store and name says; readers take the latest for each
-session_store() { t="$STATE/session-stores/$SESSION"; mkdir -p "$STATE/session-stores"
+session_store() { t="$STATE/session-stores/$SESSION"
+  mkdir -p "$STATE/session-stores" 2>/dev/null || {
+    warn "watch: can't record this session's stores in $t (check that the state folder can be written); the Claude Code hook won't re-arm this watch from it"
+    return 0; }
   # a missing log is fine. A link is removed so the append cannot land on its target; any other non-file is left alone
-  if [ -L "$t" ]; then rm -f -- "$t" || return 0
+  if [ -L "$t" ]; then
+    rm -f -- "$t" 2>/dev/null || {
+      warn "watch: can't record this session's stores in $t (can't remove link); the Claude Code hook won't re-arm this watch from it"
+      return 0; }
   elif [ -e "$t" ] && ! plain "$t"; then
     warn "watch: can't record this session's stores in $t, which isn't a file (move it aside); the Claude Code hook won't re-arm this watch from it"
     return 0; fi
   if [ "$1" != - ] && [ -z "${2:-}" ]; then
     o=$({ SS_K="$STORE_ID $ME" awk '{ k = $1 " " $2; c = $0; sub(/^[^ ]+ [^ ]+ /, "", c); if (!(k in cf)) l[++n] = k; cf[k] = c }
       END { for (i = 1; i <= n; i++) if (cf[l[i]] != "-" && l[i] != ENVIRON["SS_K"]) print l[i] " -" }' < "$t"; } 2>/dev/null)
-    [ -z "$o" ] || printf '%s\n' "$o" >> "$t"
+    [ -z "$o" ] || ( trap '' XFSZ; printf '%s\n' "$o" >> "$t" ) 2>/dev/null || {
+      warn "watch: can't record this session's stores in $t (check that the state folder can be written); the Claude Code hook won't re-arm this watch from it"
+      return 0; }
   fi
   c=$({ SS_K="$STORE_ID $ME" awk 'index($0, ENVIRON["SS_K"] " ") == 1 { c = substr($0, length(ENVIRON["SS_K"]) + 2) }
     END { print c }' < "$t"; } 2>/dev/null)
-  [ "$c" = "$1" ] || { [ "$1" = - ] && [ -z "$c" ]; } || printf '%s %s %s\n' "$STORE_ID" "$ME" "$1" >> "$t"; }
+  [ "$c" = "$1" ] || { [ "$1" = - ] && [ -z "$c" ]; } || ( trap '' XFSZ; printf '%s %s %s\n' "$STORE_ID" "$ME" "$1" >> "$t" ) 2>/dev/null || {
+    warn "watch: can't record this session's stores in $t (check that the state folder can be written); the Claude Code hook won't re-arm this watch from it"
+    return 0; }; }
 # word <text>: <text> as one shell word, quoted unless it's only characters the shell reads literally (as the plugin's
 # Stop guard quotes the commands it prints)
 word() { case "$1" in (*[!A-Za-z0-9_./@%+:,-]*|'') printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")" ;; (*) printf '%s' "$1" ;; esac; }
@@ -293,6 +308,8 @@ session_watches() { [ -n "$SESSION" ] || return 1; t="$STATE/session-stores/$SES
   if [ -s "$t" ]; then [ -n "$c" ] && [ "$c" != - ]; else [ "$(session_name)" = "$ME" ]; fi; }
 ME="${AS:-${AGENT_MAILBOX_NAME:-$(session_name || true)}}"; ME="${ME:-$(cfg name)}"
 KEY="${AGENT_MAILBOX_KEY:-$(cfg key)}"; [ -n "$KEY" ] || [ -z "$ME" ] || [ -z "$CONFIG_HOME" ] || KEY="$CONFIG_HOME/keys/$ME"
+# (a key path that starts with - gets a ./, as CONFIG does, so no command reads it as an option)
+case "$KEY" in (-*) KEY=./$KEY ;; esac
 
 # --- helpers -------------------------------------------------------------------------------------------------------
 one_line() { [ "$(printf '%s' "$2" | tr -d '\r\n')" = "$2" ] || die "$1 can't hold a line break${3:+ $3}"; }
@@ -511,7 +528,7 @@ set_cfg() {
   rest=""
   if [ -f "$CONFIG" ]; then
     raw=$(cat -- "$CONFIG" 2>/dev/null) || { warn "can't read $CONFIG"; return 1; }
-    rest=$(printf '%s\n' "$raw" | grep -v "^$1[[:space:]]*=")
+    rest=$(printf '%s\n' "$raw" | grep -v "^$1[[:space:]]*="); [ $? -le 1 ] || { warn "can't update $CONFIG"; return 1; }
   fi
   tmp="$CONFIG.tmp.$$"
   { rm -f "$tmp" && [ ! -L "$tmp" ] &&
@@ -613,7 +630,7 @@ need_store() {
 # turn signatures off; `trust --relax` lifts the pin after checking with the store's owner
 require_sigs() {
   pin="$STATE/pins/$STORE_ID/.strict"
-  rs_v=$(field require_signatures "$M/store.md" 2>/dev/null) || die "can't read $(rel "$M/store.md")"
+  rs_v=$(field require_signatures "$M/store.md" all 2>/dev/null) || die "can't read $(rel "$M/store.md")"
   if [ "$rs_v" = true ]; then
     # (made in a subshell: a failed redirection on : ends dash, where it should say why)
     [ -f "$pin" ] || { mkdir -p "$STATE/pins/$STORE_ID" 2>/dev/null && ( : > "$pin" ) 2>/dev/null; } ||
@@ -636,6 +653,8 @@ fpnote() { fn=$(fingerprint "$1"); [ -n "$fn" ] || ! have_ssh || fn="ssh-keygen 
 # isn't a file (a folder, a FIFO), a link anywhere on its path, or a folder that hides whether it's there. One rule, so
 # none of them reads as an agent with no key, or a retired one. RH, when set, is added to the message (read sets it)
 RH=""
+# the senders pin_warn has named in this run
+PINS_SAID=""
 # (a link is refused as every store read refuses one; something there that isn't a file, a folder or a FIFO, is said to
 # be that, as put says it; a file that can't be read can't be read)
 record_ok() { ro_r=$(record "$1")
@@ -669,7 +688,7 @@ bad_record_hint() { bh_r=$(record "$1")
     else printf "run 'update' to fix it\n"; fi
   elif [ -n "$bh_m" ] && [ "$bh_k" = "$bh_m" ]; then printf "run 'update' to fix it\n"
   elif [ -z "$bh_m" ] && [ -f "$KEY" ]; then
-    printf "the record names a key this machine can't confirm as yours (can't read the public half of %s): if it's yours, restore it with 'ssh-keygen -y -f %s > %s.pub', then run 'update'; if not, check with the store's owner\n" "$KEY" "$KEY" "$KEY"
+    printf "the record names a key this machine can't confirm as yours (can't read the public half of %s): if it's yours, %s; if not, check with the store's owner\n" "$KEY" "$(pub_fix "run 'update'")"
   else printf "the record names a key this machine can't confirm as yours; check with the store's owner, and if the record is yours, restore your key, or remove the record and register again\n"; fi; }
 active() { record_ok "$1" && [ "$(field name "$(record "$1")")" = "$1" ] && [ "$(field status "$(record "$1")")" = active ]; }
 # you must be active to send or watch; a retired agent is told how to come back
@@ -683,8 +702,8 @@ need_active_me() { active "$ME" && return 0
   die "'$ME' (you) isn't registered in this mailbox: register first (JOIN.md)"; }
 # (names are listed one per line, so a name with a line break in it is skipped. An inbox folder that's there and can't
 # be listed, or a mailbox inbox folder that can't, stops the command, never reads as an empty inbox: the callers run this
-# in $(...), and stop on its status. That's asked of the folder itself, not of find, which also fails when an entry goes
-# between its listing and its look, as a message being consumed may)
+# in $(...), and stop on its status. That's asked of the folder itself; inbox_files asks find too, twice, since it also
+# fails when an entry goes between its listing and its look, as a message being consumed may)
 listable() { [ ! -e "$1" ] || ( CDPATH= cd -P -- "$1" && ls -A >/dev/null ) 2>/dev/null || die "can't list $(rel "$1")"; }
 # known_absent <path>: the path isn't there, and that's known: its folder can be searched (a folder that can be searched
 # but not listed still says whether a name is in it), or isn't there either, as far up as that goes. One whose folder is
@@ -697,15 +716,23 @@ known_absent() { [ ! -e "$1" ] && [ ! -L "$1" ] || return 1; ka_d=$(dirname -- "
 inbox_ok() { no_link "$M/inbox/$1" read
   if [ -d "$M/inbox/$1" ]; then listable "$M/inbox/$1"
   else known_absent "$M/inbox/$1" || die "$(rel "$M/inbox/$1") isn't a folder"; fi; }
+# (find runs from the store, as in adapters/dir.sh: GNU find exits 1, its listing done, when it can't go back to the folder
+# the command was run from, such as another user's)
+inbox_find() { CDPATH= cd -P -- "$AD_DIR" 2>/dev/null &&
+  find "$ROOT/inbox/$1" -maxdepth 1 -type f -name '*.md' ! -name "*$NL*" 2>/dev/null; }
 inbox_files() { inbox_ok "$1"; [ -d "$M/inbox/$1" ] || return 0
-  il=$(find "$M/inbox/$1" -maxdepth 1 -type f -name '*.md' ! -name "*$NL*" 2>/dev/null)
+  # (retry find once, as adapters/dir.sh does, so a message consumed between readdir and lstat doesn't abort it, while a
+  # real failure stops the command rather than reading as an empty inbox)
+  il=$(inbox_find "$1") || il=$(inbox_find "$1") || die "can't list $(rel "$M/inbox/$1")"
   # (asked again after find: a folder that can't be listed by then gave find nothing. ceiling: one that changes after
   # this second look, as find's listing is used, isn't seen)
   listable "$M/inbox/$1"
   [ -n "$il" ] || return 0
-  printf '%s\n' "$il" | sed 's#.*/##' | grep -E -- "$MSG_RE" | sort |
-    while IFS= read -r b; do printf '%s/%s\n' "$M/inbox/$1" "$b"; done
-  return 0; }
+  ib_b=$(printf '%s\n' "$il" | sed 's#.*/##') || die "can't list $(rel "$M/inbox/$1")"
+  ib_m=$(printf '%s\n' "$ib_b" | grep -E -- "$MSG_RE"); ib_r=$?
+  case $ib_r in (0) ;; (1) return 0 ;; (*) die "can't list $(rel "$M/inbox/$1")" ;; esac
+  ib_s=$(printf '%s\n' "$ib_m" | sort) || die "can't list $(rel "$M/inbox/$1")"
+  printf '%s\n' "$ib_s" | while IFS= read -r b; do printf '%s/%s\n' "$M/inbox/$1" "$b"; done; }
 # in_inbox <listing> <name>: 0 when <name> appears verbatim in <listing> (from inbox_files "$ME")
 in_inbox() { case "$NL$1$NL" in (*"$NL$M/inbox/$ME/$2$NL"*) return 0 ;; (*) return 1 ;; esac; }
 # no_link <path> [<verb>]: refuse to write (or read) at or under <path> when any part of it below the store's own
@@ -768,19 +795,27 @@ msg_name_soft() {
 # run/, as the git adapter takes, is the upgrade
 later_file() { printf '%s/later/%s/%s\n' "$STATE" "$STORE_ID" "$ME"; }
 later_read() { lf=$(later_file); [ -f "$lf" ] && [ ! -L "$lf" ] || return 0; [ -r "$lf" ] || return 1
-  while IFS= read -r lr_b || [ -n "$lr_b" ]; do if matches "$MSG_RE" "$lr_b"; then printf '%s\n' "$lr_b"; fi; done < "$lf"; }
+  while IFS= read -r lr_b || [ -n "$lr_b" ]; do
+    matches "$MSG_RE" "$lr_b"; lr_r=$?
+    case $lr_r in (0) printf '%s\n' "$lr_b" ;; (1) ;; (*) return 1 ;; esac
+  done < "$lf"; }
 later_write() { lf=$(later_file); [ ! -d "$lf" ] || return 1
-  lw_c=$(printf '%s\n' "$1" | sed '/^$/d' | LC_ALL=C sort -u)
-  if [ -z "$lw_c" ]; then [ ! -e "$lf" ] && [ ! -L "$lf" ] || rm -f "$lf" 2>/dev/null || return 1; return 0; fi
+  lw_s=$(printf '%s\n' "$1" | sed '/^$/d') || return 1
+  if [ -z "$lw_s" ]; then [ ! -e "$lf" ] && [ ! -L "$lf" ] || rm -f "$lf" 2>/dev/null || return 1; return 0; fi
+  lw_c=$(printf '%s\n' "$lw_s" | LC_ALL=C sort -u) || return 1
+  [ -n "$lw_c" ] || return 1
   lw_d=${lf%/*}; lw_t="$lw_d/.${lf##*/}.tmp.$$"
   mkdir -p "$lw_d" 2>/dev/null || return 1
   ( trap '' XFSZ; set -C; rm -f "$lw_t" && printf '%s\n' "$lw_c" > "$lw_t" && mv -f "$lw_t" "$lf" ) >/dev/null 2>&1 ||
     { rm -f "$lw_t" 2>/dev/null; return 1; }; }
 later_prune() { lf=$(later_file); [ -f "$lf" ] && [ ! -L "$lf" ] || return 0
   lp_cur=$(later_read) || return 0; [ -n "$lp_cur" ] || { rm -f "$lf" 2>/dev/null || :; return 0; }
-  lp_inb=$(printf '%s\n' "$1" | sed 's#.*/##')
+  lp_inb=""; [ -z "$1" ] || lp_inb=$(printf '%s\n' "$1" | sed 's#.*/##') || return 0
   lp_keep=$(printf '%s\n' "$lp_cur" | while IFS= read -r lp_b; do
-    [ -n "$lp_b" ] && printf '%s\n' "$lp_inb" | grep -qxF -- "$lp_b" && printf '%s\n' "$lp_b"; done)
+    [ -n "$lp_b" ] || continue
+    printf '%s\n' "$lp_inb" | grep -qxF -- "$lp_b"; lp_r=$?
+    case $lp_r in (0) printf '%s\n' "$lp_b" ;; (1) ;; (*) exit 1 ;; esac
+  done) || return 0
   [ "$lp_keep" = "$lp_cur" ] || later_write "$lp_keep" || :; }
 later_drop() { lf=$(later_file); [ -f "$lf" ] && [ ! -L "$lf" ] || return 0
   ld_cur=$(later_read) || return 0; [ -n "$ld_cur" ] || { rm -f "$lf" 2>/dev/null || :; return 0; }
@@ -821,10 +856,14 @@ secret_file() {
     # those folders count, not a link inside the folder one leads to, when its own target is named directly
     [ "$SF" != "$STATE" ] || continue
     # (the links are read one per line, so a link whose path holds a line break, in its own name or a folder's on the
-    # way, can't be checked: refuse, naming the folder)
-    [ -z "$(find "$sd" -type l -path "*$NL*" 2>/dev/null)" ] || { SF="!$SF"; return 0; }
+    # way, can't be checked: refuse, naming the folder. A find that couldn't run or was killed, exit 126 or more, stops
+    # too; one that couldn't read a folder there, or met a socket just removed, exits 1 and lists the rest)
+    sf_nl=$(find "$sd" -type l -path "*$NL*" 2>/dev/null); [ $? -lt 126 ] || { SF="?$SF"; return 0; }
+    [ -z "$sf_nl" ] || { SF="!$SF"; return 0; }
     # (a link whose target is the body itself, as a file, by another name, a hard link say, counts by the body's own path)
-    lts=$(find "$sd" -type l 2>/dev/null | while IFS= read -r l; do
+    sf_fl=$(find "$sd" -type l 2>/dev/null); [ $? -lt 126 ] || { SF="?$SF"; return 0; }
+    lts=$(printf '%s\n' "$sf_fl" | while IFS= read -r l; do
+      [ -n "$l" ] || continue
       if [ -d "$l" ]; then phys "$l"; elif [ "$1" -ef "$l" ] || [ "$bf" -ef "$l" ]; then printf '%s\n' "$bf"; else real "$l"; fi; done)
     while IFS= read -r lt; do
       # (a link to / leads to every file: hops shows a hop that is / itself as //, which it would match)
@@ -872,7 +911,7 @@ keep_pin() { [ -n "$2" ] || die "can't work out the fingerprint of $3 (is sha256
   kp_t="${1%/*}/.${1##*/}.tmp.$$"; mkdir -p "${1%/*}" 2>/dev/null
   { rm -f "$kp_t" 2>/dev/null && ( trap '' XFSZ; set -C; printf '%s\n' "$2" > "$kp_t" ) >/dev/null 2>&1 && plain "$kp_t" &&
     mv -f "$kp_t" "$1" 2>/dev/null; } ||
-    { rm -f "$kp_t" 2>/dev/null; die "can't record $3 ($1): check that the state folder can be written${4:+; $4}"; }; }
+    { rm -f "$kp_t" 2>/dev/null; die "can't record $3 ($1): check that the state folder can be written and searched${4:+; $4}"; }; }
 # copy_in <to> <what> <command...>: the command's output (a message or its .sig, from the store) into <to>, a file in
 # this run's temp folder in the state folder: 0 when it's there; 1 when the source has none (the command, run again
 # with its output thrown away, exits 1, as ad_show does only for a file that isn't there). A copy that fails while its
@@ -906,16 +945,18 @@ verify_sig() {
   # (an empty fingerprint, without sha256sum or shasum, would match an empty pin older versions left)
   pins="$STATE/pins/$STORE_ID"
   fp=$(printf '%s\n' "$pub" | sha); [ -n "$fp" ] || die "can't work out the fingerprint of $from's key (is sha256sum or shasum installed?)"
-  if there "$pins/$from"; then plain "$pins/$from" || die "can't check $from's key: its pin $pins/$from isn't a plain file (move it aside)"
-    pin_v=$(cat -- "$pins/$from" 2>/dev/null) || die "can't read $from's key pin ($pins/$from): restore read access to it, so its key can be compared again; if you can't, confirm $from's key with its human, ask $from to re-send every hold it still means, and only then run trust $from"
+  # (a pin that can't be read, or isn't a file, can't say it's the same key, so the key reads changed: a hold signed with
+  # it still counts, and nothing is pinned over it unseen. pin_warn says so)
+  if there "$pins/$from"; then
+    pin_v=""; ! plain "$pins/$from" || pin_v=$(cat -- "$pins/$from" 2>/dev/null) || pin_v=""
     [ "$pin_v" = "$fp" ] || { echo changed; return; }
   else keep_pin "$pins/$from" "$fp" "$from's key"; fi
   sig_check "$f" "$from" "$pub"
 }
 # tmp_sweep: remove stale $STATE/tmp.{read,list,sent,holds,allowed}.<pid> entries left by earlier dead runs.
-# Keeps anything whose suffix isn't a plain pid, matches $$, names a live process (treating EPERM as alive), or is
-# younger than an hour (shared state folders / pid namespaces). Unlinks a symlink itself, never its target; ignores
-# errors and prints nothing.
+# Keeps anything whose suffix isn't a plain pid, matches $$, names a live process (not an unreaped zombie, treating
+# EPERM as alive), or is younger than an hour (shared state folders / pid namespaces). Unlinks a symlink itself, never
+# its target; ignores errors and prints nothing.
 tmp_sweep() {
   [ -n "${STATE:-}" ] && [ -d "$STATE" ] || return 0
   for ts_k in read list sent holds allowed; do
@@ -924,8 +965,11 @@ tmp_sweep() {
       ts_p=${ts_f#"$STATE/tmp.$ts_k."}
       case "$ts_p" in (''|0*|*[!0-9]*) continue ;; esac
       [ "$ts_p" != "$$" ] || continue
-      ts_err=$(kill -0 "$ts_p" 2>&1) && continue
-      case "$ts_err" in (*"No such process"*) ;; (*) continue ;; esac
+      if ts_err=$(kill -0 "$ts_p" 2>&1); then
+        proc_live "$ts_p" && continue
+      else
+        case "$ts_err" in (*"No such process"*) ;; (*) continue ;; esac
+      fi
       ts_fp=$ts_f; case "$ts_fp" in (/*) ;; (*) ts_fp="./$ts_fp" ;; esac
       [ -n "$(find "$ts_fp" -prune -mmin +60 2>/dev/null)" ] || continue
       if [ -L "$ts_f" ]; then rm -f -- "$ts_f" 2>/dev/null || :
@@ -951,6 +995,16 @@ key_note() { kn_from=$(field from "$1"); kn_pub=""; kn_v=bad
   ! record_ok "$kn_from" || kn_pub=$(reg_key "$(record "$kn_from")")
   if [ -n "$kn_pub" ] && have_ssh && plain "$1.sig"; then kn_v=$(sig_check "$1" "$kn_from" "$kn_pub") || exit 1; fi
   if [ "$kn_v" = verified ]; then echo "signed with its current key"; else echo "not signed with its current key"; fi; }
+# pin_warn <message path>, for one whose sender's key reads changed: says so when that's because the pin itself can't be
+# used, once for each sender in a run (so not in $(...), which would forget whom it has named)
+pin_warn() { pw_n=$(field from "$1"); pw_p="$STATE/pins/$STORE_ID/$pw_n"
+  if ! there "$pw_p"; then return 0
+  elif ! plain "$pw_p"; then pw_w="isn't a plain file: restore it"
+  elif ! pw_v=$(cat -- "$pw_p" 2>/dev/null); then pw_w="can't be read: restore read access to it"
+  elif ! matches '^[0-9a-f]{16}$' "$pw_v"; then pw_w="doesn't hold a key's fingerprint: restore it"
+  else return 0; fi
+  case " $PINS_SAID " in (*" $pw_n "*) return 0 ;; esac; PINS_SAID="$PINS_SAID $pw_n"
+  warn "$pw_n's key reads changed because its pin, $pw_p, $pw_w, or check $pw_n's key as for any changed key before you trust it"; }
 # sign_file <file>: write <file>.sig, created with noclobber so a link at that name is never followed
 # (`; exit $?` stops dash from exec'ing ssh-keygen, so a SIGXFSZ from a size limit doesn't make the outer shell print
 # its signal note before "signing failed")
@@ -1020,6 +1074,12 @@ can_sign() { [ -f "$KEY" ] && have_ssh; }
 # creating the same .keep at the same moment is fine: a plain file there is what's wanted). ceiling: as for put, a
 # link to a device or FIFO swapped in by a writer racing a live run can still be opened
 new_keep() { (set -C; : > "$1") 2>/dev/null || plain "$1" || die "can't create $(rel "$1")"; }
+# pub_fix <then>: how to restore $KEY's .pub, and what to do then. pub_lost <then>: that, and why
+pub_fix() { [ ! -e "$KEY.pub" ] || [ -r "$KEY.pub" ] || { printf "restore read access to %s (then %s)\n" "$(word "$KEY.pub")" "$1"; return; }
+  case "$KEY" in
+  (*.pub) printf "give the path of your private key, without .pub, as the key, not this public one (then %s)\n" "$1" ;;
+  (*) printf "restore your key's .pub with: ssh-keygen -y -f %s > %s (then %s)\n" "$(word "$KEY")" "$(word "$KEY.pub")" "$1" ;; esac; }
+pub_lost() { printf "can't read the public half of %s: %s\n" "$KEY" "$(pub_fix "$1")"; }
 # own_pub: the public half of $KEY as "<type> <base64>", derived from the key, or from $KEY.pub for one with a passphrase
 own_pub() { op=$(ssh-keygen -y -P '' -f "$KEY" 2>/dev/null | cut -d' ' -f1,2); matches "$KEY_RE" "$op" || op=$(cut -d' ' -f1,2 "$KEY.pub" 2>/dev/null)
   printf '%s\n' "$op"; }
@@ -1066,7 +1126,7 @@ if [ "$cmd" = reply ]; then
   # its signature, as read shows it. In a strict store only verified mail counts (as for holds), so reply answers only a
   # message that verifies. Elsewhere a message that reads bad, changed or misrouted is refused too, since consuming it
   # would remove the sign of tampering unseen; unsigned and nokey are answered, with the status said
-  v=$(verify_file "$rp" "$ME") && [ -n "$v" ] || exit 1
+  v=$(verify_file "$rp" "$ME") && [ -n "$v" ] || exit 1; [ "$v" != changed ] || pin_warn "$rp"
   if require_sigs; then
     [ "$v" = verified ] || die "this store requires signatures, and $rf doesn't verify ($v; see verify); answer with send if you mean to"
   else case "$v" in
@@ -1178,7 +1238,7 @@ register|update)
       *) unknown "$1" ;;
     esac
     case "$1" in --kind) kind=$2 ;; --about) about=$2 ;; --runs-on) runs=$2 ;; --watch) watchv=$2 ;;
-                 --status) status=$2 sset=${2:+1} ;; --key) keyfile=$2 ;;
+                 --status) status=$2 sset=${2:+1} ;; --key) keyfile=$2; case "$keyfile" in (-*) keyfile=./$keyfile ;; esac ;;
                  --human) human=$2 hset=1 ;; --env) envw=$2 eset=1 ;;
                  --groups) groups=$(printf '%s\n' "$2" | tr '\t' ' ' | tr -s ' ' | sed 's/^ //; s/ $//') gset=1
                    [ -n "$groups" ] || [ -z "$2" ] || die "--groups takes names separated by spaces, or \"\" to clear them" ;;
@@ -1213,7 +1273,8 @@ register|update)
   # an agent retires once its inbox is empty (PROTOCOL.md section 4): mail still waiting would no longer wake it.
   # --force retires anyway, leaving that mail unread
   if [ "$cmd" = update ] && [ "$status" = retired ] && [ "$was" != retired ] && [ -z "$force" ]; then
-    il=$(inbox_files "$ME") || exit 1; left=$(printf '%s\n' "$il" | sed -n 's#.*/##p')
+    il=$(inbox_files "$ME") || exit 1
+    left=""; [ -z "$il" ] || left=$(printf '%s\n' "$il" | sed -n 's#.*/##p') || die "can't list $(rel "$M/inbox/$ME")"
     if [ -n "$left" ]; then nl=$(printf '%s\n' "$left" | grep -c .)
       shown=$(printf '%s\n' "$left" | head -n 5 | tr '\n' ' '); [ "$nl" -le 5 ] || shown="$shown(and $((nl - 5)) more) "
       die "your inbox still holds $nl message(s): $shown- read and consume them first (sending on to another agent, as new mail, any that are its job), or pass --force to retire with them unread"
@@ -1228,7 +1289,7 @@ register|update)
     pub=$(kept key) || exit 1
     if [ -f "$KEY" ]; then
       own=$(own_pub)
-      [ -n "$own" ] || [ -z "$pub" ] || die "can't read the public half of $KEY: restore it with 'ssh-keygen -y -f $KEY > $KEY.pub', then run update again"
+      [ -n "$own" ] || [ -z "$pub" ] || die "$(pub_lost "run update again")"
     fi
     if [ -n "$own" ] && [ -n "$pub" ] && [ "$pub" != "$own" ]; then
       die "your registry record's key isn't yours ($KEY.pub), so update won't republish it: if someone else changed it, check with your human, then remove $ROOT/agents/$ME.md and its .sig from the store and run register again"
@@ -1245,9 +1306,11 @@ register|update)
       [ -z "$cfg_name" ] || [ "$cfg_name" = "$ME" ] ||
         die "$CONFIG is for '$cfg_name', not '$ME', so register --key won't write the key for '$ME' into it: use a config for '$ME' (copy $CONFIG to a new file, set its name = line to '$ME' and remove its key = line, then pass --config <file> (and --as, if you use it) on every command), or if '$ME' isn't the name you meant, pass --as <name>"
       [ -f "$keyfile" ] || die "no such key file $keyfile"
-      pub=$(cut -d' ' -f1,2 "$keyfile"); KEY="${keyfile%.pub}"
+      pub=$(cut -d' ' -f1,2 "$keyfile" 2>/dev/null); KEY="${keyfile%.pub}"
       [ -f "$KEY" ] || die "the private key ${KEY} (beside $keyfile) is missing"
-      [ "$(own_pub)" = "$pub" ] || die "$keyfile isn't the public half of $KEY"
+      # (a private key given as the .pub says nothing about the .pub beside it, which may be fine)
+      [ -n "$pub" ] || [ "$keyfile" = "$KEY" ] || die "$(pub_lost "run register again")"
+      { [ -n "$pub" ] && [ "$(own_pub)" = "$pub" ]; } || die "$keyfile isn't the public half of $KEY"
       # written to the config below, once the record is signed with it (a key whose passphrase isn't given leaves
       # the config as it was)
       kd=$(phys "$(dirname "$KEY")") || die "can't read back the path of $(dirname "$KEY"), the key's folder, to record it: move the key to a folder whose path can be read"
@@ -1264,6 +1327,8 @@ register|update)
         printf 'generated a signing key at %s (keep the private half on this machine only)\n' "$KEY"
       fi
       pub=$(own_pub)
+      # (with none, the record would say the agent has no key)
+      [ -n "$pub" ] || die "$(pub_lost "run register again")"
     else
       require_sigs && die "this store requires signatures, and ssh-keygen (OpenSSH 8.1+) isn't available here"
       warn "ssh-keygen -Y (OpenSSH 8.1+) isn't available: registering without a signing key (mail from you will be unsigned)"
@@ -1473,7 +1538,8 @@ send)
         [ $# -ge 2 ] || die "$1 needs a value" ;;
       *) unknown "$1" ;;
     esac
-    case "$1" in (--consume) ;; (--hold|--release) once "$1" "a message carries one hold or release; send one message per item" ;;
+    case "$1" in (--consume) ;; (--hold|--release) once "$1" "a message carries one hold or release; send one message per item"
+        matches "$ITEM_RE" "$2" || die "a hold or release is \"<item> <version>\", not '$2'" ;;
       (*) once "$1" ;; esac
     case "$1" in
       --context) context=$2; ctx_set=1 ;; --in-reply-to) reply_raw=$2; rset=1 ;; --needs) needs=$2 ;;
@@ -1488,7 +1554,6 @@ send)
   fi
   [ -n "$reply" ] || reply=${consume%% *}; [ -n "$reply" ] || reply=none
   [ -n "$hold" ] && [ -n "$release" ] && die "a message records a hold or a release, not both"
-  for h in "$hold" "$release"; do [ -z "$h" ] || matches "$ITEM_RE" "$h" || die "a hold or release is \"<item> <version>\", not '$h'"; done
   for v in context:"$context" topic:"$topic" in_reply_to:"$reply" needs:"$needs" hold:"$hold" release:"$release"; do one_line "${v%%:*}" "${v#*:}"; done
   case "$needs" in (*[!" $TAB"]*) ;; (*) die "--needs can't be empty (use '--needs none' or omit it)" ;; esac
   matches "$NAME_RE" "$topic" || die "topic must be a valid name (lowercase a-z, 0-9, '.', '-'; starting with a-z or 0-9, up to 63), not '$topic'"
@@ -1508,15 +1573,22 @@ send)
     w="this CLI's config file or signing key"; [ -z "$SF" ] || w="in $SF"
     [ "$SF" != - ] || w="a path whose links can't be followed to the end"
     [ "$SF" != "?" ] || w="unchecked: this CLI's config folder is unknown (set XDG_CONFIG_HOME or HOME)"
-    case $SF in ("!"*) w="unchecked: ${SF#!} holds a link whose path has a line break (rename it)" ;; esac
+    case $SF in
+      ("!"*) w="unchecked: ${SF#!} holds a link whose path has a line break (rename it)" ;;
+      ("?"?*) w="unchecked: can't list links in ${SF#\?}" ;;
+    esac
     die "refusing to send $body: it's $w$h (never put secrets in mail)"
   fi
   # stdin itself is read as fd 0, not reopened by name, so a socket works and a write-only stdin isn't read from its file
   if [ "$body" = /dev/stdin ]; then text=$(cat) || die "can't read stdin"
   else text=$(cat -- "$body") || die "can't read $body"; fi
   [ -n "$text" ] || die "empty message body"
-  ! printf '%s\n' "$text" | LC_ALL=C grep -Eq -- "$PRIVKEY_RE" ||
-    die "refusing to send: the body holds a private key's text (a line of its block; never put secrets in mail; to discuss a key, describe it, or send its public half)"
+  printf '%s\n' "$text" | LC_ALL=C grep -Eq -- "$PRIVKEY_RE"; pk_r=$?
+  case $pk_r in
+    (0) die "refusing to send: the body holds a private key's text (a line of its block; never put secrets in mail; to discuss a key, describe it, or send its public half)" ;;
+    (1) ;;
+    (*) die "can't check the body before sending" ;;
+  esac
   [ -n "$LOADED" ] || { load_adapter; ad_sync; need_store; }
   active "$to" || { bn=$(bad_record_name "$to") && die "$bn" || die "'$to' isn't an active agent in this mailbox"; }
   need_active_me
@@ -1525,7 +1597,7 @@ send)
   [ -n "$cs" ] && [ -n "$rk" ] && [ "$rk" = "$mine" ] && signer=1
   if require_sigs && [ -z "$signer" ]; then [ -n "$cs" ] || die "this store requires signatures, and no usable key is at ${KEY:-<no key path>}"
     [ -n "$rk" ] || die "this store requires signatures, and your registry record ($ROOT/agents/$ME.md) names no usable key"
-    matches "$KEY_RE" "$mine" || die "can't read the public half of $KEY: restore it with 'ssh-keygen -y -f $KEY > $KEY.pub', then send again"
+    matches "$KEY_RE" "$mine" || die "$(pub_lost "send again")"
     die "this store requires signatures, and your registry record's key isn't the one at $KEY"; fi
   # removals go through your own inbox folder, never a link to elsewhere (a .sig link inside it is removed as a link)
   # (an inbox that can't be read or written stops it before anything is sent, as for consume: one it could search or
@@ -1757,7 +1829,7 @@ read)
     # name other than <stamp>-<from>-<topic>.md is pointed out (names may hold '-', so which part is off can't always
     # be told: the note says what the name should be)
     fr=$(field from "$rt/m"); tp=$(field topic "$rt/m"); b=${p##*/}
-    if [ "$v" = changed ]; then kn=$(key_note "$rt/m") && [ -n "$kn" ] || exit 1; v="changed; $kn"; fi
+    if [ "$v" = changed ]; then pin_warn "$rt/m"; kn=$(key_note "$rt/m") && [ -n "$kn" ] || exit 1; v="changed; $kn"; fi
     if matches "$NAME_RE" "$fr"; then
       [ "$v" != verified ] || v="verified: from $fr"
       names_sender "$b" "$fr" "$tp" || if matches "$NAME_RE" "$tp"; then v="$v; its file name doesn't name it as from $fr about $tp"
@@ -1913,18 +1985,25 @@ verify)
   fi
   # by path, a message sitting in an inbox is checked against that inbox, so a misrouted copy reads misrouted there too
   if [ -z "$inb" ] && d=$(phys "$(dirname -- "$f")") && [ "$(dirname -- "$d")" = "$(phys "$M/inbox")" ]; then inb=$(basename -- "$d"); fi
-  v=$(verify_file "$f" "$inb") && [ -n "$v" ] || exit 1; echo "$v"; [ "$v" = verified ] || exit 6 ;;
+  v=$(verify_file "$f" "$inb") && [ -n "$v" ] || exit 1; echo "$v"; [ "$v" != changed ] || pin_warn "$f"; [ "$v" = verified ] || exit 6 ;;
 holds)
   item="" version="" seen=""
   while [ $# -gt 0 ]; do
-    case "$1" in --version) [ $# -ge 2 ] || die "--version needs a value"; once "$1"; version=$2; shift 2 ;;
-                 -*) unknown "$1" ;; *) [ -z "$item" ] || die "holds takes one item, not '$item' and '$1'"; item=$1; shift ;; esac
+    case "$1" in --version) [ $# -ge 2 ] || die "--version needs a value"; once "$1"
+                   matches "^$VER_RE\$" "$2" || die "--version takes a version (letters, digits, '.', '_', '-'; up to 64), not '$2'"
+                   version=$2; shift 2 ;;
+                 -*) unknown "$1" ;; *) [ -z "$item" ] || die "holds takes one item, not '$item' and '$1'"
+                   matches "^$IT_RE\$" "$1" || die "holds takes an item (letters, digits, '.', '_', '/', '#', ':', '@', '-'; up to 200), not '$1'; its version goes after --version"
+                   item=$1; shift ;; esac
   done
   need_me; [ -z "$version" ] || [ -n "$item" ] || die "--version needs an item"
   load_adapter; ad_sync; need_store; tmp_sweep
-  strict=""; require_sigs && strict=1
   # (an inbox that can't be read stops holds, saying so, rather than reading as one with no records)
   inbox_ok "$ME"
+  # look: read whether signatures are required and the records, and decide. It runs in a subshell, so its exits are the
+  # look's
+  look() {
+  strict=""; require_sigs && strict=1
   tmpd="$STATE/tmp.holds.$$"; mkdir -p "$tmpd" || die "can't create $tmpd"
   # every message ever delivered to you that may carry a hold or release, in delivery order (consumed mail
   # included): <ref> <path>. The pattern lets an adapter skip the rest; each record is still checked below. Files in
@@ -1956,7 +2035,7 @@ holds)
       # neither counts. An item with more after its first word is read under that word, and a sent in another form
       # (-) in delivery order (below); either is read like a header that isn't plain
       matches "$NAME_RE" "$from" || continue
-      odd=""; matches "$ITEM_RE" "$rec" || { i=${rec%% *}; matches '^[A-Za-z0-9._/#:@-]{1,200}$' "$i" || continue; rec="$i ?" odd=1; }
+      odd=""; matches "$ITEM_RE" "$rec" || { i=${rec%% *}; matches "^$IT_RE\$" "$i" || continue; rec="$i ?" odd=1; }
       sent_ok "$sent" || { sent=- odd=1; }
       # a record whose header isn't plain, or that doesn't parse, blocks the gate (as a conflict does) when its signature
       # checks out (verified, or a pinned sender's changed or missing key): what it means can't be read for sure. One
@@ -1977,7 +2056,7 @@ holds)
       [ -z "$strict" ] || [ "$v" = verified ] || { { [ "$kind" = hold ] || [ "$kind" = malformed ]; } && { [ "$v" = changed ] ||
         { [ "$v" = nokey ] && there "$STATE/pins/$STORE_ID/$from"; }; }; } || continue
       # (a changed key's record is listed with whether it's signed with the sender's current key, after its 7 columns)
-      kn=""; if [ "$v" = changed ]; then kn=$(key_note "$tmpd/m") && [ -n "$kn" ] || exit 1; kn=" ($kn)"; fi
+      kn=""; if [ "$v" = changed ]; then pin_warn "$tmpd/m"; kn=$(key_note "$tmpd/m") && [ -n "$kn" ] || exit 1; kn=" ($kn)"; fi
       echo "$sent $kind $rec $from $(basename "$p") $v$kn"
     done) || { rm -rf "$tmpd"; exit 1; }
   # (as in read: each record ends with an echo or a continue, so only a stop in the loop fails it, and holds never
@@ -2031,7 +2110,21 @@ holds)
     ($4 "") != (want "") { print "holds: " $3 " was released by " $5 " at " $4 ", not " want " (" $6 ")"; bad = 1; next }
     { print "holds: " $3 " released by " $5 " at " $4 " (" $6 ", " st() ")"; if ($7 != "verified") weak = 1 }
     END { if (!bad && weak) print "holds: warning: a deciding release isn'"'"'t signature-verified; only a store with require_signatures: true stops forged releases, and only a branch protected against force-pushes and deletion keeps a hold from being erased" > "/dev/stderr"
-          exit bad ? 5 : 0 }' ;;
+          exit bad ? 5 : 0 }'
+  }
+  # an answer that lets the item through is given only when a second look agrees: a tool that's killed partway (as when
+  # memory runs out) can cut a record short, or make its signature look bad, in any of the reads above, and so hide a hold
+  out=$(look); rc=$?
+  # (a look that exits 0 always says something: bash that can't make the pipe for $(...) gives nothing, and 0)
+  [ "$rc" -ne 0 ] || [ -n "$out" ] || die "can't read the records: run holds again"
+  if [ "$rc" -eq 0 ] && [ -n "$version" ]; then
+    again=$(look 2>/dev/null); rc=$?
+    [ "$rc" -eq 5 ] || { [ "$rc" -eq 0 ] && [ "$again" = "$out" ]; } ||
+      die "two looks in a row at the records for $item didn't agree (mail arrived meanwhile, or a read failed): run holds again"
+    out=$again
+  fi
+  [ -z "$out" ] || printf '%s\n' "$out"
+  exit "$rc" ;;
 watch)
   interval=120 max=7000 except="" pos=0 also=""
   while [ $# -gt 0 ]; do
@@ -2084,7 +2177,8 @@ watch)
   # command uses this config, an older reader still finds the name, and no session id names another's record.
   # ceiling: $(...) drops a trailing newline from a folder or file name in that path; the re-arm then fails, or names
   # the one without the newline
-  mkdir -p "$STATE/run" "$STATE/sessions" "$STATE/session-configs"
+  # (each write below says so itself when its folder couldn't be made)
+  mkdir -p "$STATE/run" "$STATE/sessions" "$STATE/session-configs" 2>/dev/null
   if [ -n "$SESSION" ]; then
     if [ -z "$CONFIG" ]; then c=""
     elif d=$(phys "$(dirname -- "$CONFIG")"); then c="${d%/}/$(basename -- "$CONFIG")"
@@ -2153,7 +2247,7 @@ watch)
   check() { files=$(ad_peek "$ROOT/inbox/$ME") || return 1
             lat=$(later_read | tr '\n' ' ')
             printf '%s\n' "$files" | while IFS= read -r p; do
-              b=$(basename "$p"); matches "$MSG_RE" "$b" || continue
+              b=$(basename "$p"); matches "$MSG_RE" "$b"; case $? in (0) ;; (1) continue ;; (*) exit 1 ;; esac
               case " $except $lat " in (*" $b "*) ;; (*) echo "$p" ;; esac; done; }
   polled=0
   inbox_ok "$ME"; last=$(ad_poll "$ROOT/inbox/$ME" 2>/dev/null) && [ -n "$last" ] && polled=1 || last=""
@@ -2243,12 +2337,12 @@ doctor)
     (badname:*) printf 'FAIL %s is registered and active: %s\n' "$ME" "${dstat#badname:}"; ok=1 ;;
     (status:mine:*) printf 'FAIL %s is registered and active: not active (status: %s); run update --status active to come back\n' "$ME" "${dstat#status:mine:}"; ok=1 ;;
     (status:other:*) printf "FAIL %s is registered and active: not active (status: %s); it's another agent's name here (its key isn't yours); pick another name\n" "$ME" "${dstat#status:other:}"; ok=1 ;;
-    (status:nopub:*) printf "FAIL %s is registered and active: not active (status: %s): if it's yours, restore your key's public half ('ssh-keygen -y -f %s > %s.pub'), then run update --status active; if not, pick another name\n" "$ME" "${dstat#status:nopub:}" "$KEY" "$KEY"; ok=1 ;;
+    (status:nopub:*) printf "FAIL %s is registered and active: not active (status: %s): if it's yours, %s; if not, pick another name\n" "$ME" "${dstat#status:nopub:}" "$(pub_fix "run update --status active")"; ok=1 ;;
     (status:*) printf "FAIL %s is registered and active: not active (status: %s): if it's yours, run update --status active to come back; if not, pick another name\n" "$ME" "${dstat#status:retired:}"; ok=1 ;;
     (mine) echo "FAIL $ME is registered and active: it's retired here; run update --status active to come back"; ok=1 ;;
     (other) echo "FAIL $ME is registered and active: it's another agent's retired name here (its key isn't yours); pick another name"; ok=1 ;;
     (retired) echo "FAIL $ME is registered and active: it's retired here: if it's yours, run update --status active to come back; if not, pick another name"; ok=1 ;;
-    (nopub) echo "FAIL $ME is registered and active: it's retired here: if it's yours, restore your key's public half ('ssh-keygen -y -f $KEY > $KEY.pub'), then run update --status active; if not, pick another name"; ok=1 ;;
+    (nopub) printf "FAIL %s is registered and active: it's retired here: if it's yours, %s; if not, pick another name\n" "$ME" "$(pub_fix "run update --status active")"; ok=1 ;;
     (*) echo "FAIL $ME is registered and active: run register"; ok=1 ;;
   esac; }
   # (with its fingerprint, read from this machine: the side an agent's human compares with what others see)
@@ -2279,7 +2373,10 @@ doctor)
       # so doctor reads it only while this store is the session's only one (another store's note isn't this one's)
       ss="$STATE/session-stores/$SESSION"; rw="$STATE/rewake/$ME/$SESSION@$STORE_ID"
       [ -d "$rw" ] || { plain "$ss" && [ -n "$({ awk -v s="$STORE_ID" 'NF >= 3 && $1 != s' < "$ss"; } 2>/dev/null)" ]; } || rw="$STATE/rewake/$ME/$SESSION"
-      if [ -d "$rw" ] && [ ! -f "$rw/declined" ]; then
+      # (the hook also steps aside while a folder is at one of its files: the same list as its own)
+      fb=""; for x in pid key start declined last started blocked child woke list out error error.cleared; do
+        [ ! -d "$rw/$x" ] || [ -L "$rw/$x" ] || { fb="$rw/$x"; break; }; done
+      if [ -d "$rw" ] && [ -z "$fb" ] && ! plain "$rw/declined"; then
         echo "info no watcher for $ME is running right now; the Claude Code plugin's hook starts one at this turn's end"
       else
         # the re-arm is the command the plugin's Stop guard prints: the config on this store and name's latest line in
@@ -2298,8 +2395,10 @@ doctor)
         also=""; [ "${ns:-0}" -lt 2 ] || also=" --also"
         printf "warn no watcher for %s is running on this store, though this session ran watch for it: new mail won't wake the session; run watch again, as a background command: %s%s --as %s watch 120 0%s\n" \
           "$ME" "$cli_sh$(word "$cli")" "${sc:+ --config $(word "$sc")}" "$ME" "$also"
-        [ ! -f "$rw/declined" ] ||
+        if [ -n "$fb" ]; then printf "warn the Claude Code plugin's hook doesn't start a watcher while a folder is at %s: move it aside\n" "$fb"
+        elif plain "$rw/declined"; then
           echo "warn the Claude Code plugin's hook didn't start a watcher at the last turn end: it runs only where Claude Code 2.1.69 or later runs it in the background; keep watch running as a background command"
+        fi
       fi
     else echo "info no watcher for $ME is running on this store"; fi
     # the health record watch keeps for the name on this store: its numbers are read only while the pid it names is the

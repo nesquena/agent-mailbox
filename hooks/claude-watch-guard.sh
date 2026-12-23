@@ -42,6 +42,16 @@ state="${AGENT_MAILBOX_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/agent-mailbo
 # a state file is read only when it is a regular file and not a link: a link can name a file outside the state
 # folder, and a FIFO can block the hook
 plain() { [ -f "$1" ] && [ ! -L "$1" ]; }
+# clear_way <path>: as in claude-rewake.sh, remove what is at <path> unless it's a regular file; a folder stays, and it fails
+clear_way() { if [ -L "$1" ] || { [ -e "$1" ] && [ ! -f "$1" ]; }; then rm -f -- "$1" 2>/dev/null; fi; }
+# state_replace <path>: replace <path> with stdin, unless a folder is there
+state_replace() ( sr_f=$1; sr_d=${sr_f%/*}; sr_t="$sr_d/.${sr_f##*/}.tmp.$$"
+  trap 'rm -f -- "$sr_t" 2>/dev/null; exit 130' INT TERM HUP
+  clear_way "$sr_f" || exit 1
+  rm -f -- "$sr_t" 2>/dev/null || exit 1
+  [ ! -e "$sr_t" ] && [ ! -L "$sr_t" ] || exit 1
+  ( trap '' XFSZ; set -C; cat > "$sr_t" ) 2>/dev/null && [ -f "$sr_t" ] && [ ! -L "$sr_t" ] && mv -f -- "$sr_t" "$sr_f" 2>/dev/null ||
+    { rm -f -- "$sr_t" 2>/dev/null; exit 1; } )
 list=""
 plain "$state/session-stores/$sid" && list=$({ awk 'NF >= 3 && $1 ~ /^[A-Za-z0-9]+$/ && length($1) <= 64 && $2 ~ /^[a-z0-9][a-z0-9.-]*$/ && length($2) <= 63 {
     k = $1 " " $2; c = $0; sub(/^[^ ]+ [^ ]+ /, "", c); if (!(k in cf)) o[++n] = k; cf[k] = c }
@@ -99,7 +109,7 @@ alive() {
 # session, or the watcher it starts, counts) before asking for a re-arm. Where it has declined (a Claude Code too old
 # for it or headless, or one whose version it can't find) it leaves a `declined` note, and this blocks at once
 rewaking() {
-  set -f; set -- $(cat "$dir/pid" 2>/dev/null); set +f
+  set -f; set -- $({ plain "$dir/pid" && cat -- "$dir/pid"; } 2>/dev/null); set +f
   rp=${1:-} rs=${2:-} rc=${3:-}; [ $# -lt 4 ] && rt="" || { shift 3; rt="$*"; }
   case "$rp" in ''|*[!0-9]*) return 1 ;; esac
   [ "$rs" = "$sid" ] || return 1
@@ -113,7 +123,7 @@ rewaking() {
 # naming this stop's prompt id (or, from a Claude Code that sends none, the time); a `declined` note for this stop means
 # it isn't coming
 key=$(printf '%s' "$input" | jq -r '.prompt_id // empty' 2>/dev/null); t0=$(date +%s)
-this() { n1=$(cat "$dir/$1" 2>/dev/null)
+this() { n1=$({ plain "$dir/$1" && cat -- "$dir/$1"; } 2>/dev/null)
   if [ -n "$key" ]; then [ "$n1" = "$key" ]; else case "$n1" in (@*[!0-9]*|@) return 1 ;; (@*) [ "${n1#@}" -ge $((t0 - 2)) ] ;; (*) return 1 ;; esac; fi; }
 # A store is covered when its watcher runs, or its hook does or has woken the session at this stop; and once any
 # store's hook has woken it at this stop, every store is (that wake stopped the others' runs, and the next turn's end
@@ -128,7 +138,7 @@ LIST
   [ -n "$dec" ] || [ -z "$woke" ] || exit 0
   [ -n "$miss" ] || exit 0; [ -z "$dec" ] && [ $n -lt $lim ] || break; sleep 1; n=$((n+1)); done
 # (noted in each store's folder, so claude-rewake.sh can tell a stop this kept going from one Claude Code waited on it at)
-[ -z "$key" ] || while IFS= read -r l; do pick "$l"; mkdir -p "$dir" 2>/dev/null && printf '%s\n' "$key" > "$dir/blocked"; done <<LIST
+[ -z "$key" ] || while IFS= read -r l; do pick "$l"; mkdir -p "$dir" 2>/dev/null && printf '%s\n' "$key" | state_replace "$dir/blocked"; done <<LIST
 $list
 LIST
 pick "$miss"
