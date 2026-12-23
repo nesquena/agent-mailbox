@@ -1944,11 +1944,12 @@ holds)
   done
   need_me; [ -z "$version" ] || [ -n "$item" ] || die "--version needs an item"
   load_adapter; ad_sync; need_store; tmp_sweep
-  strict=""; require_sigs && strict=1
   # (an inbox that can't be read stops holds, saying so, rather than reading as one with no records)
   inbox_ok "$ME"
-  # look: read the records and decide. It runs in a subshell, so its exits are the look's
+  # look: read whether signatures are required and the records, and decide. It runs in a subshell, so its exits are the
+  # look's
   look() {
+  strict=""; require_sigs && strict=1
   tmpd="$STATE/tmp.holds.$$"; mkdir -p "$tmpd" || die "can't create $tmpd"
   # every message ever delivered to you that may carry a hold or release, in delivery order (consumed mail
   # included): <ref> <path>. The pattern lets an adapter skip the rest; each record is still checked below. Files in

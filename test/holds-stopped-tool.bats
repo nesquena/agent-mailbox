@@ -64,15 +64,17 @@ TOOL
   # ls runs last before the records are read: from there on, the shell running the CLI can open nothing (in bash, a
   # $(...) it can't make a pipe for gives nothing, and 0)
   mkdir "$T/bin-ls"
-  printf '#!/bin/sh\nprlimit --pid "$(cat "%s")" --nofile=3:3\nexec "%s" "$@"\n' "$T/cli.pid" "$(command -v ls)" > "$T/bin-ls/ls"
+  printf '#!/bin/sh\nprlimit --pid "$(cat "%s")" --nofile=3:3 && : > "%s"\nexec "%s" "$@"\n' "$T/cli.pid" "$T/limited" "$(command -v ls)" > "$T/bin-ls/ls"
   chmod +x "$T/bin-ls/ls"
   run env PATH="$T/bin-ls:$PATH" HOME="$T/reader" AGENT_MAILBOX_KEY="$T/reader/key" sh -c 'echo $$ > "$1"; shift; exec "$@"' sh \
     "$T/cli.pid" "$SH" "$CLI" holds "o/r#1" --version v1
-  [ "$status" -ne 0 ] || { printf 'holds passed:\n%s\n' "$output" >&2; return 1; }
+  [ -e "$T/limited" ] || skip "can't lower another process's limit here"
+  # (5 would mean that it read the records, so the limit came too late to test anything)
+  case $status in (0|5) printf 'exit %s:\n%s\n' "$status" "$output" >&2; return 1 ;; esac
 }
 
 # mail_between_looks <topic> <send option> <value>: run holds on o/r#3, which rel released at v1, with that mail from hld
-# arriving once the first look is done (it removes its temp folder)
+# arriving during the first look, after it has listed the records (at its first rm in its temp folder)
 mail_between_looks() {
   local bin="$T/bin-rm-$1"; mkdir "$bin"
   cat > "$bin/rm" <<TOOL
