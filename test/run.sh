@@ -870,6 +870,14 @@ notes.md"'
   else no "a refused send writes no message (exit $rc)" "$out"; fi
   expect "holds refuses a second item" 1 "^agent-mailbox: holds takes one item, not 'proj#12' and 'proj#13'$" as alice holds "proj#12" "proj#13"
   expect "and a second --version" 1 "^agent-mailbox: --version was given twice" as alice holds "proj#12" --version abc1234 --version def5678
+  # (an empty version would list and exit 0, and an item that can't be recorded would read as one with no holds)
+  expect "holds refuses an empty --version" 1 "^agent-mailbox: --version takes a version (.*), not ''$" as alice holds "proj#12" --version ""
+  for i in "" "proj#12 abc1234"; do
+    expect "holds refuses the item '$i'" 1 "^agent-mailbox: holds takes an item (.*), not '$i'; its version goes after --version$" as alice holds "$i"
+  done
+  for o in --hold --release; do
+    expect "send refuses an empty $o" 1 "^agent-mailbox: a hold or release is \"<item> <version>\", not ''$" as bob send alice gate-4 "$T/body" $o ""
+  done
   expect "setup refuses an option given twice" 1 "^agent-mailbox: --name was given twice" as dups setup --store "$STORE" --adapter "$AD" --name dups --name dupz
   [ ! -e "$W/home-dups/.config/agent-mailbox/config" ] && ok "and writes no config" || no "and writes no config" "$(cat "$W/home-dups/.config/agent-mailbox/config")"
   expect "init refuses a second --title" 1 "^agent-mailbox: --title was given twice" as alice init --title a --title b
