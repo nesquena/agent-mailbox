@@ -6391,18 +6391,21 @@ if up "$R1/pid"; then
   # writes it as it starts). Before, a stop ahead of the traps left the mutex (every hook in the next minute or so then
   # stepped aside) and ended with TERM's own status
   mkdir -p "$T/plug/hooks"; ln -sf "$P/bin" "$T/plug/bin"; ln -sf "$P/adapters" "$T/plug/adapters"; PH="$T/plug/hooks/claude-rewake.sh"
-  for pt in claim mine deadline before-pid after-pid; do
+  for pt in in-claim claim mine deadline before-pid after-pid unclaimed; do
     # (the stop leaves a file, so a copy whose stop never runs can't pass)
     awk -v pt="$pt" -v k=': > "$run/stopped"; kill -TERM $$' '
       pt == "before-pid" && /^printf .%s %s %s(%s)?.n. \$\$ "\$sid"/ { print k }
+      # (in-claim: while the claim is being made, as the hook waits for the subshell that makes it)
+      pt == "in-claim" && /printf .%s.n. \$\$ \|\| :; \} > "\$run\/claiming" \)/ { sub(/ > "\$run\/claiming" \)/, " > \"$run/claiming\"; : > \"$run/stopped\"; kill -TERM $$ )") }
+      pt == "after-pid" && /^unclaim$/ { print k }
       { print }
       /^note\(\) / { print ": > \"$run/deadline.$$\"" }
       pt == "claim" && !c && /^if (! )?claim/ { c = 1 }
       pt == "claim" && c == 1 && /^fi$/ { print k; c = 2 }
       pt == "mine" && /^if mine; then/ { print k }
       pt == "deadline" && /^rm -f "\$run\/deadline"( |$)/ { print k }
-      pt == "after-pid" && /^held=""; unclaim$/ { print k }' "$P/hooks/claude-rewake.sh" > "$PH"
-    if [ "$(grep -cx ': > "$run/stopped"; kill -TERM \$\$' "$PH")" != 1 ]; then no "the hook copy for a stop at '$pt' has its stop in place" "$(grep -n 'kill -TERM' "$PH")"; continue; fi
+      pt == "unclaimed" && /^unclaim$/ { print k }' "$P/hooks/claude-rewake.sh" > "$PH"
+    if [ "$(grep -c ': > "$run/stopped"; kill -TERM \$\$' "$PH")" != 1 ]; then no "the hook copy for a stop at '$pt' has its stop in place" "$(grep -n 'kill -TERM' "$PH")"; continue; fi
     rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid "$R1/pid" "$R1/claiming" "$R1/stopped" "$R1"/deadline*; : > "$R1/deadline.1"
     out=$(rewake r1 RHOOK="$PH" AGENT_MAILBOX_REWAKE_MAX=60); rc=$?
     lf=$(ls "$R1" | grep -Ex 'claiming|pid|deadline|deadline\.[0-9]+' | grep -vx 'deadline\.1' | tr '\n' ' ')
@@ -6414,7 +6417,7 @@ if up "$R1/pid"; then
   # a stop while it watches takes the mutex once more, to remove the pid file, and only once: the EXIT trap's pass after
   # the stop's takes it no more (a hook starting just then would lose its claim to it, and step aside for the turn).
   # Counted by a copy of the hook whose claim notes each try
-  awk '{ print } /^unclaim\(\) / { print "claim() { echo x >> \"$run/claims\"; ( set -C; : > \"$run/claiming\" ) 2>/dev/null; }" }' \
+  awk '{ print } /^unclaim\(\) / { print "claim() { echo x >> \"$run/claims\"; ( set -C; echo $$ > \"$run/claiming\" ) 2>/dev/null; }" }' \
     "$P/hooks/claude-rewake.sh" > "$PH"
   rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid "$R1/pid" "$R1/claiming" "$R1/claims" "$R1"/deadline*; : > "$T/bg5.out"
   rewake r1 RHOOK="$PH" AGENT_MAILBOX_REWAKE_MAX=60 CCOUT="$T/bg5.out" & bg=$!
@@ -6592,10 +6595,10 @@ if up "$R1/pid"; then
       no "a TERM on the still-failing daily-limit branch broke the wake (exit $rc)" "$out | $(ls "$R1")"
     rm -f "$R1/error"
   fi
-  # a hook that loses the lock to mine() after claiming clears ours before exiting, so EXIT cleanup doesn't claim or
-  # unclaim a second time
+  # a hook that loses the lock to mine() after claiming lets go of the mutex before exiting, so EXIT cleanup doesn't
+  # claim or unclaim a second time
   awk '{ print } /^unclaim\(\) / {
-    print "claim() { echo x >> \"$run/claims\"; ( set -C; : > \"$run/claiming\" ) 2>/dev/null && { [ -e \"$run/pid\" ] || echo \"$MINEPID $sid\" > \"$run/pid\"; }; }"
+    print "claim() { echo x >> \"$run/claims\"; ( set -C; echo $$ > \"$run/claiming\" ) 2>/dev/null && { [ -e \"$run/pid\" ] || echo \"$MINEPID $sid\" > \"$run/pid\"; }; }"
     print "unclaim() { echo x >> \"$run/unclaims\"; rm -f \"$run/claiming\"; }"
   }' "$P/hooks/claude-rewake.sh" > "$PH"
   rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid "$R1/pid" "$R1/claiming" "$R1/claims" "$R1/unclaims" "$R1"/deadline*

@@ -833,3 +833,114 @@ rewake_pty() {
   done
   rm -f "$STATE/session-stores/s-next"
 }
+
+@test "the rewake hook records no blank name, and says so, when the watcher's output can't be kept" {
+  need_pty
+  printf 'hi\n' > "$T/out-body"
+  "$SH" "$CLI" send alice out-msg "$T/out-body" >/dev/null 2>&1
+  msg=$(find "$T/store/mailbox/inbox/alice" -name '*-alice-out-msg.md')
+  # (an mv that can't put the output file in place, as on a full disk)
+  mkdir "$T/outbin"
+  printf '#!/bin/sh\ncase "$*" in (*/out) exit 1 ;; esac\nexec "%s" "$@"\n' "$(command -v mv)" > "$T/outbin/mv"
+  chmod +x "$T/outbin/mv"
+  # (on one store, then on two, where the hook that started both records it)
+  for n in 1 2; do
+    printf '%s alice %s\n' "$SID" "$CFG" > "$STATE/session-stores/s-out"
+    [ "$n" = 1 ] || printf 'badcafe9 alice %s\n' "$CFG" >> "$STATE/session-stores/s-out"
+    run bounded 25 rewake_pty '{"session_id":"s-out"}' AGENT_MAILBOX_REWAKE_MAX=20 PATH="$T/outbin:$PATH"
+    woke=$(cat "$STATE/rewake/alice/s-out@"*/woke 2>/dev/null | wc -c)
+    rm -rf "$STATE/rewake/alice/s-out@"*
+    [ "$status" -eq 2 ] && [ "$woke" -eq 0 ] && printf '%s\n' "$output" | grep -q "new mail for alice" &&
+      printf '%s\n' "$output" | grep -q "couldn't record that in .*/s-out@[a-z0-9]*/out (is the disk full" ||
+      { rm -f "$msg"; echo "$n store(s): status $status, woke bytes $woke, output: $output"; return 1; }
+  done
+  rm -f "$msg" "$STATE/session-stores/s-out"
+}
+
+# tmpbin <name>: a folder for PATH whose mktemp also puts <name> in the way of both stores' files in the hook's
+# temporary folder: a folder, or with $2, a link to it
+tmpbin() {
+  mkdir -p "$T/tmpbin"
+  { printf '#!/bin/sh\nd=$("%s" "$@") || exit 1\n' "$(command -v mktemp)"
+    printf 'case "$d" in (*agent-mailbox-rewake*) for i in 1 2; do f="$d/%s"; %s; done ;; esac\nprintf "%%s\\n" "$d"\n' \
+      "$1" "${2:+ln -s \"$2\" \"\$f\" || }mkdir -p \"\$f\""; } > "$T/tmpbin/mktemp"
+  chmod +x "$T/tmpbin/mktemp"
+}
+
+@test "the multi-store rewake hook says so when a store's mail or error can't be staged" {
+  need_pty
+  printf 'hi\n' > "$T/stage-body"
+  printf 'store = %s/no-such-store\nadapter = dir\nname = alice\n' "$T" > "$T/bad9.config"
+  "$SH" "$CLI" send alice stage-msg "$T/stage-body" >/dev/null 2>&1
+  msg=$(find "$T/store/mailbox/inbox/alice" -name '*-alice-stage-msg.md')
+  for k in pending:woke err:error; do
+    # (both stores hold the mail, or neither can be reached)
+    c=$CFG; [ "$k" = pending:woke ] || c="$T/bad9.config"
+    printf 'badcafea alice %s\nbadcafeb alice %s\n' "$c" "$c" > "$STATE/session-stores/s-stage"
+    tmpbin "wake.\$i.${k%:*}"
+    run bounded 25 rewake_pty '{"session_id":"s-stage"}' AGENT_MAILBOX_REWAKE_MAX=20 PATH="$T/tmpbin:$PATH"
+    left=$(find "$STATE/rewake/alice/s-stage@"* -name "${k#*:}" -size +0)
+    rm -rf "$STATE/rewake/alice/s-stage@"*
+    [ "$status" -eq 2 ] && [ -z "$left" ] &&
+      printf '%s\n' "$output" | grep -q "couldn't record that in .*/s-stage@badcafe[ab]/${k#*:} (is the disk full" ||
+      { rm -f "$msg"; echo "$k: status $status, left [$left], output: $output"; return 1; }
+  done
+  rm -f "$msg" "$STATE/session-stores/s-stage"
+}
+
+@test "the multi-store rewake hook never wakes the session without a word" {
+  need_pty
+  [ -c /dev/full ] || skip "no /dev/full here"
+  printf 'store = %s/no-such-store\nadapter = dir\nname = alice\n' "$T" > "$T/bad10.config"
+  printf 'badcafec alice %s\nbadcafed alice %s\n' "$T/bad10.config" "$T/bad10.config" > "$STATE/session-stores/s-mute"
+  tmpbin 'err.$i' /dev/full
+  run bounded 25 rewake_pty '{"session_id":"s-mute"}' AGENT_MAILBOX_REWAKE_MAX=20 PATH="$T/tmpbin:$PATH"
+  rm -rf "$STATE/rewake/alice/s-mute@"* "$STATE/session-stores/s-mute"
+  [ "$status" -eq 2 ]
+  printf '%s\n' "$output" | grep -q "a watcher woke this session, but what it said couldn't be kept"
+}
+
+@test "the rewake hook steps aside, telling the guard, when it can't write its pid file" {
+  need_pty
+  printf '%s alice %s\n' "$SID" "$CFG" > "$STATE/session-stores/s-nopid"
+  d="$STATE/rewake/alice/s-nopid@$SID"
+  mkdir "$T/pidbin"
+  printf '#!/bin/sh\ncase "$*" in (*/pid) exit 1 ;; esac\nexec "%s" "$@"\n' "$(command -v mv)" > "$T/pidbin/mv"
+  chmod +x "$T/pidbin/mv"
+  run bounded 15 rewake_pty '{"session_id":"s-nopid","prompt_id":"p-nopid"}' AGENT_MAILBOX_REWAKE_MAX=12 PATH="$T/pidbin:$PATH"
+  declined=$(cat "$d/declined" 2>/dev/null) || declined=""
+  left=$(find "$d" -name claiming -o -name pid -o -name '.*.tmp.*')
+  rm -rf "$d" "$STATE/session-stores/s-nopid"
+  [ "$status" -eq 0 ]
+  [ "$declined" = p-nopid ]
+  [ -z "$left" ]
+}
+
+@test "a folder at one of its files doesn't make a later hook decline while one is watching" {
+  need_pty
+  printf '%s alice %s\n' "$SID" "$CFG" > "$STATE/session-stores/s-mine"
+  d="$STATE/rewake/alice/s-mine@$SID"
+  bounded 40 rewake_pty '{"session_id":"s-mine","prompt_id":"p1"}' AGENT_MAILBOX_REWAKE_MAX=30 > /dev/null 2>&1 3>&- &
+  w=$! n=0
+  until { [ -s "$d/pid" ] && [ -s "$d/child" ]; } || [ "$n" -ge 100 ]; do sleep 0.1; n=$((n + 1)); done
+  mkdir "$d/blocked"
+  run bounded 10 rewake_pty '{"session_id":"s-mine","prompt_id":"p2"}' AGENT_MAILBOX_REWAKE_MAX=30
+  declined=""; [ ! -e "$d/declined" ] || declined=yes
+  p=$(cut -d' ' -f1 "$d/pid") || p=""; [ -z "$p" ] || kill -TERM "$p"
+  wait "$w" || true
+  left=$(find "$d" -name claiming -o -name pid)
+  rm -rf "$d" "$STATE/session-stores/s-mine"
+  [ "$status" -eq 0 ]
+  [ -z "$declined" ]
+  [ -z "$left" ]
+}
+
+@test "the rewake hook's mutex names its owner, and can be taken with no room for the name" {
+  # the hook's own functions; a file size limit of 0 stands in for a full disk
+  sed -n '/^plain()/p;/^claim() {/,/^unclaim()/p' "$ROOTDIR/hooks/claude-rewake.sh" > "$T/claim.sh"
+  mkdir "$T/claimrun"
+  run "$SH" -c '. "$1"; run=$2; claim && holding && ! claim && unclaim && ! holding && echo named
+    ulimit -f 0; claim && ! claim && ! holding && unclaim && [ ! -e "$run/claiming" ] && echo unnamed' sh "$T/claim.sh" "$T/claimrun"
+  [ "$output" = "named
+unnamed" ]
+}
