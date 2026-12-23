@@ -116,7 +116,7 @@ once() { case " $seen " in (*" $1 "*) die "$1 was given twice: ${2:-it takes one
 # matches <ERE> <value>: the whole value, on one line, matches. printf, not echo: dash's echo reads backslash escapes
 # (a `\c` would cut the value short), and a line break or carriage return never passes
 NL='
-' CR=$(printf '\r') TAB=$(printf '\t')
+' CR=$(printf '\r') TAB=$(printf '\t') CFG_WS=$(printf ' \t\r\013\014')
 matches() { case "$2" in (*"$NL"*|*"$CR"*) return 1 ;; esac; printf '%s\n' "$2" | grep -Eq -- "$1"; }
 # phys <folder>: its physical path. hops <file>: the physical path of the file as named, then of each link it leads to
 # (at most 40), one per line (plain readlink is on Linux, macOS, BSD); each hop's folders that are links are followed
@@ -232,10 +232,27 @@ case "$CONFIG" in (-*) CONFIG=./$CONFIG ;; esac
 CFG=""
 [ ! -f "$CONFIG" ] || CFG=$(cat -- "$CONFIG") ||
   die "can't read the config $CONFIG: check its permissions, or name another with --config or AGENT_MAILBOX_CONFIG"
-cfg() { [ -n "$CFG" ] && printf '%s\n' "$CFG" | sed -n "s/^$1[[:space:]]*=[[:space:]]*//p" | tail -n 1; }
+# cfg <key>: value of the last "<key> = <value>" line in $CFG, matching <key> at line start with any
+# ASCII [[:space:]] around '=' and keeping trailing spaces and raw bytes intact. Returns 1 when $CFG is empty.
+cfg() (
+  [ -n "$CFG" ] || exit 1
+  set -f; IFS=$NL; cfg_f="" cfg_v=""
+  for cfg_l in $CFG; do
+    case "$cfg_l" in ("$1"*) ;; (*) continue ;; esac
+    cfg_r=${cfg_l#"$1"}
+    cfg_r=${cfg_r#"${cfg_r%%[!$CFG_WS]*}"}
+    case "$cfg_r" in (=*) cfg_r=${cfg_r#=} ;; (*) continue ;; esac
+    cfg_r=${cfg_r#"${cfg_r%%[!$CFG_WS]*}"}
+    cfg_v=$cfg_r cfg_f=1
+  done
+  [ -z "$cfg_f" ] || printf '%s\n' "$cfg_v"
+)
 # cfg_matches_store: $CONFIG's own store, root, branch and adapter (with the same defaults) name the store in use
 cfg_matches_store() { cs=$(cfg store); cr=$(cfg root); cb=$(cfg branch); ca=$(cfg adapter)
-  [ -n "$cs" ] && [ "$(printf '%s' "$cs|${cr:-mailbox}|${cb:-main}" | sha)" = "$STORE_ID" ] && [ "${ca:-git}" = "$ADAPTER" ]; }
+  [ -n "$cs" ] || return 1
+  cid=$(printf '%s' "$cs|${cr:-mailbox}|${cb:-main}" | sha) ||
+    die "can't work out the store's id for $CONFIG (is sha256sum or shasum installed?)"
+  [ "$cid" = "$STORE_ID" ] && [ "${ca:-git}" = "$ADAPTER" ]; }
 STORE="${AGENT_MAILBOX_STORE:-$(cfg store)}"
 if [ -n "${AGENT_MAILBOX_ADAPTER:-}" ]; then ADAPTER=$AGENT_MAILBOX_ADAPTER ADAPTER_SRC=env
 elif ADAPTER=$(cfg adapter) && [ -n "$ADAPTER" ]; then ADAPTER_SRC=config
@@ -265,7 +282,15 @@ state_replace() ( sr_f=$1; sr_d=${sr_f%/*}; sr_t="$sr_d/.${sr_f##*/}.tmp.$$"
   [ ! -e "$sr_t" ] && [ ! -L "$sr_t" ] || exit 1
   ( trap '' XFSZ; set -C; cat > "$sr_t" ) 2>/dev/null && [ -f "$sr_t" ] && [ ! -L "$sr_t" ] && mv -f -- "$sr_t" "$sr_f" 2>/dev/null ||
     { rm -f -- "$sr_t" 2>/dev/null; exit 1; } )
-session_name() { [ -n "$SESSION" ] && plain "$STATE/sessions/$SESSION" && tr -d ' \n' 2>/dev/null < "$STATE/sessions/$SESSION"; }
+# session_name: this session's recorded name (spaces and line breaks dropped, as watch writes it).
+# Returns 0 with the name (possibly empty) on stdout, 1 when no plain record is there, or 2 when a plain record can't be read.
+session_name() {
+  [ -n "$SESSION" ] && plain "$STATE/sessions/$SESSION" || return 1
+  sn_v=""
+  { { while IFS= read -r sn_l || [ -n "$sn_l" ]; do sn_v="$sn_v$sn_l"; done; } < "$STATE/sessions/$SESSION"; } 2>/dev/null || return 2
+  while :; do case "$sn_v" in (*' '*) sn_v="${sn_v%% *}${sn_v#* }" ;; (*) break ;; esac; done
+  printf '%s' "$sn_v"
+}
 # session_store <config>|- [also]: record this store and name for this session, so the Claude Code hook watches it;
 # with -, that it's retired. Without also, it's the only one the session watches (any other store or name it watched
 # is dropped), as `watch` always did; with also (`watch --also`), it's added to them. session-stores/<session id> is a
@@ -306,7 +331,13 @@ session_watches() { [ -n "$SESSION" ] || return 1; t="$STATE/session-stores/$SES
   c=$({ SS_K="$STORE_ID $ME" awk 'index($0, ENVIRON["SS_K"] " ") == 1 { c = substr($0, length(ENVIRON["SS_K"]) + 2) }
     END { print c }' < "$t"; } 2>/dev/null)
   if [ -s "$t" ]; then [ -n "$c" ] && [ "$c" != - ]; else [ "$(session_name)" = "$ME" ]; fi; }
-ME="${AS:-${AGENT_MAILBOX_NAME:-$(session_name || true)}}"; ME="${ME:-$(cfg name)}"
+if [ -n "$AS" ]; then ME=$AS
+elif [ -n "${AGENT_MAILBOX_NAME:-}" ]; then ME=$AGENT_MAILBOX_NAME
+else
+  ME=$(session_name) || { [ $? -ne 2 ] ||
+    die "can't read this session's name from $STATE/sessions/$SESSION: check its permissions, or pass --as <name> (or set AGENT_MAILBOX_NAME)"; ME=""; }
+fi
+ME="${ME:-$(cfg name)}"
 KEY="${AGENT_MAILBOX_KEY:-$(cfg key)}"; [ -n "$KEY" ] || [ -z "$ME" ] || [ -z "$CONFIG_HOME" ] || KEY="$CONFIG_HOME/keys/$ME"
 # (a key path that starts with - gets a ./, as CONFIG does, so no command reads it as an option)
 case "$KEY" in (-*) KEY=./$KEY ;; esac
@@ -535,7 +566,15 @@ set_cfg() {
     (trap '' XFSZ; set -C; printf '%s\n%s = %s\n' "$rest" "$1" "$2" | sed '/^$/d' > "$tmp") >/dev/null 2>&1 &&
     plain "$tmp" && mv -f "$tmp" "$CONFIG"; } || { rm -f "$tmp"; warn "can't write $CONFIG"; return 1; }
 }
-sha() { if command -v sha256sum >/dev/null 2>&1; then sha256sum | cut -c1-16; else shasum -a 256 | cut -c1-16; fi; }
+sha() {
+  if command -v sha256sum >/dev/null 2>&1; then sha_o=$(sha256sum) || return 1
+  elif command -v shasum >/dev/null 2>&1; then sha_o=$(shasum -a 256) || return 1
+  else return 1; fi
+  sha_o=${sha_o%"${sha_o#????????????????}"}
+  case "$sha_o" in (*[!0-9a-f]*) return 1 ;; esac
+  [ "${#sha_o}" -eq 16 ] || return 1
+  printf '%s\n' "$sha_o"
+}
 # Text from the store is shown with the characters that move the cursor or reorder a line spelled out, so it can't
 # overwrite a line or disguise what it says: C0 controls but tab and line feed, DEL and NUL as \xNN; C1 controls,
 # Unicode's bidi embeddings, overrides and isolates, its line/paragraph separators and its tag characters as <U+XXXX>. A carriage return
@@ -609,7 +648,7 @@ load_adapter() {
   [ -n "$STORE" ] || die "no store configured: run 'agent-mailbox setup --store <url|path>' (or set AGENT_MAILBOX_STORE)"
   one_line "the store (from ${AGENT_MAILBOX_STORE:+AGENT_MAILBOX_STORE, which overrides }the config)" "$STORE"
   adapter_ok "$ADAPTER" "$ADAPTER_SRC"
-  STORE_ID=$(printf '%s' "$STORE|$ROOT|$BRANCH" | sha)
+  STORE_ID=$(printf '%s' "$STORE|$ROOT|$BRANCH" | sha) || STORE_ID=""
   # (the store's id names its pins, checkout and locks in the state folder: without one, every store would share them)
   [ -n "$STORE_ID" ] || die "can't work out this store's id (is sha256sum or shasum installed?)"
   # (an adapter from before ad_unlock has none: this no-op stands in, and an adapter's own definition replaces it)
@@ -2109,13 +2148,19 @@ watch)
   # it would be recorded nowhere, and with one naming another store (an env override that disagrees with the config)
   # the line would lead the hook to that other store. Say so before anything is recorded. (Without such lines, --also
   # records as a plain watch does: the hook's own re-arm of a session recorded before store lines is one)
-  if [ -n "$SESSION" ] && [ -n "$also" ] && plain "$STATE/session-stores/$SESSION" && { SS_K="$STORE_ID $ME" awk 'NF >= 3 && $1 ~ /^[A-Za-z0-9]+$/ &&
-      length($1) <= 64 && $2 ~ /^[a-z0-9][a-z0-9.-]*$/ && length($2) <= 63 { k = $1 " " $2; c = $0
-      sub(/^[^ ]+ [^ ]+ /, "", c); cf[k] = c } END { for (k in cf) if (cf[k] != "-" && k != ENVIRON["SS_K"]) exit 0; exit 1 }' \
-      < "$STATE/session-stores/$SESSION"; } 2>/dev/null; then
-    [ -n "$CONFIG" ] || die "watch --also in a session needs this store's config path, so the wake hook can watch it too: pass --config <this store's config> (or set AGENT_MAILBOX_CONFIG)"
-    cfg_matches_store ||
-      die "watch --also in a session would record $CONFIG, which doesn't name this store (its store, root, branch or adapter differ), so the wake hook would watch another store: pass --config with a config file that names this store (for example, one written by 'setup --store <this store>' under another config path)"
+  if [ -n "$SESSION" ] && [ -n "$also" ] && plain "$STATE/session-stores/$SESSION"; then
+    { SS_K="$STORE_ID $ME" awk 'NF >= 3 && $1 ~ /^[A-Za-z0-9]+$/ &&
+        length($1) <= 64 && $2 ~ /^[a-z0-9][a-z0-9.-]*$/ && length($2) <= 63 { k = $1 " " $2; c = $0
+        sub(/^[^ ]+ [^ ]+ /, "", c); cf[k] = c } END { for (k in cf) if (cf[k] != "-" && k != ENVIRON["SS_K"]) exit 0; exit 10 }' \
+        < "$STATE/session-stores/$SESSION"; } 2>/dev/null
+    case $? in
+      (0)
+        [ -n "$CONFIG" ] || die "watch --also in a session needs this store's config path, so the wake hook can watch it too: pass --config <this store's config> (or set AGENT_MAILBOX_CONFIG)"
+        cfg_matches_store ||
+          die "watch --also in a session would record $CONFIG, which doesn't name this store (its store, root, branch or adapter differ), so the wake hook would watch another store: pass --config with a config file that names this store (for example, one written by 'setup --store <this store>' under another config path)" ;;
+      (10) ;;
+      (*) die "watch --also: can't read this session's stores from $STATE/session-stores/$SESSION: check its permissions (or run without --also)" ;;
+    esac
   fi
   # a watch in a session records its config path, and the wake hook re-arms it with --config <that path> alone (or with
   # no --config when none is set, falling back to the default config, if any, and Claude Code's own environment): warn if
@@ -2323,7 +2368,11 @@ doctor)
   # Then, if the plugin's watcher hook declined at the last turn end (it leaves a `declined` note), say why it didn't
   # start one
   if [ -n "$ME" ] && [ -n "$STORE" ] && matches "$NAME_RE" "$ME"; then
-    STORE_ID=$(printf '%s' "$STORE|$ROOT|$BRANCH" | sha); wp=""
+    if ! STORE_ID=$(printf '%s' "$STORE|$ROOT|$BRANCH" | sha); then
+      echo "FAIL can't work out this store's id (is sha256sum or shasum installed?); skipping watcher and health checks"
+      ok=1
+    else
+    wp=""
     for pf in "$STATE/run/$ME@$STORE_ID.pid" "$STATE/run/$ME.pid"; do wp=$(other_watcher "$pf") && break; done
     if [ -n "$wp" ]; then echo "info a watcher for $ME is running on this store (pid $wp)"
     elif session_watches; then
@@ -2412,6 +2461,7 @@ doctor)
           else echo "warn mail for $ME was reported $(ago "$lm") ago and is still waiting, but whether it was read can't be told here: read, consume, send and later can't record when they ran ($af can't be written)"; fi
         fi
       fi
+    fi
     fi
   fi
   # report the CLI version each configured Claude Code wake hook runs, plus the CLI the wake hook last ran for this
