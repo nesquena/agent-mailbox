@@ -158,9 +158,14 @@ EOF
   AGENT_MAILBOX_STORE="$s" run_as "$HOME_A" init
   AGENT_MAILBOX_STORE="$s" run_as "$HOME_A" register --kind test --about a --no-key
   there=$(last_sid "$s")
-  [ -n "$here" ] && [ -n "$there" ] && [ "$here" != "$there" ]
+  [ -n "$here" ]
+  [ -n "$there" ]
+  [ "$here" != "$there" ]
   run cat "$(state_of "$HOME_A")/session-id"
-  [ -n "$output" ] && [ "$output" != "$here" ] && [ "$output" != "$there" ]
+  [ "$status" -eq 0 ]
+  [ -n "$output" ]
+  [ "$output" != "$here" ]
+  [ "$output" != "$there" ]
 }
 
 @test "same state folder produces no warning in doctor or watch (including when watch starts before session-id exists)" {
@@ -394,7 +399,30 @@ EOF
   run run_as "$ha" doctor
   printf '%s\n' "$output" | grep -q 'warn another session for ivan wrote to this store .*deadbeef01234567'
   run run_as "$ha" watch 1 2
-  [ "$status" -eq 1 ] && [ "$output" = "$first" ]
+  [ "$status" -eq 1 ]
+  [ "$output" = "$first" ]
+}
+
+@test "a watch that stops after 10 tries in a row doesn't mention another session" {
+  local s="$T/tries.git" ha="$T/tries-a" bin="$T/tries-bin"
+  git init -q --bare -b main "$s"
+  mkdir -p "$ha" "$bin"
+  run_as "$ha" setup --store "$s" --name ivan
+  run_as "$ha" init
+  run_as "$ha" register --kind test --about a --no-key
+  plant_commit "$s" ivan ivan@agent-mailbox.invalid ivan ivan@agent-mailbox.invalid "@$(date +%s) +0000" "$(printf 'other\n\nAgent-Mailbox-Session: deadbeef01234567')"
+  run run_as "$ha" doctor
+  printf '%s\n' "$output" | grep -q 'warn another session for ivan wrote to this store .*deadbeef01234567'
+  # (the store goes away once the watch has started: its first sleep moves it, and each returns at once)
+  printf '#!/bin/sh\n[ ! -d "%s" ] || mv "%s" "%s.gone"\n' "$s" "$s" "$s" > "$bin/sleep"
+  chmod +x "$bin/sleep"
+  PATH="$bin:$PATH" "$SH" -c 'sleep 0'
+  [ ! -d "$s" ] || skip "$SH runs its own sleep, not the one on PATH"
+  mv "$s.gone" "$s"
+  PATH="$bin:$PATH" run run_as "$ha" watch 1 60
+  [ "$status" -eq 1 ]
+  printf '%s\n' "$output" | grep -q '(10 tries in a row)'
+  assert_output_lacks deadbeef01234567
 }
 
 @test "a mailbox at the store's root hears of another session, and not of itself" {
