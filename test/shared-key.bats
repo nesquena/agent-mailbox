@@ -319,7 +319,8 @@ setup_file() {
       else lacks "names no store"; fi
       lacks "comes before the config's key"
     done
-    # run again with the key the config names by now, it has replaced none
+    # run again with the key the config names by now, spelled another way there, it has replaced none
+    ln -s "$kd" "$T/oc-$ad-keys"; printf 'name = %s\nkey = %s\n' "$a" "$T/oc-$ad-keys/${a}_e" > "$ce"
     run env HOME="$T/home-$a" AGENT_MAILBOX_STORE="$sb" AGENT_MAILBOX_ADAPTER="$ad" "$SH" "$CLI" --config "$ce" register --replace --key "$kd/${a}_e.pub"
     [ "$status" = 0 ] || fails "exit $status with the same key again ($ad)" "$output"
     hasf "$ce names no store"

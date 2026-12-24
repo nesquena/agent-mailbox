@@ -8241,7 +8241,7 @@ if [ -n "$SSH" ]; then
   expect "and one whose key isn't the record's is told so, and to ask whose it is" 1 "it's retired here, and its key isn't the one at .*/h2; ask your human: if the record is yours, use .*; if it isn't, pick another name" \
     env HOME="$W/home-h2b" "$SH" "$CLI" doctor
   tamper_dir "sed -i.bak 's|^key: .*|key: $hk|' mailbox/agents/h2.md && rm -f mailbox/agents/h2.md.bak"
-  expect "and one whose key is the record's is told to come back" 1 "it's retired here; run update --status active to come back" \
+  expect "and one whose key is the record's is told how to come back, if that was its doing" 1 "it's retired here: if that was you, run 'update --status active' to come back; if not, ask your human first" \
     env HOME="$W/home-h2b" "$SH" "$CLI" doctor
   tamper_dir "sed -i.bak 's|^key: .*|key: |' mailbox/agents/h2.md && rm -f mailbox/agents/h2.md.bak"
 else sk "doctor tells a retired name apart by key (no ssh-keygen -Y)"; fi
@@ -10816,7 +10816,7 @@ if [ -n "$SSH" ]; then
   as fs4 register --kind t --about init >/dev/null
   sed 's/^status: active$/status: paused/' "$T/store/mailbox/agents/fs3.md" > "$T/fs3.p" && mv "$T/fs3.p" "$T/store/mailbox/agents/fs3.md"
   expect "doctor with unknown status and own key tells owner to run update --status active" 1 \
-    "not active \(status: paused\); run update --status active to come back" as fs3 doctor
+    "not active \(status: paused\): if that was you, run 'update --status active' to come back; if not, ask your human first" as fs3 doctor
   ssh-keygen -q -t ed25519 -N secret -f "$T/ppkey" >/dev/null 2>&1 && rm -f "$T/ppkey.pub"
   expect "doctor with unknown status and passphrase key missing .pub tells owner to restore .pub" 1 \
     "not active \(status: paused\): if it's yours, restore your key's .pub with: ssh-keygen -y -f '.*ppkey' > '.*ppkey\.pub' \(then run update --status active\); if not" \

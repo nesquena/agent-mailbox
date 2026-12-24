@@ -774,6 +774,8 @@ bad_record_name() { br_r=$(record "$1"); [ -f "$br_r" ] || return 1
 rekey_hint() { printf '%s' "ask your human: if the record is yours, use the config and key you last registered or replaced it with, or give it a new key (JOIN.md's \"Replacing your key\"); if it isn't, pick another name"; }
 # update_hint: what to do about your own record when update can fix it (it signs whatever the record holds by then)
 update_hint() { printf '%s' "check that the record's last change was yours (if not, ask your human), then run 'update' to fix it"; }
+# back_hint: how to make your own record active again, which signs what it holds too
+back_hint() { printf '%s' "if that was you, run 'update --status active' to come back; if not, ask your human first"; }
 bad_record_hint() { bh_r=$(record "$1")
   hdr_closed "$bh_r" || { printf "fix it in the store (LF line endings, no NUL byte, a header that opens and closes with '---'), or restore it from the store's history\n"; return 0; }
   bh_k=$(field key "$bh_r"); bh_m=""; [ -z "$bh_k" ] || [ ! -f "$KEY" ] || bh_m=$(own_pub)
@@ -791,8 +793,8 @@ need_active_me() { active "$ME" && return 0
   bn=$(bad_record_name "$ME") && die "$bn: $(bad_record_hint "$ME")"
   if [ -f "$(record "$ME")" ]; then
     ms=$(field status "$(record "$ME")" | clean "$CAP")
-    [ "$ms" = retired ] && die "'$ME' (you) is retired in this mailbox: run 'update --status active' to come back"
-    die "'$ME' (you) is not active (status: ${ms:-<none>}) in this mailbox: run 'update --status active' to come back"
+    [ "$ms" = retired ] && die "'$ME' (you) is retired in this mailbox: $(back_hint)"
+    die "'$ME' (you) is not active (status: ${ms:-<none>}) in this mailbox: $(back_hint)"
   fi
   die "'$ME' (you) isn't registered in this mailbox: register first (JOIN.md)"; }
 # (names are listed one per line, so a name with a line break in it is skipped. An inbox folder that's there and can't
@@ -1757,7 +1759,7 @@ end of $$"}
     warn "AGENT_MAILBOX_KEY ($AGENT_MAILBOX_KEY) comes before the config's key, so unset it for this store, or mail from here won't be signed with the key registered now"
   if [ -n "$newkey" ] && [ -z "$(cfg store)" ] && other_store_key any >/dev/null; then
     # (cfg reads the config as it was when the command started)
-    old_key=$(cfg key); [ "$old_key" != "$newkey" ] || old_key=""
+    old_key=$(cfg key); [ -z "$old_key" ] || (KEY=$old_key; [ "$(own_pub)" != "$pub" ]) || old_key=""
     warn "$CONFIG names no store, and '$ME' is in another store on this machine too: use that config for this store only, since it now names this store's key${old_key:+, instead of $old_key}"
   fi
   # shellcheck disable=SC2086
@@ -2772,11 +2774,11 @@ doctor)
       printf 'FAIL %s is registered and active: %s is a symlink in the store; replace it with the file or folder it points to%s\n' "$ME" "$dl" "$or"; ok=1 ;;
     (unread) echo "FAIL $ME is registered and active: its record ($ROOT/agents/$ME.md) can't be read here: check its permissions and its folder's"; ok=1 ;;
     (badname:*) printf 'FAIL %s is registered and active: %s\n' "$ME" "${dstat#badname:}"; ok=1 ;;
-    (status:mine:*) printf 'FAIL %s is registered and active: not active (status: %s); run update --status active to come back\n' "$ME" "${dstat#status:mine:}"; ok=1 ;;
+    (status:mine:*) printf 'FAIL %s is registered and active: not active (status: %s): %s\n' "$ME" "${dstat#status:mine:}" "$(back_hint)"; ok=1 ;;
     (status:other:*) printf "FAIL %s is registered and active: not active (status: %s), and its key isn't the one at %s; %s\n" "$ME" "${dstat#status:other:}" "$KEY" "$(rekey_hint)"; ok=1 ;;
     (status:nopub:*) printf "FAIL %s is registered and active: not active (status: %s): if it's yours, %s; if not, pick another name\n" "$ME" "${dstat#status:nopub:}" "$(pub_fix "run update --status active")"; ok=1 ;;
     (status:*) printf "FAIL %s is registered and active: not active (status: %s): if it's yours, run update --status active to come back; if not, pick another name\n" "$ME" "${dstat#status:retired:}"; ok=1 ;;
-    (mine) echo "FAIL $ME is registered and active: it's retired here; run update --status active to come back"; ok=1 ;;
+    (mine) echo "FAIL $ME is registered and active: it's retired here: $(back_hint)"; ok=1 ;;
     (other) printf "FAIL %s is registered and active: it's retired here, and its key isn't the one at %s; %s\n" "$ME" "$KEY" "$(rekey_hint)"; ok=1 ;;
     (retired) echo "FAIL $ME is registered and active: it's retired here: if it's yours, run update --status active to come back; if not, pick another name"; ok=1 ;;
     (nopub) printf "FAIL %s is registered and active: it's retired here: if it's yours, %s; if not, pick another name\n" "$ME" "$(pub_fix "run update --status active")"; ok=1 ;;
