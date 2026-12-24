@@ -189,10 +189,13 @@ SUITE=$$
 # pending, then every process of the run's tree and every process naming its folder, waits up to 5 s for them, KILLs
 # what's left, and TERMs the run again. If the run is still there 5 s later (a step blocked on something that names no
 # folder of the run's), it KILLs the run: the run always ends, with exit 137 and no FAIL line of its own. A KILLed run
-# skips its exit trap, so the watchdog then stops what still names the run's folder and removes it. (It never holds
-# the run's output: a caller reading that to its end before reaping the run would see a zombie run still there)
+# skips its exit trap, so the watchdog then stops what still names the run's folder and removes it, as it does within 5 s
+# of the run going away before the deadline (killed by something else; after a normal end there's nothing left). (It
+# never holds the run's output: a caller reading that to its end before reaping the run would see a zombie run still there)
 ( ( wd=$(sh -c 'echo $PPID'); n=0
-  while [ "$n" -lt "$TL" ]; do sleep 5; kill -0 "$SUITE" 2>/dev/null || exit 0; touch -c "$RUNW" 2>/dev/null; n=$((n+5)); done
+  gone() { for _wp in $(procs_naming "$RUNW" | awk '{ print $1 }'); do [ "$_wp" = "$wd" ] || kill_tree "$_wp"; done
+    rm -rf "$RUNW"; exit 0; }
+  while [ "$n" -lt "$TL" ]; do sleep 5; kill -0 "$SUITE" 2>/dev/null || gone; touch -c "$RUNW" 2>/dev/null; n=$((n+5)); done
   # (the list is a command's output, which every shell splits, zsh included)
   set -- $(for _wp in $(tree "$SUITE"; for _wq in $(procs_naming "$RUNW" | awk '{ print $1 }'); do tree "$_wq"; done); do
     [ "$_wp" = "$SUITE" ] || [ "$_wp" = "$wd" ] || echo "$_wp"; done)
@@ -202,8 +205,7 @@ SUITE=$$
   kill -TERM "$SUITE" 2>/dev/null; _wn=0
   while [ $_wn -lt 50 ] && kill -0 "$SUITE" 2>/dev/null; do sleep 0.1 2>/dev/null || sleep 1; _wn=$((_wn+1)); done
   kill -0 "$SUITE" 2>/dev/null || exit 0
-  kill -KILL "$SUITE" 2>/dev/null
-  for _wp in $(procs_naming "$RUNW" | awk '{ print $1 }'); do [ "$_wp" = "$wd" ] || kill_tree "$_wp"; done; rm -rf "$RUNW" ) >/dev/null 2>&1 & )
+  kill -KILL "$SUITE" 2>/dev/null; gone ) >/dev/null 2>&1 & )
 # (end of the run's watchdog: the safeguards' checks copy the suite's start up to here)
 SSH=""; command -v ssh-keygen >/dev/null 2>&1 && ssh-keygen -Y 2>&1 | grep -Eq 'ssh-keygen -Y (sign|verify)' && SSH=1
 # On CI, signatures must be tested, never skipped (REQUIRE_SSH=1 turns a missing ssh-keygen into a failure)
@@ -393,6 +395,21 @@ else
 fi
 [ ! -d "$W/tmp2/agent mailbox test.OLDxxx" ] && [ -d "$W/tmp2/agent mailbox test.NEWxxx" ] &&
   ok "a run sweeps an hour-old folder a killed run left, and keeps a recent one" || no "the sweep removed the wrong folders" "$(ls "$W/tmp2")"
+# a run killed outright, long before its deadline: its watchdog stops what it left, a stopped process included (TERM
+# alone doesn't end one), and removes its folder
+{ sed -n '1,/^SUITE=\$\$$/p' "$0"; sed -n '/^SUITE=\$\$$/,/^# (end of the run.s watchdog/p' "$0" | sed 1d
+  echo '( "$SH" -c "sleep 600; :" "$W/orphan" & ); ( "$SH" -c "kill -STOP \$\$; :" "$W/stopped" & ); sleep 1'
+  echo 'echo "dir $W"; while :; do sleep 1; done'; } > "$W/killed.sh"
+mkdir -p "$W/tmpk"; TMPDIR="$W/tmpk" "$SH" "$W/killed.sh" > "$W/killed.out" 2>&1 & sp=$!
+i=0; while [ ! -s "$W/killed.out" ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done
+sd=$(sed -n 's/^dir //p' "$W/killed.out"); before=$(procs_naming "${sd:-/nonexistent}")
+kill -KILL "$sp"; wait "$sp" 2>/dev/null
+i=0; while [ -n "$sd" ] && [ -d "$sd" ] && [ $i -lt 250 ]; do sleep 0.1; i=$((i+1)); done
+left=$(procs_naming "${sd:-/nonexistent}")
+case $before in (*/orphan*/stopped*|*/stopped*/orphan*) c=1 ;; (*) c="" ;; esac
+[ -n "$c" ] && [ ! -d "$sd" ] && [ -z "$left" ] && ok "a run killed outright leaves no process or folder behind" ||
+  no "a run killed outright left something behind" "started: $before${NL}left: $left"
+for p in $(procs_naming "${sd:-/nonexistent}" | awk '{ print $1 }'); do kill_tree "$p"; done
 # a run read through dash's $(...), which reads the run's output to its end before reaping it, returns at once, with
 # no FAIL line: the watchdog never holds the run's output, so the read ends when the run does
 if command -v dash >/dev/null 2>&1; then
@@ -6053,9 +6070,9 @@ expect "or for a session id holding a /" 0 '^$' rewake sub/r1
 expect "or for a session id of .." 0 '^$' rewake ..
 expect "with no mail it wakes the session at its limit, with a note" 2 "daily limit with no new mail" rewake r1 AGENT_MAILBOX_REWAKE_MAX=5
 echo hi | as rx send rw rw-1 - >/dev/null 2>&1
-# a Claude Code older than 2.1.69 would run the hook as an ordinary Stop hook, so it exits at once there, mail or not
+# a Claude Code older than 2.1.78 would drop the plugin's hooks or run the hook synchronously, so it exits at once there, mail or not
 rm -f "$R1/out"
-expect "on Claude Code 2.1.68 it exits at once, silently" 0 '^$' rewake r1 AI_AGENT=claude-code_2-1-68_harness
+expect "on Claude Code 2.1.77 it exits at once, silently" 0 '^$' rewake r1 AI_AGENT=claude-code_2-1-77_harness
 expect "without starting a watcher" 1 - test -e "$R1/out"
 # (under a process that isn't a shell, as Claude Code is, so an outer Claude Code running this suite isn't reached; on
 # a terminal, so only the version can make it decline)
@@ -6197,8 +6214,8 @@ a, b = socket.socketpair(); sys.exit(subprocess.call(sys.argv[1:], stdin=a))' "$
       DDIRECT=$CLI2; expect "nor one the bundled Claude Code started" 0 '^$' natd $SJ; unset DDIRECT
     else sk "the desktop app's launch watches (no /proc or lsof)"; fi
     as rw consume "$(as rw list | grep rw-n)" >/dev/null; rm -f "$R1/woke"
-    expect "and one below 2.1.69 is left to the guard" 0 '^$' nat CCV=2.1.68
-    expect "even with AI_AGENT naming a newer one: the native answer counts" 0 '^$' nat CCV=2.1.68 AI_AGENT=claude-code_2-1-150_harness
+    expect "and one below 2.1.78 is left to the guard" 0 '^$' nat CCV=2.1.77
+    expect "even with AI_AGENT naming a newer one: the native answer counts" 0 '^$' nat CCV=2.1.77 AI_AGENT=claude-code_2-1-150_harness
     # a slow --version (a busy machine): the guard waits for the hook's answer instead of asking for a re-arm while the
     # hook is about to watch
     if command -v jq >/dev/null 2>&1; then rm -f "$RS/run/rw.pid" "$RS/run/rw@"*.pid "$R1/last"
@@ -7374,7 +7391,7 @@ fi
 PH_TOP="$T/plug-ms/hooks/claude-rewake.sh"
 awk '
   /^  top=\$PPID/ { print; print "  [ -z \"${TOP_PID_FILE:-}\" ] || echo \"$top\" > \"$TOP_PID_FILE\"; [ -z \"${PAR_PID_FILE:-}\" ] || echo \"$$\" > \"$PAR_PID_FILE\""; next }
-  /agent-mailbox: new mail for \$name/ { print; print "      if [ -n \"$kid\" ] && [ -n \"${TOP_PID_FILE:-}\" ] && [ -f \"$TOP_PID_FILE\" ]; then _tp=$(cat \"$TOP_PID_FILE\" 2>/dev/null); rm -f \"$TOP_PID_FILE\"; kill -KILL \"$_tp\" 2>/dev/null; sleep 0.2; fi"; next }
+  /agent-mailbox: \$say \$name/ { print; print "      if [ -n \"$kid\" ] && [ -n \"${TOP_PID_FILE:-}\" ] && [ -f \"$TOP_PID_FILE\" ]; then _tp=$(cat \"$TOP_PID_FILE\" 2>/dev/null); rm -f \"$TOP_PID_FILE\"; kill -KILL \"$_tp\" 2>/dev/null; sleep 0.2; fi"; next }
   { print }
 ' "$P/hooks/claude-rewake.sh" > "$PH_TOP"
 if [ "$(grep -c 'TOP_PID_FILE' "$PH_TOP")" -lt 2 ]; then
