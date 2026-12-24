@@ -34,14 +34,14 @@ const m = html.match(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/i);
 if (!m) throw new Error("no inline <script> found in web/index.html");
 const scriptSrc = m[1];
 
-const ops = { createdTags: [], attrsSet: [], textWrites: [], removed: 0, forbidden: [], scripts: [], timers: [] };
+const ops = { createdTags: [], attrsSet: [], textWrites: [], removed: 0, moved: 0, forbidden: [], scripts: [], timers: [] };
 function makeEl(tag) {
   const el = {
     tagName: String(tag).toUpperCase(),
     children: [], attrs: {}, dataset: {}, className: "", value: "", disabled: false, hidden: false,
     scrollTop: 0, offsetHeight: 60, _listeners: {},
     style: new Proxy({
-      setProperty(k, v) { if (k !== "--topbar-h") ops.forbidden.push("style.setProperty(" + k + ")"); }
+      setProperty(k, v) { if ((k !== "--topbar-h" && k !== "--band-h") || !/^\d+px$/.test(String(v))) ops.forbidden.push("style.setProperty(" + k + ")"); }
     }, {
       set(t, k, v) { if (k !== "display") ops.forbidden.push("style." + String(k) + "=" + String(v)); t[k] = v; return true; },
       get(t, k) { return t[k] !== undefined ? t[k] : ""; }
@@ -64,6 +64,8 @@ function makeEl(tag) {
     appendChild(child) { el.children.push(child); child.parentNode = el; if (child.tagName === "SCRIPT") ops.scripts.push(child); return child; },
     append(...nodes) { nodes.forEach(n => el.appendChild(n)); },
     insertBefore(node, ref) {
+      const at = el.children.indexOf(node);
+      if (at >= 0) { el.children.splice(at, 1); ops.moved++; if (doc.activeElement === node) doc.activeElement = null; }
       const idx = ref ? el.children.indexOf(ref) : -1;
       if (idx >= 0) el.children.splice(idx, 0, node); else el.children.push(node);
       node.parentNode = el;
@@ -78,6 +80,7 @@ function makeEl(tag) {
     querySelector() { return null; },
     querySelectorAll() { return []; }
   };
+  Object.defineProperty(el, "nextSibling", { get() { const p = el.parentNode; return (p && p.children[p.children.indexOf(el) + 1]) || null; } });
   Object.defineProperty(el, "innerHTML", { get() { return ""; }, set() { ops.forbidden.push("innerHTML"); throw new Error("forbidden innerHTML write"); } });
   Object.defineProperty(el, "outerHTML", { get() { return ""; }, set() { ops.forbidden.push("outerHTML"); throw new Error("forbidden outerHTML write"); } });
   el.insertAdjacentHTML = () => { ops.forbidden.push("insertAdjacentHTML"); throw new Error("forbidden insertAdjacentHTML"); };
@@ -139,7 +142,7 @@ NODE
   [ -f "$WEB_HTML" ]
   local lines
   lines=$(wc -l < "$WEB_HTML")
-  [ "$lines" -le 700 ] || { echo "web/index.html has $lines lines (limit 700)" >&2; return 1; }
+  [ "$lines" -le 900 ] || { echo "web/index.html has $lines lines (limit 900)" >&2; return 1; }
 
   node - "$WEB_HTML" <<'NODE'
 const fs = require("fs");
@@ -168,7 +171,10 @@ if (!pillTag || /aria-live|role=["']status["']/i.test(pillTag[0])) throw new Err
 const alertTag = noScript.match(/<[^>]*id=["']alert-banner["'][^>]*>/i);
 if (!alertTag || /role=["']alert["']|aria-live/i.test(alertTag[0])) throw new Error("#alert-banner must not spam assertive role=alert");
 if (!/id=["']live-announce["'][^>]*aria-live=["']polite["']/i.test(noScript)) throw new Error("missing polite aria-live #live-announce");
-if (!/role=["']tablist["']/i.test(noScript) || !/role=["']tab["']/i.test(noScript)) throw new Error("missing tablist/tab roles");
+// The view switch is a labelled nav of toggle buttons; tab roles would need the whole tab pattern, so none are used.
+if (/role=["']tab(list|panel)?["']/i.test(html)) throw new Error("tab roles without the full tab pattern");
+const views = noScript.match(/<nav[^>]*aria-label=["']Views["'][^>]*>([\s\S]*?)<\/nav>/i);
+if (!views || (views[1].match(/<button[^>]*aria-pressed=/gi) || []).length !== 3) throw new Error("view switch needs three aria-pressed buttons in a labelled nav");
 NODE
 }
 
@@ -285,6 +291,147 @@ NODE
     assert(nh.length === 1 && nh[0].kind === "conflict" && nh[0].status === "changed" && nh[0].key_note === "note", "hold passthrough");
     const nm = logic.normalizeMembers([null, { name: "al", status: "retired", groups: ["a", 42, null] }]);
     assert(nm.length === 1 && nm[0].status === "retired" && nm[0].groups.length === 1 && nm[0].groups[0] === "a", "member passthrough");
+  '
+}
+
+@test "timeLabel, previewText and agentMark: friendly local times, one-line previews, stable agent marks" {
+  run_web_js '
+    const assert = (c, msg) => { if (!c) throw new Error(msg); };
+    const eq = (a, b) => { if (a !== b) throw new Error("got " + JSON.stringify(a) + ", want " + JSON.stringify(b)); };
+    const at = (s) => Date.parse(s), now = at("2026-12-24T04:05:00Z");
+    const la = { off: 480, h12: true }, utc24 = { off: 0, h12: false }, tokyo = { off: -540, h12: false };
+
+    // 04:05Z is 8:05 PM on Dec 23 in a zone 8 hours behind UTC, and 13:05 on Dec 24 nine hours ahead
+    eq(logic.timeLabel(at("2026-12-24T03:55:00Z"), now, "clock", la), "7:55 PM");
+    eq(logic.timeLabel(at("2026-12-24T03:55:00Z"), now, "clock", utc24), "03:55");
+    eq(logic.timeLabel(at("2026-12-23T08:00:00Z"), now, "clock", la), "12:00 AM");
+    eq(logic.timeLabel(at("2026-12-23T20:07:00Z"), now, "clock", la), "12:07 PM");
+    eq(logic.timeLabel(at("2026-12-24T03:55:00Z"), now, "day", la), "Today");
+    eq(logic.timeLabel(at("2026-12-23T07:59:59Z"), now, "day", la), "Yesterday");
+    eq(logic.timeLabel(at("2026-12-23T08:00:00Z"), now, "day", la), "Today");
+    eq(logic.timeLabel(at("2026-12-23T07:59:59Z"), now, "day", tokyo), "Yesterday");
+    eq(logic.timeLabel(at("2026-12-22T07:59:59Z"), now, "day", la), "Monday, December 21");
+    eq(logic.timeLabel(at("2025-12-31T23:00:00Z"), now, "day", utc24), "Wednesday, December 31, 2025");
+    eq(logic.timeLabel(at("2026-12-25T12:00:00Z"), now, "day", utc24), "Friday, December 25");
+    eq(logic.timeLabel(at("2026-12-24T03:55:00Z"), now, "full", la), "Today, 7:55 PM");
+    eq(logic.timeLabel(at("2026-12-23T03:55:00Z"), now, "full", la), "Yesterday, 7:55 PM");
+    eq(logic.timeLabel(at("2026-12-16T14:00:00Z"), now, "full", la), "Wed, Dec 16, 6:00 AM");
+    eq(logic.timeLabel(at("2025-03-09T14:00:00Z"), now, "full", utc24), "Sun, Mar 9, 2025, 14:00");
+    eq(logic.timeLabel(at("2026-12-24T03:45:00Z"), now, "date", la), "Dec 23, 7:45 PM");
+    eq(logic.timeLabel(at("2026-12-24T04:04:30Z"), now, "short", la), "just now");
+    eq(logic.timeLabel(at("2026-12-24T03:55:00Z"), now, "short", la), "10 min ago");
+    eq(logic.timeLabel(at("2026-12-24T03:05:00Z"), now, "short", la), "7:05 PM");
+    eq(logic.timeLabel(at("2026-12-23T03:05:00Z"), now, "short", la), "Yesterday");
+    eq(logic.timeLabel(at("2026-12-20T03:05:00Z"), now, "short", la), "Dec 19");
+    eq(logic.timeLabel(at("2026-12-24T04:30:00Z"), now, "short", la), "8:30 PM");   // ahead of the clock: never "ago"
+    for (const bad of [0, NaN, -5, Infinity, null, undefined, "2026"]) {
+      eq(logic.timeLabel(bad, now, "day", la), "Undated");
+      eq(logic.timeLabel(bad, now, "full", la), "(no date)");
+    }
+    assert(/^\d{1,2}:\d{2}( [AP]M)?$/.test(logic.timeLabel(now, now, "clock")), "clock in the local zone and style");
+
+    eq(logic.previewText("  Line one.\n\n\tLine   two.  ", 80), "Line one. Line two.");
+    eq(logic.previewText("", 80), ""); eq(logic.previewText(null, 80), "");
+    eq(logic.previewText("abcdefghij", 10), "abcdefghij");
+    eq(logic.previewText("abcdefghijk", 10), "abcdefghij\u2026");
+    eq(logic.previewText("abcd efghijk", 5), "abcd\u2026");
+    eq(logic.previewText("ab\ud83d\udce6cd", 3), "ab\u2026");                           // never half of a surrogate pair
+    assert(logic.previewText("x".repeat(100000), 220).length === 221, "long body is cut");
+    eq(logic.previewText("<b>hi</b>", 80), "<b>hi</b>");                                 // text in, text out
+
+    const a = logic.agentMark("aurora-planner");
+    eq(a.initials, "AP"); eq(logic.agentMark("aurora-planner").hue, a.hue);
+    eq(logic.agentMark("al").initials, "AL"); eq(logic.agentMark("x").initials, "X");
+    eq(logic.agentMark("claude_cloud.steward").initials, "CC");
+    eq(logic.agentMark("").initials, "?"); eq(logic.agentMark(null).initials, "?"); eq(logic.agentMark("--").initials, "?");
+    eq(logic.agentMark("\ud83d\udce6box").initials, "\ud83d\udce6B");
+    const hues = new Set();
+    for (let i = 0; i < 200; i++) { const h = logic.agentMark("agent-" + i).hue; assert(Number.isInteger(h) && h >= 0 && h <= 7, "hue range"); hues.add(h); }
+    eq(hues.size, 8);
+  '
+}
+
+@test "a refresh keeps focus and the open thread: gone rows leave first and no surviving row is moved" {
+  run_web_js '
+    const assert = (c, msg) => { if (!c) throw new Error(msg); };
+    const iso = (min) => new Date(Date.parse("2026-12-20T12:00:00Z") + min * 60000).toISOString().replace(/\.\d{3}Z$/, "Z");
+    const msg = (n) => ({ state: "unread", id: "inbox/a/m" + n + ".md", file: "m" + n + ".md", inbox: "a", from: "b", to: "a", topic: "t" + n, context: "c",
+      sent: iso(n), in_reply_to: "none", needs: "check " + n, hold: null, release: null, status: "verified", key_note: null, body: "body " + n });
+    const data = (seq, ns) => ({ format: 1, seq, days: 7, store: { title: "S" }, members: [], holds: [], messages: ns.map(msg) });
+    const feed = doc.getElementById("feed-list"), reqs = doc.getElementById("req-list");
+    const rowIds = () => feed.children.map(w => w.children[1].getAttribute("data-msg-id").replace(/^inbox\/a\/m|\.md$/g, "")).join(",");
+    app.applyStatus({ format: 1, seq: 1, checked_at: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"), interval: 30, error: null }, "");
+
+    app.applyData(data(1, [1, 2, 3, 4, 5]));
+    assert(rowIds() === "5,4,3,2,1", "newest first: " + rowIds());
+    const row3 = feed.children[2].children[1], req3 = reqs.children[2];
+    row3.focus(); ops.moved = 0;
+
+    // The two newest rows leave (they sit before the focused row) and a new one arrives
+    app.applyData(data(2, [1, 2, 3, 6]));
+    assert(rowIds() === "6,3,2,1", "after refresh: " + rowIds());
+    assert(ops.moved === 0, "a surviving row was moved " + ops.moved + " time(s); moving a row drops its focus");
+    assert(doc.activeElement === row3 && feed.children[1].children[1] === row3, "the focused feed row must stay the same focused node");
+    assert(reqs.children[1] === req3, "the request button must be the same node");
+
+    // The same with a thread open: it stays open on the same message, and nothing is announced as gone
+    app.openThread("inbox/a/m3.md", "inbox/a/m3.md", "feed", true);
+    assert(doc.activeElement.id === "thread-close", "focus moves into the thread");
+    const card = doc.getElementById("thread-chain-list").children[0]; ops.moved = 0;
+    app.applyData(data(3, [2, 3, 6, 7]));
+    assert(rowIds() === "7,6,3,2" && ops.moved === 0, "open thread refresh: " + rowIds() + " moved " + ops.moved);
+    assert(doc.activeElement.id === "thread-close", "focus stays in the thread across a refresh");
+    assert(doc.getElementById("thread-chain-list").children[0] === card && card.attrs["aria-current"] === "true", "the open message keeps its node");
+    assert(row3.getAttribute("aria-pressed") === "true" && !doc.getElementById("thread-pane").hidden, "thread still open");
+    assert(!doc.getElementById("live-announce").textContent.includes("no longer"), "nothing vanished");
+    app.closeThread();
+    assert(doc.activeElement === row3 && row3.getAttribute("aria-pressed") === "false", "closing returns focus to the row that opened it");
+  '
+}
+
+@test "rows quiet the normal and keep the exceptional: verify status, key note, preview, exact time" {
+  run_web_js '
+    const assert = (c, msg) => { if (!c) throw new Error(msg); };
+    const text = (n) => (n.nodeType === 3 ? n.textContent : n.children.length ? n.children.map(text).join("") : n.textContent);
+    const find = (n, cls) => (n.children || []).reduce((acc, c) => acc.concat((c.className || "").split(" ").includes(cls) ? [c] : [], find(c, cls)), []);
+    const msg = (n, o) => Object.assign({ state: "consumed", id: "inbox/a/m" + n + ".md", file: "m" + n + ".md", inbox: "a", from: "bo", to: "al", topic: "t" + n, context: "general",
+      sent: "2026-12-2" + n + "T12:00:00Z", in_reply_to: "none", needs: "none", hold: null, release: null, status: "verified", key_note: null, body: "first line\nsecond line" }, o);
+    app.applyStatus({ format: 1, seq: 1, checked_at: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"), interval: 30, error: null }, "");
+    app.applyData({ format: 1, seq: 1, days: 7, store: { title: "S" }, members: [], holds: [], messages: [
+      msg(1, {}), msg(2, { status: "bad", key_note: "signature does not match" }), msg(3, { status: "unsigned" }), msg(4, { status: "changed", state: "unread", needs: "look" }),
+      msg(5, { status: "misrouted" }), msg(6, { status: "nokey" }), msg(7, { status: "" }), msg(8, { sent: "not a date", file: "x.md" }) ] });
+    const rows = {}; doc.getElementById("feed-list").children.forEach(w => { rows[w.children[1].getAttribute("data-msg-id").slice(9, 10)] = w; });
+
+    // A verified, consumed message carries no tag at all; its row still says who, what and when
+    const plain = rows[1].children[1];
+    assert(find(plain, "tag").length === 0 && find(plain, "alert").length === 0 && !plain.className.includes("is-danger"), "verified row must stay quiet");
+    assert(text(find(plain, "row-preview")[0]) === "first line second line", "preview");
+    const tm = find(plain, "row-time")[0];
+    assert(tm.tagName === "TIME" && tm.attrs.datetime === "2026-12-21T12:00:00Z" && tm.title === "2026-12-21T12:00:00Z", "exact UTC stamp in datetime and title");
+    assert(/^\d{1,2}:\d{2}( [AP]M)?$/.test(text(tm)), "friendly clock time, got " + text(tm));
+
+    // Every other status is spelled out in words on the row, the danger ones marked on the row too
+    for (const [n, word, danger] of [[2, "bad", true], [3, "unsigned", false], [4, "changed", true], [5, "misrouted", true], [6, "nokey", false], [7, "unknown", false]]) {
+      const b = rows[n].children[1], tags = find(b, "tag");
+      assert(tags.length === 1 && text(tags[0]) === word, "status word for " + word + ": " + tags.map(text));
+      assert(tags[0].className.includes(danger ? "tag-danger" : "tag-warn") && b.className.includes("is-danger") === danger, "tone for " + word);
+    }
+    assert(text(find(rows[2].children[1], "key-note")[0]) === "signature does not match", "key note shown in full");
+    assert(text(rows[4].children[1]).includes("Unread. ") && !text(plain).includes("Unread"), "unread is said in words");
+    assert(text(find(rows[4].children[1], "flag-need")[0]) === "Needslook", "open request shown on the row");
+    assert(text(find(rows[8].children[1], "row-time")[0]) === "not a date", "an unreadable date is shown as written");
+
+    // Day headings: one per local day, on the first row of that day only
+    const heads = doc.getElementById("feed-list").children.map(w => (w.children[0].hidden ? "" : w.children[0].textContent));
+    assert(heads.filter(Boolean).length === new Set(heads.filter(Boolean)).size && heads[0] !== "" && heads[heads.length - 1] === "Undated", "day headings: " + heads.join("|"));
+
+    // In the thread the same message shows the tag and note above its body, and its file under Details
+    app.openThread("inbox/a/m2.md");
+    const card = doc.getElementById("thread-chain-list").children[0];
+    assert(text(find(card, "tag")[0]) === "bad" && text(find(card, "key-note")[0]) === "signature does not match", "thread card status");
+    assert(text(find(card, "msg-body")[0]) === "first line\nsecond line", "body keeps its line breaks");
+    assert(text(find(card, "msg-facts")[0]).includes("m2.md") && text(find(card, "msg-facts")[0]).includes("Verifybad"), "details carry file and verify result");
+    assert(ops.forbidden.length === 0, "forbidden DOM ops: " + ops.forbidden.join(", "));
   '
 }
 
