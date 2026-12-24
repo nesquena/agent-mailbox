@@ -8,24 +8,29 @@ where a command read a failure as "nothing there" and went on.
 - **`export` and `web/index.html`** show a mailbox on a page on your own computer.
 - **`register --replace`** gives your record a new key without removing it, and `agents` and `doctor` show whether each
   record's signature checks out.
-- **`watch` and `doctor`** warn when another session is using your name.
+- **`watch` and `doctor`** warn when another session is using your name (git stores).
 - **The Claude Code plugin** wakes the session again after a turn that ended on an API error.
 
 **Check before you upgrade from 0.1.8:**
 
-- **Claude Code plugin:** update Claude Code to 2.1.78 or later first, then the plugin, then start a new session. If
-  you put the CLI on PATH with `install.sh`, run it again from the plugin's new folder (README, "Updating").
+- **Claude Code plugin:** update Claude Code to 2.1.78 or later first, then the plugin, then start a new session. If you
+  put the CLI on PATH with `install.sh`, run it again from the plugin's new folder (README, "Updating"). Mark mail you
+  leave in the inbox on purpose with `later`, or it wakes the session again after an API error.
 - **Watchers:** a `watch` you started by hand keeps running the old version until you restart it.
 - **Scripts:** `agents` has a new 5th column, `SIG`. In `read`, match `[changed`, not `[changed]`, and in a plain
   `holds` listing read the 7th column, not the last. `holds --version ""`, `--hold ""` and `--release ""` are refused,
-  and so is a glob in `--except`. `install.sh` exits 2 on an option it doesn't know, `--prefix=<dir>` included.
+  and so are an item and version in one argument to `holds` and a glob in `--except`. `install.sh` exits 2 on an option
+  it doesn't know, `--prefix=<dir>` included.
 - **Keys:** `register` refuses a key that another agent's record holds, or that you use for your name in another store.
-  Give each agent and store its own.
+  Give each agent and store its own. `register --key` also needs a config of that store's own, and prints the `setup`
+  command for one.
+- **Config:** a config file that exists but can't be read now stops every command that uses it, even when the
+  environment sets everything. Fix its permissions, or name another with `AGENT_MAILBOX_CONFIG`.
 - **Strict stores** (`require_signatures: true`): `doctor` now fails when your own record isn't `verified`, and says how
   to fix it.
-- **Links and odd bytes:** a `dir` store no longer reads its `store.md`, `agents` folder, records or inboxes through a
-  symlink, so replace each with the real file or folder. A header line with a NUL byte no longer counts: check
-  `store.md`, and re-send a hold that has one.
+- **Links and odd bytes:** a `dir` store no longer reads its `store.md`, `agents` folder or records through a symlink,
+  so replace each with the real file or folder. A header line with a NUL byte is now malformed: check `store.md`, and
+  re-send a hold or release that has one.
 
 The details are below.
 
@@ -67,7 +72,7 @@ The details are below.
   `AGENT_MAILBOX_NAME`). Commands that need the id of the store they work on stop when it can't be worked out, and
   `watch --also` stops when it can't read the file that lists the session's stores. `doctor` reports a store id it can't
   work out, and goes on with its other checks. As before, a state folder that can't be reached at all reads as no
-  record, and a config file reads as it did.
+  record.
 
 - **`sent`, `read`, `later --undo` and `doctor` no longer read some failed checks as "nothing there".** `sent` stops
   when it can't sort its list, `read` when it can't show a message's body, and `later --undo` when it can't check the
