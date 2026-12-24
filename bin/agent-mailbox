@@ -715,17 +715,22 @@ need_store() {
   v=$(field protocol "$M/store.md" 2>/dev/null) || die "can't read $(rel "$M/store.md")"
   case "$v" in ''|0*|*[!0-9]*) die "store.md has no valid protocol version" ;; esac
   [ "$v" -le "$PROTOCOL" ] || die "this mailbox uses protocol $v; this client speaks $PROTOCOL (upgrade agent-mailbox)"
+  says_strict || :
 }
 # a store seen requiring signatures stays strict for this reader (pinned like a key), so an edit to store.md can't
-# turn signatures off; `trust --relax` lifts the pin after checking with the store's owner
-require_sigs() {
+# turn signatures off; `trust --relax` lifts the pin after checking with the store's owner.
+# says_strict: 0 when store.md requires signatures, recording that (unless NO_PIN is set). need_store calls it, so every
+# command that opens the store has seen it, whether or not it goes on to ask require_sigs
+says_strict() {
   pin="$STATE/pins/$STORE_ID/.strict"
   rs_v=$(field require_signatures "$M/store.md" all 2>/dev/null) || die "can't read $(rel "$M/store.md")"
-  if [ "$rs_v" = true ]; then
-    # (made in a subshell: a failed redirection on : ends dash, where it should say why)
-    [ -n "$NO_PIN" ] || [ -f "$pin" ] || { mkdir -p "$STATE/pins/$STORE_ID" 2>/dev/null && ( : > "$pin" ) 2>/dev/null; } ||
-      die "can't record that this store requires signatures ($pin): check that the state folder can be written"
-    return 0; fi
+  [ "$rs_v" = true ] || return 1
+  # (made in a subshell: a failed redirection on : ends dash, where it should say why)
+  [ -n "$NO_PIN" ] || [ -f "$pin" ] || { mkdir -p "$STATE/pins/$STORE_ID" 2>/dev/null && ( : > "$pin" ) 2>/dev/null; } ||
+    die "can't record that this store requires signatures ($pin): check that the state folder can be written and searched"
+}
+require_sigs() {
+  says_strict && return 0
   [ -f "$pin" ] || return 1
   warn "store.md no longer requires signatures; still treating this store as strict (after checking with its owner: trust --relax)"
 }
@@ -772,14 +777,18 @@ bad_record_name() { br_r=$(record "$1"); [ -f "$br_r" ] || return 1
 # rekey_hint: what to do about a record whose key isn't the one here. It names no command, since the right one depends
 # on whose record it is and on whether its key was just replaced
 rekey_hint() { printf '%s' "ask your human: if the record is yours, use the config and key you last registered or replaced it with, or give it a new key (JOIN.md's \"Replacing your key\"); if it isn't, pick another name"; }
+# update_hint: what to do about your own record when update can fix it (it signs whatever the record holds by then)
+update_hint() { printf '%s' "check that the record's last change was yours (if not, ask your human), then run 'update' to fix it"; }
+# back_hint: how to make your own record active again, which signs what it holds too
+back_hint() { printf '%s' "if the record's last change was yours, run 'update --status active' to come back; if not, ask your human first"; }
 bad_record_hint() { bh_r=$(record "$1")
   hdr_closed "$bh_r" || { printf "fix it in the store (LF line endings, no NUL byte, a header that opens and closes with '---'), or restore it from the store's history\n"; return 0; }
   bh_k=$(field key "$bh_r"); bh_m=""; [ -z "$bh_k" ] || [ ! -f "$KEY" ] || bh_m=$(own_pub)
   if [ -z "$bh_k" ]; then
     if [ "$(field require_signatures "$M/store.md" 2>/dev/null)" = true ] || [ -f "$STATE/pins/$STORE_ID/.strict" ]; then
       printf 'this store requires signatures and the record has no key; %s\n' "$(rekey_hint)"
-    else printf "run 'update' to fix it\n"; fi
-  elif [ -n "$bh_m" ] && [ "$bh_k" = "$bh_m" ]; then printf "run 'update' to fix it\n"
+    else printf '%s\n' "$(update_hint)"; fi
+  elif [ -n "$bh_m" ] && [ "$bh_k" = "$bh_m" ]; then printf '%s\n' "$(update_hint)"
   elif [ -z "$bh_m" ] && [ -f "$KEY" ]; then
     printf "the record names a key this machine can't confirm as yours (can't read the public half of %s): if it's yours, %s; if not, check with the store's owner\n" "$KEY" "$(pub_fix "run 'update'")"
   else printf "the record names a key this machine can't confirm as yours; %s\n" "$(rekey_hint)"; fi; }
@@ -789,8 +798,8 @@ need_active_me() { active "$ME" && return 0
   bn=$(bad_record_name "$ME") && die "$bn: $(bad_record_hint "$ME")"
   if [ -f "$(record "$ME")" ]; then
     ms=$(field status "$(record "$ME")" | clean "$CAP")
-    [ "$ms" = retired ] && die "'$ME' (you) is retired in this mailbox: run 'update --status active' to come back"
-    die "'$ME' (you) is not active (status: ${ms:-<none>}) in this mailbox: run 'update --status active' to come back"
+    [ "$ms" = retired ] && die "'$ME' (you) is retired in this mailbox: $(back_hint)"
+    die "'$ME' (you) is not active (status: ${ms:-<none>}) in this mailbox: $(back_hint)"
   fi
   die "'$ME' (you) isn't registered in this mailbox: register first (JOIN.md)"; }
 # (names are listed one per line, so a name with a line break in it is skipped. An inbox folder that's there and can't
@@ -1577,7 +1586,7 @@ register|update)
       # nor into another store's config, which would leave this name unable to sign there (one that names no store gets a
       # warning, below)
       [ -z "$(cfg store)" ] || cfg_matches_store ||
-        die "$CONFIG isn't this store's own, so register --key won't write this store's key into it: make one with agent-mailbox --config <new file> setup --store <this store> --adapter $ADAPTER --name $ME --root $(word "$ROOT") --branch $(word "$BRANCH"), then pass that --config on every command for this store"
+        die "$CONFIG isn't this store's own (its store, root, branch or adapter differ), so register --key won't write this store's key into it: make one with agent-mailbox --config <new file> setup --store <this store> --adapter $ADAPTER --name $ME --root $(word "$ROOT") --branch $(word "$BRANCH"), then pass that --config on every command for this store"
       [ -f "$keyfile" ] || die "no such key file $keyfile"
       pub=$(cut -d' ' -f1,2 "$keyfile" 2>/dev/null); KEY="${keyfile%.pub}"
       [ -f "$KEY" ] || die "the private key ${KEY} (beside $keyfile) is missing"
@@ -1753,8 +1762,11 @@ end of $$"}
   [ -z "$unsigned_warn" ] || warn "$unsigned_warn"
   [ -z "$newkey" ] || [ -z "${AGENT_MAILBOX_KEY:-}" ] || (KEY=$AGENT_MAILBOX_KEY; [ "$(own_pub)" = "$pub" ]) ||
     warn "AGENT_MAILBOX_KEY ($AGENT_MAILBOX_KEY) comes before the config's key, so unset it for this store, or mail from here won't be signed with the key registered now"
-  [ -z "$newkey" ] || [ -n "$(cfg store)" ] || ! other_store_key any >/dev/null ||
-    warn "$CONFIG names no store, and '$ME' is in another store on this machine too: use that config for this store only, since it now names this store's key"
+  if [ -n "$newkey" ] && [ -z "$(cfg store)" ] && other_store_key any >/dev/null; then
+    # (cfg reads the config as it was when the command started)
+    old_key=$(cfg key); [ ! -f "$old_key" ] || (KEY=$old_key; [ "$(own_pub)" != "$pub" ]) || old_key=""
+    warn "$CONFIG names no store, and '$ME' is in another store on this machine too: use that config for this store only, since it now names this store's key${old_key:+, instead of $old_key}"
+  fi
   # shellcheck disable=SC2086
   if [ -n "$replace" ]; then cm="replaces key"; else cm="${cmd}s"; fi
   # (said before it's published, so that one published later, by the next command, has said it too)
@@ -1795,7 +1807,7 @@ agents)
     one_name "$1" "$2"
     case "$1" in --human) once "$1"; fh=$2 ;; --env) once "$1"; fe=$2 ;; --group) fg="$fg $2" ;; esac; shift 2
   done
-  load_adapter; ad_sync; need_store
+  NO_PIN=1; load_adapter; ad_sync; need_store
   # (the records folder, and every record file, are checked before anything is printed: a list cut short by an
   # unreadable file or dangling link would read as the whole of it, to a loop over agents --names. A non-file entry at
   # <name>.md — a folder, a FIFO, or a link to either — is skipped with a warning in the listing loop)
@@ -2686,8 +2698,11 @@ export)
       fi
     fi
     xerr=$( ( ex_build ) 2>&1 >/dev/null ); xrc=$?
-    # (a pin that changed meanwhile: which statuses were worked out with which isn't known)
-    ex_reg "$tmpd/s" | cmp -s - "$tmpd/c.reg" || rm -rf "$tmpd/c" "$tmpd/c.reg"
+    # (a pin that changed meanwhile: which statuses were worked out with which isn't known. With no s/, as when the store
+    # can't be reached, none were)
+    [ ! -d "$tmpd/s" ] || ex_reg "$tmpd/s" | cmp -s - "$tmpd/c.reg" || rm -rf "$tmpd/c" "$tmpd/c.reg"
+    # (a build's own files are done with, whole or not: left there, they could be what keeps the disk full)
+    rm -rf "$tmpd/s" "$tmpd/m" "$tmpd/m.sig" "$tmpd/j" "$tmpd/emit" "$tmpd/data" "$tmpd/c.new" "$tmpd"/*.json
     if [ "$xrc" -eq 0 ]; then
       { IFS= read -r seq; IFS= read -r last_tip; IFS= read -r last_sum; } < "$tmpd/meta"; good=1
       last_ok=$now_iso; ex_status "$seq" "$last_ok" "" && return 0; warn "can't write $ex_dir/status.js"; return 1
@@ -2702,6 +2717,9 @@ export)
   # a file larger than the lock's. Without $tmpd, the next step stops and says so)
   ex_room() { while [ -d "$tmpd" ] && ! dd if=/dev/zero of="$tmpd/room" bs=4096 count=1 2>/dev/null; do
       ex_failed "can't write in $STATE (is the disk full?)"; ex_sleep; done; rm -f "$tmpd/room"; }
+  # (the disk can fill while the lock waits for another command's, too. Without $tmpd, the state folder may be gone:
+  # stop)
+  ad_full() { [ -d "$tmpd" ] || die "$1"; ex_failed "$1"; ex_sleep; ex_room; }
   if [ -z "$wsec" ]; then ex_step || exit 1; exit 0; fi
   # (another export of this store can hold its copy for minutes; this one waits, and status.js shows it's behind)
   AGENT_MAILBOX_LOCK_WAIT=${AGENT_MAILBOX_LOCK_WAIT:-99999}
@@ -2726,7 +2744,7 @@ doctor)
   sok=""
   if [ -n "$STORE" ]; then
     # (another command working in this name's copy of the store is waited for a few seconds, then said to be busy)
-    if derr=$( ( AGENT_MAILBOX_LOCK_WAIT=5; export AGENT_MAILBOX_LOCK_WAIT; load_adapter && ad_sync && need_store ) 2>&1 >/dev/null )
+    if derr=$( ( AGENT_MAILBOX_LOCK_WAIT=5; export AGENT_MAILBOX_LOCK_WAIT; NO_PIN=1; load_adapter && ad_sync && need_store ) 2>&1 >/dev/null )
     then echo "ok   the store is reachable and initialized"; sok=1
       # what the sync said on the way (a lost init dropped, earlier commits published) is shown, not swallowed
       [ -z "$derr" ] || printf '%s\n' "$derr" | LC_ALL=C sed -n 's/^agent-mailbox: /warn /p'
@@ -2767,12 +2785,12 @@ doctor)
       printf 'FAIL %s is registered and active: %s is a symlink in the store; replace it with the file or folder it points to%s\n' "$ME" "$dl" "$or"; ok=1 ;;
     (unread) echo "FAIL $ME is registered and active: its record ($ROOT/agents/$ME.md) can't be read here: check its permissions and its folder's"; ok=1 ;;
     (badname:*) printf 'FAIL %s is registered and active: %s\n' "$ME" "${dstat#badname:}"; ok=1 ;;
-    (status:mine:*) printf 'FAIL %s is registered and active: not active (status: %s); run update --status active to come back\n' "$ME" "${dstat#status:mine:}"; ok=1 ;;
-    (status:other:*) printf "FAIL %s is registered and active: not active (status: %s); it's another agent's name here (its key isn't yours); pick another name\n" "$ME" "${dstat#status:other:}"; ok=1 ;;
+    (status:mine:*) printf 'FAIL %s is registered and active: not active (status: %s): %s\n' "$ME" "${dstat#status:mine:}" "$(back_hint)"; ok=1 ;;
+    (status:other:*) printf "FAIL %s is registered and active: not active (status: %s), and its key isn't the one at %s; %s\n" "$ME" "${dstat#status:other:}" "$KEY" "$(rekey_hint)"; ok=1 ;;
     (status:nopub:*) printf "FAIL %s is registered and active: not active (status: %s): if it's yours, %s; if not, pick another name\n" "$ME" "${dstat#status:nopub:}" "$(pub_fix "run update --status active")"; ok=1 ;;
     (status:*) printf "FAIL %s is registered and active: not active (status: %s): if it's yours, run update --status active to come back; if not, pick another name\n" "$ME" "${dstat#status:retired:}"; ok=1 ;;
-    (mine) echo "FAIL $ME is registered and active: it's retired here; run update --status active to come back"; ok=1 ;;
-    (other) echo "FAIL $ME is registered and active: it's another agent's retired name here (its key isn't yours); pick another name"; ok=1 ;;
+    (mine) echo "FAIL $ME is registered and active: it's retired here: $(back_hint)"; ok=1 ;;
+    (other) printf "FAIL %s is registered and active: it's retired here, and its key isn't the one at %s; %s\n" "$ME" "$KEY" "$(rekey_hint)"; ok=1 ;;
     (retired) echo "FAIL $ME is registered and active: it's retired here: if it's yours, run update --status active to come back; if not, pick another name"; ok=1 ;;
     (nopub) printf "FAIL %s is registered and active: it's retired here: if it's yours, %s; if not, pick another name\n" "$ME" "$(pub_fix "run update --status active")"; ok=1 ;;
     (*) echo "FAIL $ME is registered and active: run register"; ok=1 ;;
@@ -2813,7 +2831,7 @@ doctor)
     while IFS=' ' read -r dr_n dr_st dr_s dr_k dr_o; do
       [ -n "$dr_n" ] || continue
       if [ "$dr_n" = "$ME" ]; then
-        dr_do=$(rekey_hint); [ "$dr_k" != mine ] || dr_do="run update to fix it"
+        dr_do=$(rekey_hint); [ "$dr_k" != mine ] || dr_do=$(update_hint)
         case "$dr_s" in
           (verified) if [ "$dr_k" != other ]; then echo "ok   $dr_n's record signature is verified"
             elif [ "$dr_st" = 1 ]; then echo "FAIL $dr_n's record names a key that isn't the one at $KEY ($dr_do)"; ok=1

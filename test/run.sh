@@ -8228,7 +8228,7 @@ expect "a retired name with an empty inbox still lists no mail" 3 "no mail for h
 expect "and doctor tells it the same, not to register" 1 "FAIL h2 is registered and active: it's retired here: if it's yours, run update --status active to come back; if not, pick another name" \
   env HOME="$W/home-h2" "$SH" "$CLI" doctor
 # a newcomer who picked that retired name is told it may not be theirs; with a key of its own that isn't the record's,
-# that it isn't
+# that the keys differ, which a replaced key does too
 as h2b setup --store "$T/store" --adapter dir --name h2 >/dev/null
 expect "a newcomer under a retired name isn't simply told to take it back" 1 "it's retired here: if it's yours.*if not, pick another name" \
   env HOME="$W/home-h2b" "$SH" "$CLI" doctor
@@ -8238,10 +8238,10 @@ if [ -n "$SSH" ]; then
   hk=$(cut -d' ' -f1,2 "$W/home-h2b/.config/agent-mailbox/keys/h2.pub")
   ssh-keygen -q -t ed25519 -N '' -f "$T/h2-other"; ok_k=$(cut -d' ' -f1,2 "$T/h2-other.pub")
   tamper_dir "sed -i.bak 's|^key: .*|key: $ok_k|' mailbox/agents/h2.md && rm -f mailbox/agents/h2.md.bak"
-  expect "and one whose key isn't the record's is told it's another agent's" 1 "another agent's retired name here.*pick another name" \
+  expect "and one whose key isn't the record's is told so, and to ask whose it is" 1 "it's retired here, and its key isn't the one at .*/h2; ask your human: if the record is yours, use .*; if it isn't, pick another name" \
     env HOME="$W/home-h2b" "$SH" "$CLI" doctor
   tamper_dir "sed -i.bak 's|^key: .*|key: $hk|' mailbox/agents/h2.md && rm -f mailbox/agents/h2.md.bak"
-  expect "and one whose key is the record's is told to come back" 1 "it's retired here; run update --status active to come back" \
+  expect "and one whose key is the record's is told how to come back, and to check first" 1 "it's retired here: if the record's last change was yours, run 'update --status active' to come back; if not, ask your human first" \
     env HOME="$W/home-h2b" "$SH" "$CLI" doctor
   tamper_dir "sed -i.bak 's|^key: .*|key: |' mailbox/agents/h2.md && rm -f mailbox/agents/h2.md.bak"
 else sk "doctor tells a retired name apart by key (no ssh-keygen -Y)"; fi
@@ -10774,7 +10774,7 @@ grep -qx 'status: paused' "$T/store/mailbox/agents/fs1.md" && grep -qx 'about: k
 expect "update with explicit unknown --status is still refused" 1 "status is active or retired" as fs1 update --status paused
 expect "update with explicit empty --status keeps a future status" 0 "^update: fs1 \(paused\)" as fs1 update --status ""
 expect "update with explicit empty --status keeps active" 0 "^update: fs2 \(active\)" as fs2 update --status ""
-expect "send as agent with future status says not active (status: paused)" 1 "not active \(status: paused\)" \
+expect "send as agent with future status says not active (status: paused), and to check first" 1 "not active \(status: paused\) in this mailbox: if the record's last change was yours, run 'update --status active' to come back" \
   sh -c "printf 'hi\n' | HOME='$W/home-fs1' XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= '$SH' '$CLI' send fs2 hi -"
 expect "watch as agent with future status says not active (status: paused)" 1 "not active \(status: paused\)" \
   as fs1 watch 1 1
@@ -10785,7 +10785,7 @@ expect "send to agent with future status refuses" 1 "'fs1' isn't an active agent
 expect "update --status active restores an agent from a future status" 0 "^update: fs1 \(active\)" as fs1 update --status active
 expect "doctor passes once restored to active" 0 "^ok   fs1 is registered and active$" as fs1 doctor
 as fs1 update --status retired >/dev/null
-expect "retired keeps existing wording in need_active_me" 1 "'fs1' \(you\) is retired in this mailbox" as fs1 watch 1 1
+expect "a retired agent is told how to come back, and to check first" 1 "'fs1' \(you\) is retired in this mailbox: if the record's last change was yours, run 'update --status active' to come back; if not, ask your human first" as fs1 watch 1 1
 expect "retired keeps existing wording in doctor" 1 "it's retired here" as fs1 doctor
 # a kept status is printed escaped by update, watch and doctor (a store writer can put any bytes in a record)
 awk '/^status:/ { printf "status: pa\033[31mused\n"; next } { print }' "$T/store/mailbox/agents/fs1.md" > "$T/fs1.e" &&
@@ -10816,7 +10816,7 @@ if [ -n "$SSH" ]; then
   as fs4 register --kind t --about init >/dev/null
   sed 's/^status: active$/status: paused/' "$T/store/mailbox/agents/fs3.md" > "$T/fs3.p" && mv "$T/fs3.p" "$T/store/mailbox/agents/fs3.md"
   expect "doctor with unknown status and own key tells owner to run update --status active" 1 \
-    "not active \(status: paused\); run update --status active to come back" as fs3 doctor
+    "not active \(status: paused\): if the record's last change was yours, run 'update --status active' to come back; if not, ask your human first" as fs3 doctor
   ssh-keygen -q -t ed25519 -N secret -f "$T/ppkey" >/dev/null 2>&1 && rm -f "$T/ppkey.pub"
   expect "doctor with unknown status and passphrase key missing .pub tells owner to restore .pub" 1 \
     "not active \(status: paused\): if it's yours, restore your key's .pub with: ssh-keygen -y -f '.*ppkey' > '.*ppkey\.pub' \(then run update --status active\); if not" \
@@ -10839,8 +10839,8 @@ if [ -n "$SSH" ]; then
       AGENT_MAILBOX_KEY="$T/ppkey" "$SH" "$CLI" update --about x; fi
   rm -f "$T/ppkey.pub"
   sed 's/^status: retired$/status: paused/' "$T/store/mailbox/agents/fs3.md" > "$T/fs3.p" && mv "$T/fs3.p" "$T/store/mailbox/agents/fs3.md"
-  expect "doctor with unknown status and another key says pick another name" 1 \
-    "not active \(status: paused\); it's another agent's name here \(its key isn't yours\); pick another name" \
+  expect "doctor with unknown status and another key says so, and to ask whose it is" 1 \
+    "not active \(status: paused\), and its key isn't the one at .*; ask your human: if the record is yours, use .*; if it isn't, pick another name" \
     env HOME="$W/home-fs4" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
       AGENT_MAILBOX_KEY="$W/home-fs4/.config/agent-mailbox/keys/fs4" "$SH" "$CLI" --as fs3 doctor
 else sk "doctor unknown-status key-aware hints (needs ssh-keygen -Y)"; fi
@@ -10939,7 +10939,7 @@ if [ -n "$SSH" ]; then
   # bad_record_hint: own key suggests update, another agent's key refuses update, passphrase key missing .pub says restore .pub
   cp "$T/store/mailbox/agents/rx.md" "$T/rx.korig"
   sed 's/^name: rx$/name: ry/' "$T/rx.korig" > "$T/store/mailbox/agents/rx.md"
-  expect "doctor suggests update when mismatched record names this machine's key" 1 "agents/rx\.md names ry, not rx: run 'update' to fix it" as rx doctor
+  expect "doctor suggests update when mismatched record names this machine's key" 1 "agents/rx\.md names ry, not rx: check that the record's last change was yours .*, then run 'update' to fix it" as rx doctor
   expect "doctor refuses update when mismatched record names another agent's key" 1 "agents/rx\.md names ry, not rx: the record names a key this machine can't confirm as yours" \
     env HOME="$W/home-ry" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
       AGENT_MAILBOX_KEY="$W/home-ry/.config/agent-mailbox/keys/ry" "$SH" "$CLI" --as rx doctor
@@ -10956,7 +10956,7 @@ fi
 as rxk setup --store "$T/store" --adapter dir --name rxk >/dev/null
 as rxk register --kind t --about rxk --no-key >/dev/null
 sed 's/^name: rxk$/name: ry/' "$T/store/mailbox/agents/rxk.md" > "$T/rxk.bad" && mv "$T/rxk.bad" "$T/store/mailbox/agents/rxk.md"
-expect "doctor suggests update for keyless mismatched record on non-strict store" 1 "agents/rxk\.md names ry, not rxk: run 'update' to fix it" as rxk doctor
+expect "doctor suggests update for keyless mismatched record on non-strict store" 1 "agents/rxk\.md names ry, not rxk: check that the record's last change was yours .*, then run 'update' to fix it" as rxk doctor
 TS="$W/rec-name-strict"; mkdir -p "$TS"
 as rxs setup --store "$TS/store" --adapter dir --name rxs >/dev/null
 as rxs init --require-signatures >/dev/null
@@ -12996,7 +12996,10 @@ else
   chmod 755 "$I/ub"
   [ -f "$I/ub/$f" ] && [ "$(ls "$I/ua" 2>/dev/null | wc -l)" = "$n0" ] &&
     ok "and neither sends nor drops the message" || no "555 inbox sent or dropped the message" "$(ls "$I/ua"; ls "$I/ub")"
-  # keep_pin with the store's pins folder unsearchable (0600) prints only its own error, no raw rm noise
+  # keep_pin with the store's pins folder unsearchable (0600) prints only its own error, no raw rm noise (with the store
+  # not requiring signatures: one that does stops the command first, as the next check says)
+  cp "$T/store/mailbox/store.md" "$T/store.md.kept"
+  sed 's/^require_signatures: true/require_signatures: false/' "$T/store.md.kept" > "$T/store/mailbox/store.md"
   pdir_ub=$(ls -d "$W/home-ub/.local/state/agent-mailbox/pins/"* 2>/dev/null | head -n 1)
   rm -f "$pdir_ub/ua"
   chmod 0600 "$pdir_ub"
@@ -13007,6 +13010,14 @@ else
     ! printf '%s\n' "$out" | grep -Eq "rm:|Permission denied" &&
     ok "keep_pin with an unsearchable pins folder (0600) prints only its own error, no raw rm noise" ||
     no "keep_pin with 0600 pins folder leaked raw rm output or wrong message/exit (exit $rc)" "$out"
+  cat "$T/store.md.kept" > "$T/store/mailbox/store.md"; chmod 0600 "$pdir_ub"
+  bad=""; for c in list read sent "later $f" "verify $f" "consume $f" "watch 1 5"; do
+    out=$(as ub $c 2>&1); rc=$?
+    case "$rc $out" in ("1 agent-mailbox: can't record that this store requires signatures ("*"): check that the state folder can be written and searched") ;;
+      (*) bad="$bad${bad:+; }$c (exit $rc): $out" ;; esac; done
+  chmod 700 "$pdir_ub"
+  [ -z "$bad" ] && [ -f "$I/ub/$f" ] && ok "and with a store that requires signatures, every mail command stops, saying it can't record that" ||
+    no "a mail command went on in a store that requires signatures, with a 0600 pins folder" "$bad"
   as ub verify "$f" >/dev/null 2>&1
   # a config that can't be read stops the command, naming the file, rather than reading as one with nothing set
   chmod 000 "$W/home-ub/.config/agent-mailbox/config"
