@@ -1,0 +1,52 @@
+#!/usr/bin/env bats
+# What a git store's failed push left saved, once the store has changed: whether the next command publishes it.
+
+load helpers
+
+setup() {
+  T=$(workdir)/$BATS_TEST_NUMBER; mkdir -p "$T"; git init -q --bare "$T/s.git"
+  git --git-dir="$T/s.git" symbolic-ref HEAD refs/heads/main
+  for a in al bo; do as $a setup --store "$T/s.git" --adapter git --name $a >/dev/null; done
+  as al init >/dev/null
+  for a in al bo; do as $a register --kind t --about t --no-key >/dev/null; done
+  # the store refuses one push, so al's message is saved but not published
+  printf '#!/bin/sh\nexit 1\n' > "$T/s.git/hooks/pre-receive"; chmod +x "$T/s.git/hooks/pre-receive"
+  echo hi > "$T/m"
+  expect 4 "written locally, not published" as al send bo held "$T/m"
+  rm "$T/s.git/hooks/pre-receive"
+}
+as() { mkdir -p "$T/h-$1"; HOME="$T/h-$1" "$SH" "$CLI" "${@:2}"; }
+waiting() { git --git-dir="$T/s.git" ls-tree -r --name-only main mailbox/inbox/bo; }
+# protocol <version>: rewrite store.md's protocol in the store, as another client would
+protocol() {
+  local e="$T/edit"
+  [ -d "$e" ] || git clone -q "$T/s.git" "$e"
+  git -C "$e" pull -q; sed "s/^protocol: .*/protocol: $1/" "$e/mailbox/store.md" > "$T/new.md"; cp "$T/new.md" "$e/mailbox/store.md"
+  git -C "$e" -c user.name=x -c user.email=x@example.invalid commit -qam "protocol $1"; git -C "$e" push -q origin HEAD:main
+}
+
+@test "nothing saved is published to a store that moved to a newer protocol" {
+  protocol 2
+  before=$(git --git-dir="$T/s.git" rev-parse main)
+  for c in agents list send; do
+    case $c in (send) run as al send bo another "$T/m" ;; (*) run as al "$c" ;; esac
+    [ "$status" -eq 1 ] || { printf '%s: exit %s\n%s\n' "$c" "$status" "$output" >&2; return 1; }
+    printf '%s\n' "$output" | grep -q "this mailbox uses protocol 2; this client speaks 1"
+    if printf '%s\n' "$output" | grep -q "publishing"; then printf '%s published\n%s\n' "$c" "$output" >&2; return 1; fi
+  done
+  [ "$(git --git-dir="$T/s.git" rev-parse main)" = "$before" ]
+}
+
+@test "and it's still there to publish once the client speaks the store's protocol" {
+  protocol 2
+  expect 1 "this mailbox uses protocol 2" as al agents
+  protocol 1
+  expect 0 "publishing 1 commit\(s\) left from an earlier command" as al agents
+  waiting | grep -q -- "-al-held\.md$"
+}
+
+@test "a saved message goes out though its recipient retired, and sent lists it" {
+  as bo update --status retired >/dev/null
+  expect 0 "publishing 1 commit\(s\) left from an earlier command" as al agents
+  expect 0 "-al-held\.md to bo" as al sent
+}

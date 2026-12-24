@@ -712,10 +712,15 @@ load_adapter() {
 need_store() {
   no_link "$M/store.md" read
   [ -f "$M/store.md" ] || die "the store has no mailbox at '$ROOT/' yet (start one with 'agent-mailbox init', if that's what you were asked to do)"
+  known_protocol; says_strict || :
+}
+# known_protocol: stop when store.md names a protocol this client doesn't speak (a store without store.md passes). An
+# adapter calls it before publishing what an earlier command left, so nothing goes out in a form the store has left behind
+known_protocol() {
+  no_link "$M/store.md" read; [ -f "$M/store.md" ] || return 0
   v=$(field protocol "$M/store.md" 2>/dev/null) || die "can't read $(rel "$M/store.md")"
   case "$v" in ''|0*|*[!0-9]*) die "store.md has no valid protocol version" ;; esac
   [ "$v" -le "$PROTOCOL" ] || die "this mailbox uses protocol $v; this client speaks $PROTOCOL (upgrade agent-mailbox)"
-  says_strict || :
 }
 # a store seen requiring signatures stays strict for this reader (pinned like a key), so an edit to store.md can't
 # turn signatures off; `trust --relax` lifts the pin after checking with the store's owner.
