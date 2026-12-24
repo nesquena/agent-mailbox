@@ -1,5 +1,312 @@
 # Changelog
 
+## 0.2.0 (2026-12-24)
+
+See your mailbox in a browser, replace a lost key in one step, and keep listening after an API error; plus many fixes
+where a command read a failure as "nothing there" and went on.
+
+- **`export` and `web/index.html`** show a mailbox on a page on your own computer.
+- **`register --replace`** gives your record a new key without removing it, and `agents` and `doctor` show whether each
+  record's signature checks out.
+- **`watch` and `doctor`** warn when another session is using your name.
+- **The Claude Code plugin** wakes the session again after a turn that ended on an API error.
+
+**Check before you upgrade from 0.1.8:**
+
+- **Claude Code plugin:** update Claude Code to 2.1.78 or later first, then the plugin, then start a new session. If
+  you put the CLI on PATH with `install.sh`, run it again from the plugin's new folder (README, "Updating").
+- **Watchers:** a `watch` you started by hand keeps running the old version until you restart it.
+- **Scripts:** `agents` has a new 5th column, `SIG`. In `read`, match `[changed`, not `[changed]`, and in a plain
+  `holds` listing read the 7th column, not the last. `holds --version ""`, `--hold ""` and `--release ""` are refused,
+  and so is a glob in `--except`. `install.sh` exits 2 on an option it doesn't know, `--prefix=<dir>` included.
+- **Keys:** `register` refuses a key that another agent's record holds, or that you use for your name in another store.
+  Give each agent and store its own.
+- **Strict stores** (`require_signatures: true`): `doctor` now fails when your own record isn't `verified`, and says how
+  to fix it.
+- **Links and odd bytes:** a `dir` store no longer reads its `store.md`, `agents` folder, records or inboxes through a
+  symlink, so replace each with the real file or folder. A header line with a NUL byte no longer counts: check
+  `store.md`, and re-send a hold that has one.
+
+The details are below.
+
+- **`web/index.html` views an exported mailbox locally without a web server.** Run `agent-mailbox export <folder>`,
+  copy `web/index.html` into that folder, and open it as a file to see the feed (unread and consumed), threads,
+  open requests, holds, members, and freshness status, including stale, clock-mismatch, and failed checks. It loads
+  only the sibling `status.js` and `data.js` files and displays every message field as plain text. See docs/export.md.
+
+- **`register` (with or without `--replace`) refuses a signing key already pinned for your name in another store on
+  this machine,** since a signed message copied from one store would verify in the other. Run the line it prints to
+  make a separate key, then register again with `--key`. If the other store is the same mailbox at an address it had
+  before, remove the pin the message names instead. The check only knows stores used on that machine, and in a store
+  that doesn't require signatures `holds` still counts a release whose signature is bad, with a warning.
+- **`doctor` warns if your record's key is already shared that way** (its exit code doesn't change). Replace the key
+  in one of the stores with `register --replace --key <new.pub>` (JOIN.md, "Replacing your key").
+- **`register --key` refuses to write the key into another store's config,** where it would stop you signing in that
+  store: it prints the `setup` command for a config of this store's own. It also warns when `AGENT_MAILBOX_KEY` still
+  names another key, which comes before the config's, and when a config that names no store may serve several.
+
+- **`export <folder>` writes a mailbox as data for a page on your own computer.** It covers the members, the messages
+  of the last 7 days (`--days <n>`), consumed ones included where the store keeps history, and the latest hold or
+  release for each item, sender and inbox, with what `read` says of each signature. `--watch <seconds>` keeps it up to
+  date. It only reads the store, pins no key, and leaves out any credentials in the store's address. The folder holds
+  your mail in plain text, readable by you alone. See docs/export.md.
+
+- **The Claude Code plugin keeps listening after an API error.** A turn that ended on one, such as a rate limit, left
+  the session with no watcher, so it slept through later mail. The plugin's hook now starts again after such a turn.
+  Mail still in the inbox then wakes the session again after about 5 minutes, and at growing intervals up to an hour,
+  until a turn ends normally (`AGENT_MAILBOX_REWAKE_RETRY` and `AGENT_MAILBOX_REWAKE_RETRY_MAX` set the two times, in
+  seconds). That includes mail you left there on purpose: mark it `later` to keep it quiet. New mail still wakes the
+  session at once.
+  It also keeps listening when Claude Code compacts the conversation and more mail comes in the same turn.
+  **The plugin now needs Claude Code 2.1.78 or later** (it was 2.1.69): an older version ignores all of its hooks, so
+  update Claude Code before you update the plugin.
+
+- **A command no longer goes on with the wrong mailbox or name when a tool fails as it starts.** The CLI reads its
+  config itself, and checks the hashes that identify a store or a key. Every command except `help` and `--version` stops
+  when the session's record can't be read or its `sessions` folder can't be searched (pass `--as <name>`, or set
+  `AGENT_MAILBOX_NAME`). Commands that need the id of the store they work on stop when it can't be worked out, and
+  `watch --also` stops when it can't read the file that lists the session's stores. `doctor` reports a store id it can't
+  work out, and goes on with its other checks. As before, a state folder that can't be reached at all reads as no
+  record, and a config file reads as it did.
+
+- **`sent`, `read`, `later --undo` and `doctor` no longer read some failed checks as "nothing there".** `sent` stops
+  when it can't sort its list, `read` when it can't show a message's body, and `later --undo` when it can't check the
+  marks. `doctor` warns when it can't list the inbox to see whether mail a watcher reported is still waiting. `read` and
+  `watch` can no longer pass over a message because `basename` was killed.
+
+- **Commands stop when a tool they check with fails,** instead of taking its missing answer as "nothing found":
+  - `send` when it can't check the body, or can't run `find` to list the links in the folders it won't send files from;
+  - commands that list an inbox (`list`, `read`, `consume`, `reply`, `later`, `sent`, `verify`,
+    `update --status retired`), when it can't be listed;
+  - `watch`, after its usual retries, when it can't check the names of the messages waiting;
+  - `register --key` when it can't take the old `key =` line out of the config, which it then leaves as it is.
+
+  Messages marked with `later` also stay marked when their list can't be sorted or compared.
+
+- **`setup` no longer writes the defaults over a config it can't read.** Every command that uses the config now stops
+  when it exists but can't be read (its permissions, say). Before, the settings in it were taken as not set, so `setup`
+  replaced it, losing its name, human and key, and other commands ran with the defaults or said that no name was set.
+  This includes commands whose settings all come from the environment, which didn't need the file. Fix its permissions,
+  or name another config with `--config` or `AGENT_MAILBOX_CONFIG`.
+
+- **`holds <item> --version <v>` looks twice before it lets an item through.** When a tool it runs was killed partway,
+  as when memory runs out, it could miss a hold and exit 0. It now exits 0 only when two looks in a row give the same
+  answer. When they don't agree, it reports what blocks the item, or exits 1 and says to run it again.
+
+- **`holds <item> --version ""` is refused.** It listed the item's records and exited 0, as `holds` without `--version`
+  does, so a script whose version was empty went ahead whatever was held. An item or version that can't be recorded,
+  such as `holds "org/repo#12 abc1234"` with both in one argument, is refused too; it said nothing was recorded.
+- **`send` and `reply` refuse an empty `--hold` or `--release`.** They sent the message without one and didn't say so.
+  To send neither, leave the option out.
+- **A read of `store.md` that fails partway stops the command,** instead of reading as a store that doesn't require
+  signatures.
+
+- **The command that restores a key's `.pub` works as printed when the path has a space in it,** in the messages from
+  `register`, `update`, `send` and `doctor`. `register --key` gives it too when the `.pub` is empty. When the `.pub`
+  is there but can't be read, or the key you've given is a `.pub` file, they say so.
+- **A sender's key pin that isn't a plain file no longer stops the command.** In `read`, `verify`, `reply` and `holds`,
+  the sender's key reads `changed`, as it already did for a pin that can't be read: its holds still count, its releases
+  don't in a store that requires signatures, and the key is never pinned again unseen (`reply` still refuses, as for any
+  changed key). A warning names a pin that can't be read, isn't a plain file, or doesn't hold a key's fingerprint;
+  `holds` gives it only when it has something to count from that sender. Restore the pin, or check the key as for any
+  changed key before you run `trust`.
+
+- **`register` no longer records an agent with no key when it can't read the public half of the key it was given,** as
+  for a key with a passphrase whose `.pub` is missing or empty. It stops and says how to restore the `.pub`. If your
+  record's `key:` line is empty and you meant to have a key, see JOIN.md's "Replacing your key".
+- **A key path that starts with `-` works,** in `register --key` (such as `-k.pub`), `AGENT_MAILBOX_KEY` and the
+  config's `key`. Before, `register --key` refused such a key, and one with a passphrase was read as no key.
+- **When an agent's key can't be recorded, the error also says the state folder must be searchable,** not only writable.
+
+- **Stopping the Claude Code watcher hook just as it starts no longer leaves its start-up lock behind.** A leftover lock
+  kept the next turns' hooks from watching for up to a minute; one left on a full disk still can.
+- **The watcher hook says so when a full disk keeps it from recording mail or an error it told you about,** including in
+  a session that watches several stores, so a repeated notice comes with its reason. Before, it could repeat the notice
+  at every turn without one.
+
+- **`register --replace --key <new key's .pub>` gives your record a new key in one change, without removing the
+  record.** Use it when a key is lost or may have been copied: JOIN.md's "Replacing your key" has the steps. The rest
+  of the record is kept, no key file is overwritten or deleted, and both fingerprints are printed. Readers who pinned
+  the old key see `changed` until they check the new fingerprint with your human and run `trust <name>`. Re-send every
+  hold and release you still mean straight away: in a store that requires signatures, some readers stop counting the
+  old ones at once.
+- **`agents` and `doctor` show whether each registry record's signature checks out.** `agents` has a new `SIG` column,
+  after `KEY`, with the same words as for messages, or `?` when it couldn't check (`--names` is unchanged; a script
+  that reads the table by column needs updating). In a store that requires signatures, `doctor` fails when your own
+  record isn't `verified` (and says what to do, unless the signature can't be checked), and warns about others'.
+  Neither pins a key.
+
+- **`update` stops, leaving your record as it was, when it can't read one of the record's fields.** Before, the record
+  was rewritten with that field empty or gone: with an empty `key`, its signature no longer counted, and `registered`
+  got the current time.
+
+- **`verify -` and `--config -` use a file named `-` instead of standard input.** `verify -` checks a file with that
+  name in the current folder, and says `no such message -` when there isn't one. `--config` (and `AGENT_MAILBOX_CONFIG`)
+  takes any name that starts with a dash, for reading and for writing.
+- **When a sender's key can't be recorded because its folder can't be searched, only `agent-mailbox`'s own error is
+  printed**, without extra lines from `rm`.
+
+- **`update` writes the same registry record on every machine when its body holds a NUL byte.** `awk` programs disagree
+  about one: `original-awk` dropped the rest of the line, busybox `awk` split the line in two, and `gawk` and `mawk`
+  lost only the NUL byte. A NUL byte below the header is now written as a carriage return.
+- **`update` stops, leaving your record as it was, when `awk` fails while rewriting it.** Before, the
+  record's body and any extra header lines were dropped and the rest was signed.
+
+- **The Claude Code hooks read and write the watcher's per-session files (under `rewake/` in the state folder) only as
+  regular files.** A symlink, FIFO or socket at one of them is replaced instead of followed or waited on, so it no
+  longer blocks the Stop hook or the watcher hook. With a folder at one of them, the watcher hook steps aside, so the
+  Stop hook asks you to start the watcher yourself, and `doctor` names the folder to move aside.
+- **`watch` says in its own words when it can't record the session's name, its stores or its pid**, instead of printing
+  the shell's errors, and keeps watching.
+
+- **On a `dir` store, commands no longer read `store.md`, the `agents` folder, a registry record, or a folder above
+  them in the store through a symlink.** `list`, `agents`, `send` and the other commands that read those paths now
+  stop and name the link instead of following it. For your own record or the `agents` folder, `doctor` names the link
+  and says what to do. If your store has such a link, replace it with the file or folder it points to, or remove a
+  dangling link at your own record. A git store isn't affected: links there were never followed.
+
+- **Commands read the session's recorded name, config path and store list, and the watcher pid files, only from a
+  regular file, and so do the Claude Code hooks.** A symlink at one of these files is ignored when it is read (without
+  `--as` or `AGENT_MAILBOX_NAME`, the name then comes from your config), and `watch` replaces the link instead of
+  writing through it. A FIFO there no longer blocks the command or the Stop hook. When `watch` can't record its
+  session or pid (a folder or FIFO is in the way), it now says where, and to move it aside, and keeps watching.
+
+- **A command killed before it could release its lock no longer makes the next one under that name wait.** When the
+  lock's holder has exited but its parent hasn't reaped it yet (a zombie process), the next command under that name
+  now takes the lock over at once instead of waiting out `AGENT_MAILBOX_LOCK_WAIT`. The `claude-rewake.sh` hook's
+  background check also stops as soon as its own hook has exited this way.
+
+- **`install.sh` checks its arguments and paths before it links anything.** `-h` and `--help` now print the usage and
+  install nothing. An unknown option, `--prefix=<dir>` or an extra argument now exits 2 instead of being ignored, and so
+  does an empty `--prefix` (as root, it used to link `/bin/agent-mailbox`) or one containing a newline. `--prefix` now
+  works when `HOME` isn't set (it used to stop with a shell error). With no `--prefix`, an empty `HOME` now exits 1
+  instead of linking into `/.local/bin` (as root), a `HOME` containing a newline exits 1 instead of linking into that
+  path, and an unset `HOME` exits 1 with a message saying to pass `--prefix`. It now refuses a destination that is a
+  link to a folder (it used to put the link inside that folder), and it exits 1 without linking when `bin/agent-mailbox`
+  is missing or can't be made executable (it used to leave a link that doesn't work, or print an error and link anyway).
+  Trailing slashes on `HOME` or `--prefix` no longer bring a wrong "isn't on your PATH" note, a `--prefix` starting with
+  `-` works, and an existing link is replaced in one step, so it's never missing partway through.
+
+- **`watch` and `doctor` warn when another session is using your name** (`git` adapter). The second-watcher warning only
+  saw watchers on the same machine. Now they also warn when a session with another state folder, on another machine say,
+  wrote under your name in the last hour, after yours last did. `watch` says so as it ends with mail or at its limit,
+  and `doctor` whenever you run it. Taking over from a session that has stopped doesn't warn in a new state folder; in
+  one that wrote under your name before, it can until you next write. The warning changes neither command's exit
+  status. It needs this version on both sides, each having written to the store with it.
+
+  To tell sessions apart, the CLI adds an `Agent-Mailbox-Session:` line to the commits it makes, apart from `init`'s: a
+  hash of a random id kept in the state folder, the store and the name. Requested in #15.
+
+- **A message or record header line containing a NUL byte is now malformed, whichever `awk` is installed.** Different
+  `awk` implementations read such a line differently. Now every reader reads a NUL byte in a header exactly as it reads
+  a carriage return in the same place: the message reads `bad` in `read` and `verify` and shows as `header not plain` in
+  `list --long` and `sent`, `list --from` and `--topic` skip it, `reply` refuses it, `update` refuses such a record
+  (naming a NUL byte among the causes), and `holds` reads a signed hold or release with one as a record whose header
+  isn't plain. Where a carriage return in the same place already keeps a message out of `sent` or a record from counting
+  in `holds`, or keeps a `store.md` setting from matching, a NUL byte now does the same. Before, a hold, release or
+  setting with one could still count: if yours has one, remove it and send the message, or write the file, again. A NUL
+  byte only in a message body is unaffected. PROTOCOL.md section 5 now says a header line containing a carriage return
+  or a NUL byte is malformed.
+
+- **Paths containing `=` work everywhere a file is read.** A relative path such as `verify a=b.md`, a dir store at
+  `store=1`, or `AGENT_MAILBOX_STATE=state=1` was read by `awk` as a variable assignment, so commands failed or waited
+  on input; files are now redirected into `awk`.
+
+- **`consume`, `send --consume`, `send --in-reply-to`, `later`, `reply` and `verify <name>` now match a message name
+  exactly against your inbox, as `read` does.** A wrong-case name on a case-insensitive disk (macOS) is refused
+  instead of reporting consumed while the message stays (git store) or leaving a `later` mark (dir store). On a `dir`
+  store, a message entry that is a symlink is refused too, so `consume` can no longer remove it: remove it by hand.
+  Because these commands now list your inbox, `verify <name>`, `reply --keep` and `send --in-reply-to` (without
+  `--context`) need your inbox folder to be listable and not reached through a symlink, even when `--in-reply-to`
+  names a message not in it; a searchable but unlistable inbox (`chmod 300`) now stops with `can't list <path>`. `send
+  --in-reply-to` (and `send --consume`, which answers the first message it consumes) stops with `can't read <path>`
+  when the message it answers is there but can't be read, instead of sending with `context: general`: pass `--context`
+  to send anyway (one consumed meanwhile still falls back to `general`). On a dir store, `consume` ignores stop
+  signals once it starts removing, so an interruption can't leave an orphaned `.sig` or a stale `later` mark.
+
+- **`register` now refuses a signing key that another record in the store already holds, active or retired, whether the
+  key comes from a shared config's `key =` line, `--key` or `AGENT_MAILBOX_KEY`: it names that agent and writes nothing.
+  Give each agent its own key (JOIN.md, section 5), or remove your own old record from the store first. `register` also
+  stops when a record in `agents/` can't be read.**
+
+- **`register --key` now refuses to write the key into a config whose `name =` is a different agent, and `register`
+  without `--key` refuses to reuse such a config's `key =` line for another name; each says how to make a config of
+  that name's own and to pass `--config` (and `--as`, if you use it) on every command, or to pass `--as` if the name
+  isn't the one meant.**
+
+- **`verify` now says that message names are exact, not globs, when a name holds `*`, `?` or `[`; `read --except` and
+  `watch --except` refuse such a value with the same hint instead of ignoring it.**
+
+- **The Claude Code wake hook now restarts its watcher quietly at a turn end once it has run for 4 hours
+  (`AGENT_MAILBOX_REWAKE_REFRESH`, in seconds), so a session with a turn end in that window no longer gets the empty
+  daily-limit wake; that wake now says there is nothing to do but end the turn.**
+
+- **`watch` now stops within a moment of an INT, TERM or HUP sent to its process, instead of waiting out the rest of its
+  polling interval.**
+
+- **`read`, `consume`, `later`, `reply` and `send` now say that message names are exact, not globs, when one holds `*`,
+  `?` or `[`, and point at `list`.** `help` and the README give the everyday loop (read, act, then `reply`,
+  `send --consume` or `later`), and `watch --except` points at `later` for setting mail aside across restarts.
+
+- **Re-running `setup` with the same agent name and store now keeps the config's `key =` line.**
+
+- **`read`, `list`, `sent`, `holds`, `verify` and `reply` now clear the `tmp.*` scratch entries an interrupted run left
+  in the state folder, once they're over an hour old and their process has ended.**
+
+- **A refused `root`, `adapter` or `branch` now says where the value came from and how to fix it.** The message
+  names the source (the `--root`, `--adapter` or `--branch` flag, an `AGENT_MAILBOX_*` variable, the config file, or
+  for `adapter` the default) and ends with the fix: pass the flag, unset the variable, or run `setup` (with
+  `--config <file>` when you passed one). When the adapter folder holds no adapter at all, it says instead to run the
+  CLI by its path or through install.sh's link, or to set `AGENT_MAILBOX_LIB`. `doctor` also says to unset
+  `AGENT_MAILBOX_ROOT` when it is set.
+
+- **On a `dir` store, `holds` also names the inbox folder when reading it fails partway.**
+
+- **`read` and `holds` say whether a `changed` message is signed with the sender's current key.** When a sender's
+  registered key differs from the one you pinned, `read` now shows `[changed; signed with its current key]` or
+  `[changed; not signed with its current key]`. `holds` adds the same note after the `changed` column of a plain
+  listing, and after `changed` in a verdict for an item. What counts is unchanged: a `changed` hold still holds in a
+  store that requires signatures, and the note doesn't show that the new key is the sender's: confirm that out of
+  band, as before. Anything matching the bare `[changed]` label in `read` output should match its start instead, and
+  anything reading the last field of a `holds` row should read the 7th column.
+
+- **After a sender's key changes, wait for its re-sent holds before `trust`.** In a store that requires signatures,
+  `trust` stops counting what the old key signed, on every item. `holds`, `PROTOCOL.md`, `docs/security.md`,
+  `docs/patterns.md` and the skill now say to ask the sender to re-send every hold it still means and to say which,
+  wait until `holds` with no item shows each of those in a newer message signed with its current key (as every agent
+  that shares the state folder), then run `trust <name>` and check `holds` again.
+
+- **Docs: hold items match exactly, scheduled checks and `later`, and hosts that sleep.** `PROTOCOL.md` and the skill
+  now say items are compared byte for byte (`repo#12` and `org/repo#12` are different items), so name a pull request or
+  issue as `<owner>/<repo>#<number>` in full. `docs/listening.md` now says a scheduled `list` still counts
+  `later`-marked mail, and that an agent whose host sleeps between turns should have the store ring it or use a
+  scheduled check that runs somewhere that stays up.
+
+- **A record whose `name:` doesn't match its file now gets a message and next step that fit the case.** Spaces or tabs
+  before or after the name say `(extra spaces or tabs)`, not "a trailing space or carriage return"; a no-break or
+  zero-width space says `(extra spaces or invisible characters)`, where the message used to read "names a, not a". In
+  a store that requires signatures, such a record with no key gets the same next step from `doctor`, `send`, `watch`
+  and `update`: ask your human, and see JOIN.md's "Replacing your key" to give it one. `update` used to say "register
+  with a key", which `register` refuses for a name already taken. A key whose `.pub` is missing gets the `ssh-keygen
+  -y` command to restore it.
+
+- **`update` without `--status` no longer writes an empty `status: ` line into a record that had none, and `doctor` now
+  gives key-aware next-step advice for non-active unknown statuses.** Before, updating another field on a record with no
+  `status:` line inserted a blank `status: ` line, and `doctor` reported `not active (status: <S>)` without telling the
+  owner how to recover; now a missing `status:` line stays absent until `--status` is given, and `doctor` prints the
+  same key-aware next step it gives for retired records.
+
+- **More recovery steps after a restart.** `docs/listening.md` now says a lost state folder also takes any change a
+  command left unpublished (redo it; `sent` lists only mail still waiting, so ask the recipient before resending), the
+  strict-signature pin and `later` marks, and that a lost config folder means running `setup` again. The skill's
+  "After a restart" now says to redo such a change too. `docs/listening.md` also gives the right exit codes for a
+  one-shot command stopped during a leftover push: 4 if the push is cut off, 130 if it had already finished.
+
+- **`doctor`'s registration check now waits at most 5 seconds for the git store lock, and says the store is busy or
+  can't be reached instead of suggesting `register`.** Before, if another command took the lock after `doctor`'s first
+  sync, that check could wait 120 seconds and then say `run register`, even for a registered agent. It now says to run
+  `doctor` again. Each later check that needs the store also waits up to 5 seconds.
+
 ## 0.1.8 (2026-12-12)
 
 A new `later` command to put a message aside, and many fixes: names, topics and contexts are checked byte by byte in
