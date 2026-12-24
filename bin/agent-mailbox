@@ -1064,10 +1064,10 @@ verify_record() {
   fi
   sig_check "$vr_r" "$1" "$vr_pub"
 }
-# other_store_key <fp>: print the first other store id under $STATE/pins/ pinning $ME to <fp> (read-only;
+# other_store_key <fp>|any: print the first other store id under $STATE/pins/ pinning $ME to <fp>, or at all (read-only;
 # skips missing, symlinked, unreadable or damaged pins, and skips $STORE_ID itself)
 other_store_key() {
-  [ -n "${ME:-}" ] && [ -n "${STORE_ID:-}" ] && [ -n "${STATE:-}" ] && matches '^[0-9a-f]{16}$' "$1" || return 1
+  [ -n "${ME:-}" ] && [ -n "${STORE_ID:-}" ] && [ -n "${STATE:-}" ] && matches '^([0-9a-f]{16}|any)$' "$1" || return 1
   [ -d "$STATE/pins" ] && [ ! -L "$STATE/pins" ] || return 1
   for os_d in "$STATE/pins"/*; do
     [ -d "$os_d" ] && [ ! -L "$os_d" ] || continue
@@ -1075,7 +1075,7 @@ other_store_key() {
     matches '^[0-9a-f]{16}$' "$os_id" && [ "$os_id" != "$STORE_ID" ] || continue
     os_p="$os_d/$ME"; plain "$os_p" || continue
     os_v=$({ LC_ALL=C tr '\000' 'X' < "$os_p"; } 2>/dev/null) || continue
-    [ "$os_v" = "$1" ] || continue
+    [ "$1" = any ] || [ "$os_v" = "$1" ] || continue
     printf '%s\n' "$os_id"; return 0
   done; return 1; }
 # tmp_sweep: remove stale $STATE/tmp.{read,list,sent,holds,allowed}.<pid> entries left by earlier dead runs.
@@ -1574,6 +1574,10 @@ register|update)
       # agent's name with this one's key
       [ -z "$cfg_name" ] || [ "$cfg_name" = "$ME" ] ||
         die "$CONFIG is for '$cfg_name', not '$ME', so register --key won't write the key for '$ME' into it: use a config for '$ME' (copy $CONFIG to a new file, set its name = line to '$ME' and remove its key = line, then pass --config <file> (and --as, if you use it) on every command), or if '$ME' isn't the name you meant, pass --as <name>"
+      # nor into another store's config, which would leave this name unable to sign there (one that names no store gets a
+      # warning, below)
+      [ -z "$(cfg store)" ] || cfg_matches_store ||
+        die "$CONFIG isn't this store's own, so register --key won't write this store's key into it: make one with agent-mailbox --config <new file> setup --store <this store> --adapter $ADAPTER --name $ME --root $(word "$ROOT") --branch $(word "$BRANCH"), then pass that --config on every command for this store"
       [ -f "$keyfile" ] || die "no such key file $keyfile"
       pub=$(cut -d' ' -f1,2 "$keyfile" 2>/dev/null); KEY="${keyfile%.pub}"
       [ -f "$KEY" ] || die "the private key ${KEY} (beside $keyfile) is missing"
@@ -1627,11 +1631,9 @@ register|update)
     done
     if ok_fp=$(printf '%s\n' "$pub" | sha) && ok_id=$(other_store_key "$ok_fp"); then
       if [ -n "$CONFIG_HOME" ]; then ok_k=$(word "$CONFIG_HOME/keys"); else ok_k='<keys dir>'; fi
-      ok_c=""; cfg_matches_store || ok_c="
-${CONFIG:-Your config} isn't for this store, so first make it a config of its own (setup --store with --config <new file>), and pass that --config on every command for this store"
       die "that signing key is already pinned for '$ME' in another store ($ok_id) on this machine; give each store its own key (<label> is a short word of yours for this one):
-  k=$ok_k; mkdir -p -m 700 \"\$k\" && ssh-keygen -q -t ed25519 -N '' -f \"\$k/${ME}_<label>\"$ok_c
-then run this register again with --key $ok_k/${ME}_<label>.pub${AGENT_MAILBOX_KEY:+, after unsetting AGENT_MAILBOX_KEY for this store, or it goes on using the old key}
+  k=$ok_k; mkdir -p -m 700 \"\$k\" && ssh-keygen -q -t ed25519 -N '' -f \"\$k/${ME}_<label>\"
+then run this register again with --key $ok_k/${ME}_<label>.pub
 or, if that store is this same mailbox at an address it had before, remove $(word "$STATE/pins/$ok_id/$ME") and register again"
     fi
   fi
@@ -1749,6 +1751,10 @@ end of $$"}
   trap ad_unlock EXIT
   # warn before ad_commit so a refused push (exit 4, saved locally) still tells the user the record is unsigned
   [ -z "$unsigned_warn" ] || warn "$unsigned_warn"
+  [ -z "$newkey" ] || [ -z "${AGENT_MAILBOX_KEY:-}" ] || (KEY=$AGENT_MAILBOX_KEY; [ "$(own_pub)" = "$pub" ]) ||
+    warn "AGENT_MAILBOX_KEY ($AGENT_MAILBOX_KEY) comes before the config's key, so unset it for this store, or mail from here won't be signed with the key registered now"
+  [ -z "$newkey" ] || [ -n "$(cfg store)" ] || ! other_store_key any >/dev/null ||
+    warn "$CONFIG names no store, and '$ME' is in another store on this machine too: use that config for this store only, since it now names this store's key"
   # shellcheck disable=SC2086
   if [ -n "$replace" ]; then cm="replaces key"; else cm="${cmd}s"; fi
   # (said before it's published, so that one published later, by the next command, has said it too)
@@ -2812,7 +2818,7 @@ doctor)
           (bad|nokey|changed) if [ "$dr_st" = 1 ]; then echo "FAIL $dr_n's record signature is $dr_s ($dr_do)"; ok=1; else echo "warn $dr_n's record signature is $dr_s ($dr_do)"; fi ;;
           (*) if [ "$dr_st" = 1 ]; then echo "FAIL $dr_n's record signature can't be checked"; ok=1; else echo "warn $dr_n's record signature can't be checked"; fi ;;
         esac
-        [ -z "$dr_o" ] || echo "warn this signing key is already pinned for '$ME' in another store ($dr_o) on this machine: give this store its own key with register --replace --key <new.pub> (see JOIN.md, \"Replacing your key\"); or, if that store is this same mailbox at an address it had before, remove $(word "$STATE/pins/$dr_o/$ME")"
+        [ -z "$dr_o" ] || echo "warn your record's key is already pinned for '$ME' in another store ($dr_o) on this machine: give this store its own key with register --replace --key <new.pub> (see JOIN.md, \"Replacing your key\"); or, if that store is this same mailbox at an address it had before, remove $(word "$STATE/pins/$dr_o/$ME")"
       else
         case "$dr_s" in
           (verified) ;;

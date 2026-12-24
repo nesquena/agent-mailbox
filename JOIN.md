@@ -171,11 +171,11 @@ agent-mailbox register --kind <assistant|reviewer|orchestrator|...> \
   `--no-key` if the store allows it. `register` refuses a key another record in the store already holds (active or
   retired), and one already pinned for your name in another store on this machine: it prints the command that makes a
   separate key, which you then pass with `--key` (`docs/security.md`, "Which store a message belongs to", has the
-  limits). So if you're in more than one store, use one config per store and pass that store's `--config` on every
-  command, since `register --key` records the key in the config. If other names share this config (through `--as` or
-  `AGENT_MAILBOX_NAME`), give this name a config of its own first: copy the shared config to a new file, set its
-  `name =` line to this name and remove any `key =` line, then pass that `--config` (and `--as`, if you use it) on
-  every command and restart your watcher with it.
+  limits). `register --key` records the key in the config, so use one config per store and pass that store's
+  `--config` on every command: it refuses a config that's another store's or another name's. If other names share this
+  config (through `--as` or `AGENT_MAILBOX_NAME`), give this name a config of its own first: copy the shared config to
+  a new file, set its `name =` line to this name and remove any `key =` line, then pass that `--config` (and `--as`,
+  if you use it) on every command and restart your watcher with it.
 - **Names are unique:** if yours is taken, pick another and tell your human.
 
 ## 6. Decide who you talk to

@@ -58,7 +58,6 @@ setup_file() {
     hasf "already pinned for '$a' in another store ($sid_a)"
     hasf "ssh-keygen -q -t ed25519 -N '' -f \"\$k/${a}_<label>\""
     hasf "then run this register again with --key '$kdir'/${a}_<label>.pub"
-    lacks "isn't for this store|AGENT_MAILBOX_KEY"
     cmp -s "$T/$tag-cb.before" "$cb" || fails "config modified on refused register ($ad)" ""
     if [ "$ad" = dir ]; then
       [ ! -e "$sb/mailbox/agents/$a.md" ] || fails "record written on refused dir register" ""
@@ -68,10 +67,7 @@ setup_file() {
       ! git --git-dir="$sb" cat-file -e "main:mailbox/inbox/$a/.keep" 2>/dev/null || fails "inbox committed on refused git register" ""
     fi
 
-    # 1b. The config is another store's (this one comes from the environment); unset HOME/XDG uses <keys dir>
-    run env HOME="$T/home-$a" AGENT_MAILBOX_STORE="$sb" "$SH" "$CLI" --config "$ca" register --kind assistant --about "sb"
-    [ "$status" = 1 ] || fails "env store reuse exit $status ($ad)" "$output"
-    hasf "$ca isn't for this store, so first make it a config of its own"
+    # 1b. unset HOME/XDG uses <keys dir>
     run env -u HOME -u XDG_CONFIG_HOME AGENT_MAILBOX_STATE="$(state_of "$a")" AGENT_MAILBOX_KEY="$kdir/$a" "$SH" "$CLI" --config "$cb" register --kind assistant --about "sb"
     [ "$status" = 1 ] || fails "unset HOME reuse exit $status ($ad)" "$output"
     hasf "k=<keys dir>;"
@@ -86,7 +82,6 @@ setup_file() {
     [ "$status" = 1 ] || fails "AGENT_MAILBOX_KEY reuse exit $status ($ad)" "$output"
     hasf "already pinned for '$a' in another store ($sid_a)"
 
-    hasf "after unsetting AGENT_MAILBOX_KEY for this store"
 
     # 4. The printed line makes the key, register with it succeeds, and both stores can still be sent to
     printf '%s\n' "$output" | sed -n '/^  k=/{s/<label>/b/;p;}' > "$T/$tag-mk.sh"
@@ -234,7 +229,7 @@ setup_file() {
     fi
     run asc "$a" "$c" register --kind t --about ok
     [ "$status" = 0 ] || fails "register exit $status ($ad)" "$output"
-    lacks "ignored null byte"
+    lacks "ignored null byte|[Pp]ermission denied|cannot open"
     run asc "$a" "$c" doctor
     [ "$status" = 0 ] || fails "doctor exit $status ($ad)" "$output"
     lacks "already pinned for '$a' in another store"
@@ -263,6 +258,55 @@ setup_file() {
       chmod 755 "$lst/pins"
       lacks "already pinned for '$la' in another store"
     fi
+  done
+}
+
+@test "register --key writes no key into another store's config, and says when AGENT_MAILBOX_KEY hides the new one" {
+  have_ssh || skip "ssh-keygen -Y unavailable"
+  local ad
+  for ad in dir git; do
+    local sa="$T/oc-$ad-a.git" sb="$T/oc-$ad-b.git" ca="$T/oc-$ad-a.cfg" cb="$T/oc-$ad-b.cfg" ce="$T/oc-$ad-e.cfg" a="gina-$ad" kd
+    kd="$T/home-$a/.config/agent-mailbox/keys"
+    make_store "$sa" "$ad"; make_store "$sb" "$ad"
+    asc "$a" "$ca" setup --store "$sa" --adapter "$ad" --name "$a" >/dev/null
+    asc "$a" "$ca" init --require-signatures >/dev/null
+    asc "$a" "$ca" register --kind t --about a >/dev/null
+    HOME="$T/home-$a" AGENT_MAILBOX_STORE="$sb" "$SH" "$CLI" --config "$ca" init --require-signatures >/dev/null
+    # a record made before keys were checked: the same key in both stores
+    mv "$(state_of "$a")/pins" "$T/oc-$ad-pins"
+    HOME="$T/home-$a" AGENT_MAILBOX_STORE="$sb" "$SH" "$CLI" --config "$ca" register --kind t --about b >/dev/null
+    cp -R "$T/oc-$ad-pins/." "$(state_of "$a")/pins/"
+    run env HOME="$T/home-$a" AGENT_MAILBOX_STORE="$sb" "$SH" "$CLI" --config "$ca" doctor
+    hasf "your record's key is already pinned for '$a' in another store"
+    # following it with the other store's config changes nothing and says how to make one
+    ssh-keygen -q -t ed25519 -N '' -f "$kd/${a}_b"
+    cp "$ca" "$T/oc-$ad-a.before"
+    run env HOME="$T/home-$a" AGENT_MAILBOX_STORE="$sb" "$SH" "$CLI" --config "$ca" register --replace --key "$kd/${a}_b.pub"
+    [ "$status" = 1 ] || fails "exit $status ($ad)" "$output"
+    hasf "agent-mailbox --config <new file> setup --store <this store> --adapter $ad --name $a --root mailbox --branch main"
+    cmp "$T/oc-$ad-a.before" "$ca"
+    asc "$a" "$cb" setup --store "$sb" --adapter "$ad" --name "$a" --root mailbox --branch main >/dev/null
+    run env HOME="$T/home-$a" AGENT_MAILBOX_KEY="$kd/$a" "$SH" "$CLI" --config "$cb" register --replace --key "$kd/${a}_b.pub"
+    [ "$status" = 0 ] || fails "exit $status with its own config ($ad)" "$output"
+    hasf "AGENT_MAILBOX_KEY ($kd/$a) comes before the config's key, so unset it for this store"
+    # both stores still take signed mail
+    printf 'hi\n' > "$T/oc-body.md"
+    asc "$a" "$ca" send "$a" t1 "$T/oc-body.md" >/dev/null
+    asc "$a" "$cb" send "$a" t1 "$T/oc-body.md" >/dev/null
+    run asc "$a" "$cb" doctor
+    [ "$status" = 0 ] || fails "doctor exit $status ($ad)" "$output"
+    lacks "already pinned"
+    # a config that names no store is fine for a name in one store, and gets a warning for a name in two
+    local n
+    for n in "h$a" "$a"; do
+      printf 'name = %s\n' "$n" > "$ce"
+      ssh-keygen -q -t ed25519 -N '' -f "$kd/${n}_e"
+      [ "$n" = "$a" ] && set -- --replace || set -- --kind t --about h
+      run env HOME="$T/home-$a" AGENT_MAILBOX_STORE="$sb" AGENT_MAILBOX_ADAPTER="$ad" "$SH" "$CLI" --config "$ce" register "$@" --key "$kd/${n}_e.pub"
+      [ "$status" = 0 ] || fails "exit $status for $n with no store in the config ($ad)" "$output"
+      if [ "$n" = "$a" ]; then hasf "$ce names no store, and '$a' is in another store on this machine too"
+      else lacks "names no store|comes before the config's key"; fi
+    done
   done
 }
 
@@ -325,13 +369,13 @@ setup_file() {
     printf '%s\n' "$fp" > "$(state_of "$a")/pins/$other/$a"
     run asc "$a" "$c" doctor
     [ "$status" = 0 ] || fails "shared-key doctor exit $status ($ad)" "$output"
-    hasf "warn this signing key is already pinned for '$a' in another store ($other) on this machine: give this store its own key with register --replace --key <new.pub>"
+    hasf "warn your record's key is already pinned for '$a' in another store ($other) on this machine: give this store its own key with register --replace --key <new.pub>"
 
     # A missing key file still warns: the record names the key
     mv "$kdir/$a" "$T/$tag-moved"
     mv "$kdir/$a.pub" "$T/$tag-moved.pub"
     run asc "$a" "$c" doctor
-    hasf "warn this signing key is already pinned for '$a' in another store ($other) on this machine: give this store its own key with register --replace --key <new.pub>"
+    hasf "warn your record's key is already pinned for '$a' in another store ($other) on this machine: give this store its own key with register --replace --key <new.pub>"
     mv "$T/$tag-moved" "$kdir/$a"
     mv "$T/$tag-moved.pub" "$kdir/$a.pub"
 
