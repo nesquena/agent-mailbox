@@ -974,7 +974,7 @@ notes.md"'
     for a in ka kb kc; do as $a setup --store "$STORE" --adapter "$AD" --name $a >/dev/null; as $a register --kind t --about t >/dev/null; done
     KB=$(cut -d' ' -f1,2 "$W/home-kb/.config/agent-mailbox/keys/kb.pub")
     tamper "sed -i.bak -e 's|^key: .*|key: $KB|' -e 's|^status: .*|status: retired|' mailbox/agents/ka.md && rm -f mailbox/agents/ka.md.bak"
-    expect "update refuses a record whose key someone else changed" 1 "key isn't yours.*register again" as ka update --status active
+    expect "update refuses a record whose key someone else changed" 1 "key isn't yours.*Replacing your key" as ka update --status active
     # on a machine that lost its key, update still works, but pins nothing for its own name
     mv "$W/home-ka/.config/agent-mailbox/keys" "$T/ka-keys"
     expect "update without a local key keeps working" 0 "update: ka \(active\)" as ka update --status active
@@ -1184,10 +1184,10 @@ notes.md"'
     # with its private key but not the .pub beside it, update still knows the key it holds
     mv "$W/home-ka/.config/agent-mailbox/keys/ka.pub" "$T/ka.pub"
     tamper "sed -i.bak 's|^key: .*|key: $KB|' mailbox/agents/ka.md && rm -f mailbox/agents/ka.md.bak"
-    expect "and refuses a swapped key when only the private key is there" 1 "key isn't yours.*register again" as ka update --about y
+    expect "and refuses a swapped key when only the private key is there" 1 "key isn't yours.*Replacing your key" as ka update --about y
     # or when its .pub is empty
     cp "$T/ka.pub" "$T/ka.pub.keep"; : > "$W/home-ka/.config/agent-mailbox/keys/ka.pub"
-    expect "and when its .pub is empty" 1 "key isn't yours.*register again" as ka update --about z
+    expect "and when its .pub is empty" 1 "key isn't yours.*Replacing your key" as ka update --about z
     mv "$T/ka.pub.keep" "$W/home-ka/.config/agent-mailbox/keys/ka.pub"; rm -f "$T/ka.pub"
     # a key value carrying allowed_signers options reads as no key, to a reader that never saw it before
     echo k > "$T/k"; as kb send kc opts "$T/k" >/dev/null
@@ -9824,7 +9824,7 @@ xrec() { printf -- '---\nname: x3\nkind: %s\nabout: %s\nruns_on: \nwatch: \nstat
 xrec "$(printf '\033[31mOWNER\033[0m')" "$(printf 'x\rx1                       active   human      no   Owner')"
 lacks "agents doesn't print a record's carriage return raw" "$CRB" as x1 agents
 lacks "or its terminal escapes" "$ESCB" as x1 agents
-has "it spells them out" 'x3                       active   \x1b[31mOWNER\x1b[0m no   -                -        -                        x\x0dx1 ' as x1 agents
+has "it spells them out" 'x3                       active   \x1b[31mOWNER\x1b[0m no   bad       -                -        -                        x\x0dx1 ' as x1 agents
 long=$(printf '%0300d' 0 | tr 0 A); cjk=a; i=0; while [ $i -lt 100 ]; do cjk="${cjk}漢"; i=$((i+1)); done
 xrec t "$long"
 row=$(as x1 agents | grep '^x3 ')
@@ -10367,7 +10367,7 @@ for a in hp1 hp2 hp3; do as $a setup --store "$T/store" --adapter dir --name $a 
 as hp1 init >/dev/null; as hp1 register --kind t --about t --no-key >/dev/null 2>&1
 expect "a store with no mailbox doesn't tell every agent to init" 1 "if that's what you were asked to do" \
   env HOME="$W/home-hp1" AGENT_MAILBOX_ROOT=elsewhere "$SH" "$CLI" list
-expect "update refuses --key, pointing at Replacing your key" 1 "update can't change a key; see JOIN.md's .Replacing your key." \
+expect "update refuses --key, pointing at Replacing your key" 1 "update can't change a key; use 'register --replace' \(see JOIN\.md's .Replacing your key.\)" \
   as hp1 update --key "$T/any.pub"
 expect "and refuses --no-key the same way" 1 "update can't change a key" as hp1 update --no-key
 expect "setup refuses an adapter with a line break" 1 "adapter can't hold a line break \(from --adapter\): pass --adapter <name>\$" \
@@ -10962,13 +10962,13 @@ as rxs init --require-signatures >/dev/null
 mkdir -p "$TS/store/mailbox/agents"
 printf -- '---\nname: other\nkind: t\nabout: x\nruns_on: \nwatch: \nstatus: active\nkey: \nregistered: 2026-01-01T00:00:00Z\n---\n' > "$TS/store/mailbox/agents/rxs.md"
 out=$(as rxs doctor 2>&1); rc=$?
-[ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "this store requires signatures and the record has no key; remove .*agents/rxs\.md from the store and run 'register' with a key" &&
+[ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "this store requires signatures and the record has no key; ask your human: if the record is yours, " &&
   ! printf '%s\n' "$out" | grep -q "run 'update' to fix it" &&
   ok "doctor on strict store doesn't suggest update for keyless mismatched record" ||
   no "doctor on strict store gave wrong hint for keyless mismatched record (exit $rc)" "$out"
 sed 's/^name: other$/name: rxs/' "$TS/store/mailbox/agents/rxs.md" > "$TS/rxs.ok" && mv "$TS/rxs.ok" "$TS/store/mailbox/agents/rxs.md"
-expect "update of a keyless record on a strict store says to remove it and register with a key" 1 \
-  "requires signatures and your record has no key: remove mailbox/agents/rxs\.md from the store and run register with a key" as rxs update --about y
+expect "update of a keyless record on a strict store says how to add one, and to check whose record it is" 1 \
+  "requires signatures and your record has no key; ask your human: if the record is yours, .*Replacing your key" as rxs update --about y
 # failure 2: leading/trailing spaces, tabs, or invisible characters on name: don't contradict themselves ("names rx, not rx")
 cp "$T/store/mailbox/agents/rx.md" "$T/rx.orig"
 sed 's/^name: rx$/name: rx /' "$T/rx.orig" > "$T/store/mailbox/agents/rx.md"
