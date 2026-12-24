@@ -1064,6 +1064,20 @@ verify_record() {
   fi
   sig_check "$vr_r" "$1" "$vr_pub"
 }
+# other_store_key <fp>|any: print the first other store id under $STATE/pins/ pinning $ME to <fp>, or at all (read-only;
+# skips missing, symlinked, unreadable or damaged pins, and skips $STORE_ID itself)
+other_store_key() {
+  [ -n "${ME:-}" ] && [ -n "${STORE_ID:-}" ] && [ -n "${STATE:-}" ] && matches '^([0-9a-f]{16}|any)$' "$1" || return 1
+  [ -d "$STATE/pins" ] && [ ! -L "$STATE/pins" ] || return 1
+  for os_d in "$STATE/pins"/*; do
+    [ -d "$os_d" ] && [ ! -L "$os_d" ] || continue
+    os_id=${os_d##*/}
+    matches '^[0-9a-f]{16}$' "$os_id" && [ "$os_id" != "$STORE_ID" ] || continue
+    os_p="$os_d/$ME"; plain "$os_p" || continue
+    os_v=$({ LC_ALL=C tr '\000' 'X' < "$os_p"; } 2>/dev/null) || continue
+    [ "$1" = any ] || [ "$os_v" = "$1" ] || continue
+    printf '%s\n' "$os_id"; return 0
+  done; return 1; }
 # tmp_sweep: remove stale $STATE/tmp.{read,list,sent,holds,allowed}.<pid> entries left by earlier dead runs.
 # Keeps anything whose suffix isn't a plain pid, matches $$, names a live process (not an unreaped zombie, treating
 # EPERM as alive), or is younger than an hour (shared state folders / pid namespaces). Unlinks a symlink itself, never
@@ -1560,6 +1574,10 @@ register|update)
       # agent's name with this one's key
       [ -z "$cfg_name" ] || [ "$cfg_name" = "$ME" ] ||
         die "$CONFIG is for '$cfg_name', not '$ME', so register --key won't write the key for '$ME' into it: use a config for '$ME' (copy $CONFIG to a new file, set its name = line to '$ME' and remove its key = line, then pass --config <file> (and --as, if you use it) on every command), or if '$ME' isn't the name you meant, pass --as <name>"
+      # nor into another store's config, which would leave this name unable to sign there (one that names no store gets a
+      # warning, below)
+      [ -z "$(cfg store)" ] || cfg_matches_store ||
+        die "$CONFIG isn't this store's own, so register --key won't write this store's key into it: make one with agent-mailbox --config <new file> setup --store <this store> --adapter $ADAPTER --name $ME --root $(word "$ROOT") --branch $(word "$BRANCH"), then pass that --config on every command for this store"
       [ -f "$keyfile" ] || die "no such key file $keyfile"
       pub=$(cut -d' ' -f1,2 "$keyfile" 2>/dev/null); KEY="${keyfile%.pub}"
       [ -f "$KEY" ] || die "the private key ${KEY} (beside $keyfile) is missing"
@@ -1611,6 +1629,13 @@ register|update)
         die "that signing key is already registered to '$rn' in this store: give '$ME' its own key (drop --key and AGENT_MAILBOX_KEY, or use a config of its own without a key = line, as JOIN.md section 5 says), or, if '$rn' is your own old name, remove $(rel "$r") from the store first"
       fi
     done
+    if ok_fp=$(printf '%s\n' "$pub" | sha) && ok_id=$(other_store_key "$ok_fp"); then
+      if [ -n "$CONFIG_HOME" ]; then ok_k=$(word "$CONFIG_HOME/keys"); else ok_k='<keys dir>'; fi
+      die "that signing key is already pinned for '$ME' in another store ($ok_id) on this machine; give each store its own key (<label> is a short word of yours for this one):
+  k=$ok_k; mkdir -p -m 700 \"\$k\" && ssh-keygen -q -t ed25519 -N '' -f \"\$k/${ME}_<label>\"
+then run this register again with --key $ok_k/${ME}_<label>.pub
+or, if that store is this same mailbox at an address it had before, remove $(word "$STATE/pins/$ok_id/$ME") and register again"
+    fi
   fi
   when=""; [ "$cmd" != update ] && [ -z "$replace" ] || when=$(kept registered) || exit 1
   [ -n "$when" ] || when=$(date -u +%Y-%m-%dT%H:%M:%SZ)
@@ -1726,6 +1751,10 @@ end of $$"}
   trap ad_unlock EXIT
   # warn before ad_commit so a refused push (exit 4, saved locally) still tells the user the record is unsigned
   [ -z "$unsigned_warn" ] || warn "$unsigned_warn"
+  [ -z "$newkey" ] || [ -z "${AGENT_MAILBOX_KEY:-}" ] || (KEY=$AGENT_MAILBOX_KEY; [ "$(own_pub)" = "$pub" ]) ||
+    warn "AGENT_MAILBOX_KEY ($AGENT_MAILBOX_KEY) comes before the config's key, so unset it for this store, or mail from here won't be signed with the key registered now"
+  [ -z "$newkey" ] || [ -n "$(cfg store)" ] || ! other_store_key any >/dev/null ||
+    warn "$CONFIG names no store, and '$ME' is in another store on this machine too: use that config for this store only, since it now names this store's key"
   # shellcheck disable=SC2086
   if [ -n "$replace" ]; then cm="replaces key"; else cm="${cmd}s"; fi
   # (said before it's published, so that one published later, by the next command, has said it too)
@@ -2665,13 +2694,18 @@ export)
     fi
     em=$(ex_redact "$(printf '%s' "$xerr" | tr '\n' ' ' | sed 's/^agent-mailbox: //; s/  */ /g; s/^ //; s/ $//')")
     [ -n "$em" ] || em="export failed"
-    if [ -n "$good" ]; then ex_status "$seq" "$last_ok" "$em" || warn "can't write $ex_dir/status.js"; else warn "$em"; fi
-    return 1
+    ex_failed "$em"; return 1
   }
+  ex_failed() { if [ -n "$good" ]; then ex_status "$seq" "$last_ok" "$1" || warn "can't write $ex_dir/status.js"; else warn "$1"; fi; }
+  ex_sleep() { sleep "$wsec" </dev/null >/dev/null 2>&1 & sp=$!; wait "$sp" 2>/dev/null; sp=""; }
+  # (an adapter's lock that can't be written, on a full disk say, ends the command: so wait until the state folder takes
+  # a file larger than the lock's. Without $tmpd, the next step stops and says so)
+  ex_room() { while [ -d "$tmpd" ] && ! dd if=/dev/zero of="$tmpd/room" bs=4096 count=1 2>/dev/null; do
+      ex_failed "can't write in $STATE (is the disk full?)"; ex_sleep; done; rm -f "$tmpd/room"; }
   if [ -z "$wsec" ]; then ex_step || exit 1; exit 0; fi
   # (another export of this store can hold its copy for minutes; this one waits, and status.js shows it's behind)
   AGENT_MAILBOX_LOCK_WAIT=${AGENT_MAILBOX_LOCK_WAIT:-99999}
-  while :; do ex_step || :; ad_unlock; sleep "$wsec" </dev/null >/dev/null 2>&1 & sp=$!; wait "$sp" 2>/dev/null; sp=""; ad_lock; done ;;
+  while :; do ex_step || :; ad_unlock; ex_sleep; ex_room; ad_lock; done ;;
 whoami)
   [ $# -eq 0 ] || unknown "$1"
   printf 'name:    %s\nstore:   %s\nadapter: %s\nroot:    %s\nbranch:  %s\nconfig:  %s\nkey:     %s%s\nstate:   %s\n' \
@@ -2767,14 +2801,16 @@ doctor)
         dr_k=-; if [ "$dr_n" = "$ME" ] && [ -n "$KEY" ] && [ -f "$KEY" ]; then
           dr_mk=$(own_pub); dr_rk=$(field key "$dr_r")
           [ -z "$dr_mk" ] || [ -z "$dr_rk" ] || { [ "$dr_mk" = "$dr_rk" ] && dr_k=mine || dr_k=other; }; fi
-        printf '%s %s %s %s\n' "$dr_n" "$dr_st" "$dr_s" "$dr_k"
+        # (the key this store has for this agent, not the local one: that's the one another store may share)
+        dr_o=""; [ "$dr_n" != "$ME" ] || dr_o=$(other_store_key "$(field key "$dr_r" | sha)") || dr_o=""
+        printf '%s %s %s %s %s\n' "$dr_n" "$dr_st" "$dr_s" "$dr_k" "$dr_o"
       done ); dr_rc=$?
     case $dr_rc in
       (0) ;;
       (1) echo "busy record signatures weren't checked: the store is busy or can't be reached; run doctor again"; dr_out="" ;;
       (*) echo "warn record signatures weren't checked: $ROOT/agents is a symlink or can't be listed"; dr_out="" ;;
     esac
-    while IFS=' ' read -r dr_n dr_st dr_s dr_k; do
+    while IFS=' ' read -r dr_n dr_st dr_s dr_k dr_o; do
       [ -n "$dr_n" ] || continue
       if [ "$dr_n" = "$ME" ]; then
         dr_do=$(rekey_hint); [ "$dr_k" != mine ] || dr_do="run update to fix it"
@@ -2788,6 +2824,7 @@ doctor)
           (bad|nokey|changed) if [ "$dr_st" = 1 ]; then echo "FAIL $dr_n's record signature is $dr_s ($dr_do)"; ok=1; else echo "warn $dr_n's record signature is $dr_s ($dr_do)"; fi ;;
           (*) if [ "$dr_st" = 1 ]; then echo "FAIL $dr_n's record signature can't be checked"; ok=1; else echo "warn $dr_n's record signature can't be checked"; fi ;;
         esac
+        [ -z "$dr_o" ] || echo "warn your record's key is already pinned for '$ME' in another store ($dr_o) on this machine: give this store its own key with register --replace --key <new.pub> (see JOIN.md, \"Replacing your key\"); or, if that store is this same mailbox at an address it had before, remove $(word "$STATE/pins/$dr_o/$ME")"
       else
         case "$dr_s" in
           (verified) ;;

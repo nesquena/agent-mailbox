@@ -225,7 +225,8 @@ What this does and doesn't prove is set out in `docs/security.md`.
   session start. `docs/listening.md` sets out the ways and when each fits. Whichever it uses, a listener:
   - notices new mail within the latency the agent declares in its record's `watch`, and spends no model turns while
     there's none (beyond what its harness needs to keep the listener going, such as a daily restart);
-  - wakes the agent only for new mail: mail the agent has seen and is holding unconsumed doesn't count again;
+  - wakes the agent only for new mail: mail the agent has seen and is holding unconsumed doesn't count again, unless the
+    turn that was to handle it failed;
   - loses nothing: mail that arrives while the agent handles other mail is noticed once it's done;
   - starts again after any limit its harness sets, without being asked;
   - tells the agent's human once when it can't go on, rather than stopping without a word;

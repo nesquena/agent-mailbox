@@ -357,6 +357,12 @@ dirstore() {
   HOME="$H" "$SH" "$CLI" init >/dev/null
   HOME="$H" "$SH" "$CLI" register --kind t --about x >/dev/null
 }
+gitstore() {
+  H="$T/home-$1" D="$T/$1-store.git"; mkdir -p "$H"; git init -q --bare -b main "$D"
+  HOME="$H" "$SH" "$CLI" setup --store "$D" --name al >/dev/null
+  HOME="$H" "$SH" "$CLI" init >/dev/null
+  HOME="$H" "$SH" "$CLI" register --kind t --about x >/dev/null
+}
 as_al() { HOME="$H" "$SH" "$CLI" "$@"; }
 
 @test "an agent named export keeps the mail it hasn't published yet" {
@@ -624,6 +630,23 @@ EOF
   within 60 grep -q '"days":7,' "$T/exp-own/data.js"
   d=$(seq_in "$T/exp-own/data.js"); [ "$d" -ge $((s + 2)) ]
   within 60 grep -q "\"seq\":$d,.*\"interval\":1" "$T/exp-own/status.js"
+}
+
+@test "--watch says so when it can't write in the state folder, and goes on once it can" {
+  gitstore room; as_al send al m1 "$T/body.md" >/dev/null
+  as_al export "$T/exp-room" --watch 1 >/dev/null 2>&1 3>&- &
+  local wp=$! w; BG_PIDS="$BG_PIDS $wp"
+  within 60 test -f "$T/exp-room/status.js"
+  # (a folder where the file it tries goes: a write there fails, as on a full disk)
+  w=$(find "$H/.local/state/agent-mailbox" -maxdepth 1 -name "tmp.export.*")
+  within 30 mkdir "$w/room"
+  within 30 grep -q '"error":"can.t write in .*(is the disk full?)"' "$T/exp-room/status.js"
+  grep -q '"messages":\[{' "$T/exp-room/data.js"
+  kill -0 "$wp"
+  rmdir "$w/room"
+  as_al send al m2 "$T/body.md" >/dev/null
+  within 60 grep -q '"topic":"m2"' "$T/exp-room/data.js"
+  within 30 grep -q '"error":null' "$T/exp-room/status.js"
 }
 
 @test "a signature that reads bad once, as when ssh-keygen is killed, is checked again" {
