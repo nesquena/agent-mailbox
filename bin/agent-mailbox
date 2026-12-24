@@ -727,7 +727,7 @@ says_strict() {
   [ "$rs_v" = true ] || return 1
   # (made in a subshell: a failed redirection on : ends dash, where it should say why)
   [ -n "$NO_PIN" ] || [ -f "$pin" ] || { mkdir -p "$STATE/pins/$STORE_ID" 2>/dev/null && ( : > "$pin" ) 2>/dev/null; } ||
-    die "can't record that this store requires signatures ($pin): check that the state folder can be written"
+    die "can't record that this store requires signatures ($pin): check that the state folder can be written and searched"
 }
 require_sigs() {
   says_strict && return 0
