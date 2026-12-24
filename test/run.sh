@@ -8241,7 +8241,7 @@ if [ -n "$SSH" ]; then
   expect "and one whose key isn't the record's is told so, and to ask whose it is" 1 "it's retired here, and its key isn't the one at .*/h2; ask your human: if the record is yours, use .*; if it isn't, pick another name" \
     env HOME="$W/home-h2b" "$SH" "$CLI" doctor
   tamper_dir "sed -i.bak 's|^key: .*|key: $hk|' mailbox/agents/h2.md && rm -f mailbox/agents/h2.md.bak"
-  expect "and one whose key is the record's is told how to come back, if that was its doing" 1 "it's retired here: if that was you, run 'update --status active' to come back; if not, ask your human first" \
+  expect "and one whose key is the record's is told how to come back, and to check first" 1 "it's retired here: if the record's last change was yours, run 'update --status active' to come back; if not, ask your human first" \
     env HOME="$W/home-h2b" "$SH" "$CLI" doctor
   tamper_dir "sed -i.bak 's|^key: .*|key: |' mailbox/agents/h2.md && rm -f mailbox/agents/h2.md.bak"
 else sk "doctor tells a retired name apart by key (no ssh-keygen -Y)"; fi
@@ -10774,7 +10774,7 @@ grep -qx 'status: paused' "$T/store/mailbox/agents/fs1.md" && grep -qx 'about: k
 expect "update with explicit unknown --status is still refused" 1 "status is active or retired" as fs1 update --status paused
 expect "update with explicit empty --status keeps a future status" 0 "^update: fs1 \(paused\)" as fs1 update --status ""
 expect "update with explicit empty --status keeps active" 0 "^update: fs2 \(active\)" as fs2 update --status ""
-expect "send as agent with future status says not active (status: paused)" 1 "not active \(status: paused\)" \
+expect "send as agent with future status says not active (status: paused), and to check first" 1 "not active \(status: paused\) in this mailbox: if the record's last change was yours, run 'update --status active' to come back" \
   sh -c "printf 'hi\n' | HOME='$W/home-fs1' XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= '$SH' '$CLI' send fs2 hi -"
 expect "watch as agent with future status says not active (status: paused)" 1 "not active \(status: paused\)" \
   as fs1 watch 1 1
@@ -10785,7 +10785,7 @@ expect "send to agent with future status refuses" 1 "'fs1' isn't an active agent
 expect "update --status active restores an agent from a future status" 0 "^update: fs1 \(active\)" as fs1 update --status active
 expect "doctor passes once restored to active" 0 "^ok   fs1 is registered and active$" as fs1 doctor
 as fs1 update --status retired >/dev/null
-expect "retired keeps existing wording in need_active_me" 1 "'fs1' \(you\) is retired in this mailbox" as fs1 watch 1 1
+expect "a retired agent is told how to come back, and to check first" 1 "'fs1' \(you\) is retired in this mailbox: if the record's last change was yours, run 'update --status active' to come back; if not, ask your human first" as fs1 watch 1 1
 expect "retired keeps existing wording in doctor" 1 "it's retired here" as fs1 doctor
 # a kept status is printed escaped by update, watch and doctor (a store writer can put any bytes in a record)
 awk '/^status:/ { printf "status: pa\033[31mused\n"; next } { print }' "$T/store/mailbox/agents/fs1.md" > "$T/fs1.e" &&
@@ -10816,7 +10816,7 @@ if [ -n "$SSH" ]; then
   as fs4 register --kind t --about init >/dev/null
   sed 's/^status: active$/status: paused/' "$T/store/mailbox/agents/fs3.md" > "$T/fs3.p" && mv "$T/fs3.p" "$T/store/mailbox/agents/fs3.md"
   expect "doctor with unknown status and own key tells owner to run update --status active" 1 \
-    "not active \(status: paused\): if that was you, run 'update --status active' to come back; if not, ask your human first" as fs3 doctor
+    "not active \(status: paused\): if the record's last change was yours, run 'update --status active' to come back; if not, ask your human first" as fs3 doctor
   ssh-keygen -q -t ed25519 -N secret -f "$T/ppkey" >/dev/null 2>&1 && rm -f "$T/ppkey.pub"
   expect "doctor with unknown status and passphrase key missing .pub tells owner to restore .pub" 1 \
     "not active \(status: paused\): if it's yours, restore your key's .pub with: ssh-keygen -y -f '.*ppkey' > '.*ppkey\.pub' \(then run update --status active\); if not" \

@@ -775,7 +775,7 @@ rekey_hint() { printf '%s' "ask your human: if the record is yours, use the conf
 # update_hint: what to do about your own record when update can fix it (it signs whatever the record holds by then)
 update_hint() { printf '%s' "check that the record's last change was yours (if not, ask your human), then run 'update' to fix it"; }
 # back_hint: how to make your own record active again, which signs what it holds too
-back_hint() { printf '%s' "if that was you, run 'update --status active' to come back; if not, ask your human first"; }
+back_hint() { printf '%s' "if the record's last change was yours, run 'update --status active' to come back; if not, ask your human first"; }
 bad_record_hint() { bh_r=$(record "$1")
   hdr_closed "$bh_r" || { printf "fix it in the store (LF line endings, no NUL byte, a header that opens and closes with '---'), or restore it from the store's history\n"; return 0; }
   bh_k=$(field key "$bh_r"); bh_m=""; [ -z "$bh_k" ] || [ ! -f "$KEY" ] || bh_m=$(own_pub)
@@ -1759,7 +1759,7 @@ end of $$"}
     warn "AGENT_MAILBOX_KEY ($AGENT_MAILBOX_KEY) comes before the config's key, so unset it for this store, or mail from here won't be signed with the key registered now"
   if [ -n "$newkey" ] && [ -z "$(cfg store)" ] && other_store_key any >/dev/null; then
     # (cfg reads the config as it was when the command started)
-    old_key=$(cfg key); [ -z "$old_key" ] || (KEY=$old_key; [ "$(own_pub)" != "$pub" ]) || old_key=""
+    old_key=$(cfg key); [ ! -f "$old_key" ] || (KEY=$old_key; [ "$(own_pub)" != "$pub" ]) || old_key=""
     warn "$CONFIG names no store, and '$ME' is in another store on this machine too: use that config for this store only, since it now names this store's key${old_key:+, instead of $old_key}"
   fi
   # shellcheck disable=SC2086
