@@ -2544,10 +2544,11 @@ export)
     printf 'window.__agentMailboxStatus({"format":1,"seq":%s,"checked_at":"%s","interval":%s,"error":%s});\n' \
       "$1" "$2" "${wsec:-null}" "$es_err" | ex_put "$ex_dir/status.js"; }
   ex_addr=$(ex_redact "$STORE") ex_hr=$(no_dots "$ROOT") ex_hre='^(hold|release):' good="" seq=0 last_tip="" last_ok="" last_sum=""
-  # (seq goes on from the data.js in the folder, whichever export wrote it, so a page that's open sees it go up)
+  # (seq is the time, or one more than the last in the folder, whichever export wrote it, if that's later: a page that's
+  # open sees it go up, and a folder made again never repeats one)
   ex_seq() { [ -L "$ex_dir/data.js" ] || [ ! -f "$ex_dir/data.js" ] || xs=$(dd if="$ex_dir/data.js" bs=100 count=1 2>/dev/null | LC_ALL=C tr '\n' ' ' |
       LC_ALL=C sed -n 's/^window.__agentMailboxData({"format":1,"seq":\([1-9][0-9]*\),.*/\1/p')
-    case "${xs:-}" in (''|*[!0-9]*) xs=0 ;; esac; [ ${#xs} -le 9 ] || xs=0; printf '%s\n' "$xs"; }
+    case "${xs:-}" in (''|*[!0-9]*) xs=0 ;; esac; [ ${#xs} -le 15 ] || xs=0; printf '%s\n' "$xs"; }
   # ex_reg <folder>: what a message's status depends on besides the message: every record there, its store.md, the pins
   ex_reg() { for er_f in "$1"/agents/*.md; do [ -f "$er_f" ] && [ ! -L "$er_f" ] || continue
       er_n=$(basename "$er_f" .md); matches "$NAME_RE" "$er_n" || continue
@@ -2628,7 +2629,7 @@ export)
             printf "{\"to\":\"%s\",\"sent\":\"%s\",\"kind\":\"%s\",\"item\":\"%s\",\"version\":\"%s\",\"from\":\"%s\",\"file\":\"%s\",\"status\":\"%s\",\"key_note\":%s}", $1, $2, $3, $4, $5, $6, $7, $8, kn }
           END { print "]" }' > "$tmpd/holds.json"
       for x in members messages holds; do ex_whole "$tmpd/$x.json" || die "can't write $tmpd"; done
-      hist=${AD_HISTORY:-current}; [ "$hist" = full ] || hist=current; nseq=$(ex_seq); [ "$nseq" -ge "$seq" ] || nseq=$seq; nseq=$((nseq + 1))
+      hist=${AD_HISTORY:-current}; [ "$hist" = full ] || hist=current; nseq=$(ex_seq); [ "$nseq" -ge "$seq" ] || nseq=$seq; nseq=$((nseq + 1)) nsn=$(date +%s); [ "$nseq" -ge "$nsn" ] || nseq=$nsn
       # (a store or pins that changed while they were read: what was read may mix the two, so the next check reads again)
       if [ "$ADAPTER" = git ]; then atip=$tip; else atip=$(ad_ro_sync) || die "can't reach the store"; fi
       [ "$atip" = "$tip" ] && ex_reg "$M" | cmp -s - "$tmpd/c.reg" || tip=-

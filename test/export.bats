@@ -16,6 +16,7 @@ within() {
 }
 
 # load_export <data.js> <status.js> <js-expr>: run JS in node (reads files as UTF-8, as browsers do)
+seq_in() { head -c 80 "$1" | sed 's/.*"seq":\([0-9]*\),.*/\1/'; }
 load_export() {
   command -v node >/dev/null 2>&1 || skip "node is required to verify JS output"
   node -e '
@@ -115,7 +116,7 @@ EOF
 
   load_export "$out/data.js" "$out/status.js" "
     if (data.format !== 1 || status.format !== 1) throw new Error('bad format');
-    if (data.seq !== 1 || status.seq !== 1) throw new Error('bad seq');
+    if (!(data.seq > 1700000000) || status.seq !== data.seq) throw new Error('bad seq');
     if (status.error !== null || status.interval !== null) throw new Error('bad status');
     if (data.store.adapter !== 'git' || data.store.history !== 'full') throw new Error('bad store meta');
     if (data.members.length !== 2) throw new Error('expected 2 members, got ' + data.members.length);
@@ -282,9 +283,11 @@ EOF
   local s1; s1=$(cat "$out/status.js")
   local d_before; d_before=$(stat -c '%i %Y' "$out/data.js" 2>/dev/null || stat -f '%i %m' "$out/data.js")
   load_export "$out/data.js" "$out/status.js" "
-    if (data.seq !== 1 || status.seq !== 1 || status.interval !== 1 || status.error !== null)
+    if (!(data.seq > 1700000000) || status.seq !== data.seq || status.interval !== 1 || status.error !== null)
       throw new Error('bad initial watch state');
   "
+
+  local q1; q1=$(seq_in "$out/data.js")
 
   # Wait for an idle refresh: status.js updates checked_at, data.js is NOT rewritten (same inode & mtime)
   within 60 sh -c "[ \"\$(cat '$out/status.js')\" != '$s1' ]"
@@ -292,35 +295,37 @@ EOF
   [ "$d_before" = "$d_after" ] || { echo "data.js rewritten on idle tick ($d_before -> $d_after)" >&2; return 1; }
   local ok_at; ok_at=$(node -e 'const fs=require("fs"),vm=require("vm"); let s; vm.runInNewContext(fs.readFileSync(process.argv[1],"utf8"),{window:{__agentMailboxStatus(v){s=v}}}); console.log(s.checked_at);' "$out/status.js")
 
-  # Break the store -> data.js stays at seq=1, status.js keeps checked_at frozen and reports error
+  # Break the store -> data.js keeps its seq, status.js keeps checked_at frozen and reports error
   mv "$dstore/mailbox/store.md" "$dstore/mailbox/store.md.gone"
   within 60 sh -c "! grep -q '\"error\":null' '$out/status.js'"
   local err_at; err_at=$(node -e 'const fs=require("fs"),vm=require("vm"); let s; vm.runInNewContext(fs.readFileSync(process.argv[1],"utf8"),{window:{__agentMailboxStatus(v){s=v}}}); console.log(s.checked_at);' "$out/status.js")
   sleep 1.2
   load_export "$out/data.js" "$out/status.js" "
-    if (data.seq !== 1 || status.seq !== 1) throw new Error('seq changed on error');
+    if (data.seq !== $q1 || status.seq !== $q1) throw new Error('seq changed on error');
     if (status.checked_at !== '$err_at') throw new Error('checked_at moved during error: ' + status.checked_at + ' vs $err_at');
     if (status.checked_at < '$ok_at') throw new Error('checked_at regressed');
     if (!status.error) throw new Error('expected non-null error');
   "
 
-  # Restore store and send a second message -> seq advances to 2, error clears, both messages present
+  # Restore store and send a second message -> seq goes up, error clears, both messages present
   mv "$dstore/mailbox/store.md.gone" "$dstore/mailbox/store.md"
   HOME="$hw" "$SH" "$CLI" send alice w2 "$T/reply.md" >/dev/null
-  within 60 sh -c "grep -q '\"seq\":2' '$out/status.js'"
+  within 60 sh -c "! grep -q '\"seq\":$q1,' '$out/status.js'"
   load_export "$out/data.js" "$out/status.js" "
-    if (data.seq !== 2 || status.seq !== 2 || status.error !== null) throw new Error('expected clean seq=2');
+    if (!(data.seq > $q1) || status.seq !== data.seq || status.error !== null) throw new Error('expected a clean, later seq');
     if (data.messages.length !== 2) throw new Error('expected 2 msgs, got ' + data.messages.length);
   "
 
-  # Change local pin for alice -> cache drops, seq advances to 3, status becomes changed (when ssh-keygen is present)
+  local q2; q2=$(seq_in "$out/data.js")
+
+  # Change local pin for alice -> cache drops, seq goes up, status becomes changed (when ssh-keygen is present)
   if command -v ssh-keygen >/dev/null 2>&1; then
     local dsid; dsid=$(printf '%s' "$dstore|mailbox|main" | { sha256sum 2>/dev/null || shasum -a 256; } | cut -c1-16)
     mkdir -p "$hw/.local/state/agent-mailbox/pins/$dsid"
     printf '0000000000000000\n' > "$hw/.local/state/agent-mailbox/pins/$dsid/alice"
-    within 60 sh -c "grep -q '\"seq\":3' '$out/status.js'"
+    within 60 sh -c "! grep -q '\"seq\":$q2,' '$out/status.js'"
     load_export "$out/data.js" "$out/status.js" "
-      if (data.seq !== 3 || data.messages[0].status !== 'changed')
+      if (!(data.seq > $q2) || data.messages[0].status !== 'changed')
         throw new Error('expected pin change to invalidate cache: ' + JSON.stringify(data.messages[0]));
     "
   fi
@@ -407,13 +412,19 @@ as_al() { HOME="$H" "$SH" "$CLI" "$@"; }
   load_export "$T/exp-gone/data.js" "$T/exp-gone/status.js" "if (data.messages.length) throw new Error(JSON.stringify(data.messages))"
 }
 
-@test "seq goes on from the folder's last export" {
+@test "seq only goes up: from the folder's last export, and in a folder made again" {
   dirstore seq
   expect 0 "^$" as_al export "$T/exp-seq"
-  grep -q '"seq":1,' "$T/exp-seq/status.js"
+  local a b; a=$(seq_in "$T/exp-seq/data.js")
+  # Two in one second, or a clock set back: one more than the last
+  sed 's/"seq":[0-9]*,/"seq":3000000000,/' "$T/exp-seq/data.js" > "$T/seq-new"; cat "$T/seq-new" > "$T/exp-seq/data.js"
   expect 0 "^$" as_al export "$T/exp-seq/"
-  grep -q '"seq":2,' "$T/exp-seq/status.js"
-  head -c 80 "$T/exp-seq/data.js" | grep -q '"seq":2,'
+  [ "$(seq_in "$T/exp-seq/data.js")" -eq 3000000001 ]
+  grep -q '"seq":3000000001,' "$T/exp-seq/status.js"
+  # The folder made again: a page left open on the old one must not take the new for the same data
+  mv "$T/exp-seq" "$T/exp-seq-old"; sleep 1.1
+  expect 0 "^$" as_al export "$T/exp-seq"
+  b=$(seq_in "$T/exp-seq/data.js"); [ "$b" -gt "$a" ]
 }
 
 @test "--watch lists a hold again when its message changes in place on a dir store" {
@@ -608,10 +619,11 @@ EOF
   as_al export "$T/exp-own" --watch 1 >/dev/null 2>&1 3>&- &
   local wp=$! s d; BG_PIDS="$BG_PIDS $wp"
   within 60 test -f "$T/exp-own/status.js"
+  s=$(seq_in "$T/exp-own/data.js")
   expect 0 "^$" as_al export "$T/exp-own" --days 30
   within 60 grep -q '"days":7,' "$T/exp-own/data.js"
-  within 60 grep -q '"seq":3,.*"interval":1' "$T/exp-own/status.js"
-  [ "$(head -c 60 "$T/exp-own/data.js" | sed 's/.*"seq":\([0-9]*\),.*/\1/')" -eq 3 ]
+  d=$(seq_in "$T/exp-own/data.js"); [ "$d" -ge $((s + 2)) ]
+  within 60 grep -q "\"seq\":$d,.*\"interval\":1" "$T/exp-own/status.js"
 }
 
 @test "a signature that reads bad once, as when ssh-keygen is killed, is checked again" {

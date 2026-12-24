@@ -269,18 +269,18 @@ NODE
 
     // Bidirectional, branching, cycle-safe, duplicate bare filename NOT merged, orphan siblings linked
     const msgs = [
-      { id: "inbox/b/m1.md", file: "m1.md", sent: "2026-12-24T01:00:00Z", context: "ctx1", in_reply_to: "none" },
-      { id: "inbox/a/m2.md", file: "m2.md", sent: "2026-12-24T02:00:00Z", context: "ctx1", in_reply_to: "m1.md" },
+      { id: "inbox/b/m1.md", file: "m1.md", from: "a", inbox: "b", sent: "2026-12-24T01:00:00Z", context: "ctx1", in_reply_to: "none" },
+      { id: "inbox/a/m2.md", file: "m2.md", from: "b", inbox: "a", sent: "2026-12-24T02:00:00Z", context: "ctx1", in_reply_to: "m1.md" },
       { id: "inbox/b/m3.md", file: "m3.md", sent: "2026-12-24T03:00:00Z", context: "ctx1", in_reply_to: "inbox/a/m2.md" },
-      { id: "inbox/c/m4.md", file: "m4.md", sent: "2026-12-24T02:30:00Z", context: "ctx1", in_reply_to: "m2.md" },
+      { id: "inbox/a/m4.md", file: "m4.md", from: "b", inbox: "a", sent: "2026-12-24T02:30:00Z", context: "ctx1", in_reply_to: "m2.md" },
       { id: "inbox/d/m5.md", file: "m5.md", sent: "2026-12-24T04:00:00Z", context: "ctx1", in_reply_to: "none" },
-      { id: "inbox/a/c1.md", file: "c1.md", sent: "2026-12-24T05:00:00Z", context: "cyc", in_reply_to: "c2.md" },
-      { id: "inbox/b/c2.md", file: "c2.md", sent: "2026-12-24T05:01:00Z", context: "cyc", in_reply_to: "c1.md" },
+      { id: "inbox/a/c1.md", file: "c1.md", from: "b", inbox: "a", sent: "2026-12-24T05:00:00Z", context: "cyc", in_reply_to: "c2.md" },
+      { id: "inbox/b/c2.md", file: "c2.md", from: "a", inbox: "b", sent: "2026-12-24T05:01:00Z", context: "cyc", in_reply_to: "c1.md" },
       { id: "inbox/alice/dup.md", file: "dup.md", sent: "2026-12-24T06:00:00Z", context: "d1", in_reply_to: "none" },
       { id: "inbox/bob/dup.md", file: "dup.md", sent: "2026-12-24T06:00:00Z", context: "d2", in_reply_to: "none" },
       { id: "inbox/carol/rdup.md", file: "rdup.md", sent: "2026-12-24T06:01:00Z", context: "d1", in_reply_to: "dup.md" },
-      { id: "inbox/a/o1.md", file: "o1.md", sent: "2026-12-24T07:00:00Z", context: "orp", in_reply_to: "aged.md" },
-      { id: "inbox/b/o2.md", file: "o2.md", sent: "2026-12-24T07:01:00Z", context: "orp", in_reply_to: "aged.md" }
+      { id: "inbox/a/o1.md", file: "o1.md", from: "b", inbox: "a", sent: "2026-12-24T07:00:00Z", context: "orp", in_reply_to: "aged.md" },
+      { id: "inbox/b/o2.md", file: "o2.md", from: "a", inbox: "b", sent: "2026-12-24T07:01:00Z", context: "orp", in_reply_to: "aged.md" }
     ];
     for (const target of [msgs[0], msgs[1], msgs[2], msgs[3]]) {
       const th = logic.buildThread(msgs, target);
@@ -299,6 +299,24 @@ NODE
     for (const [t, want] of [[0, "carol/n,al/rc"], [2, "carol/n,al/rc"], [1, "dave/n,al/rd"], [3, "dave/n,al/rd"]])
       assert(logic.buildThread(two, two[t]).chain.map(m => m.id.slice(6, -3)).join(",") === want, "thread of copy " + t + ": " + logic.buildThread(two, two[t]).chain.map(m => m.id));
     assert(logic.buildThread(msgs, msgs[10]).chain.map(m => m.file).join(",") === "o1.md,o2.md", "orphan siblings must stay linked");
+
+    // On a store that keeps no consumed mail only one copy may be left: an answer never joins the copy of another agent
+    const ids = (list, t) => logic.buildThread(list, t).chain.map(m => m.id.slice(6, -3)).join(",");
+    assert(ids([two[0], two[3]], two[3]) === "al/rd" && ids([two[0], two[3]], two[0]) === "carol/n", "dave answered a copy that is gone");
+    assert(ids([two[2], two[3]], two[2]) === "al/rc", "two answers to two notes that are gone stay apart");
+    assert(ids([two[1], two[2], two[3]], two[1]) === "dave/n,al/rd", "only the answer of dave joins the copy of dave");
+    // The sender following up on their own note to the same agent
+    const fu = { id: "inbox/dave/fu.md", file: "fu.md", inbox: "dave", from: "al", sent: "2026-12-24T06:03:00Z", in_reply_to: "n.md" };
+    assert(ids(two.concat(fu), fu) === "dave/n,al/rd,dave/fu", "follow-up: " + ids(two.concat(fu), fu));
+    // Somebody else brought in: the note its reader got, or the one its sender wrote to a third agent
+    const third = { id: "inbox/dave/t.md", file: "t.md", inbox: "dave", from: "erin", sent: "2026-12-24T06:04:00Z", in_reply_to: "n.md" };
+    assert(ids([two[0], two[1], third], third) === "dave/n,dave/t", "third agent: " + ids([two[0], two[1], third], third));
+    const fwd = { id: "inbox/erin/f.md", file: "f.md", inbox: "erin", from: "al", sent: "2026-12-24T06:05:00Z", in_reply_to: "n.md" };
+    assert(ids([two[0], fwd], fwd) === "carol/n,erin/f" && ids([two[0], two[1], fwd], fwd) === "erin/f", "passed on: joined only when it can be one note");
+    // An answer in the same second comes after its message, whatever the names
+    const same = [{ id: "inbox/z/q.md", file: "q.md", inbox: "z", from: "al", sent: "2026-12-24T06:00:00Z", in_reply_to: "none" },
+      { id: "inbox/al/a.md", file: "a.md", inbox: "al", from: "z", sent: "2026-12-24T06:00:00Z", in_reply_to: "q.md" }];
+    assert(ids(same, same[1]) === "z/q,al/a", "same second: " + ids(same, same[1]));
 
     const nh = logic.normalizeHolds([null, { item: "x/y#1", version: "v1,v2", kind: "conflict", status: "changed", key_note: "note", from: "a", to: "b", sent: "2026-12-24T01:00:00Z" }]);
     assert(nh.length === 1 && nh[0].kind === "conflict" && nh[0].status === "changed" && nh[0].key_note === "note", "hold passthrough");
@@ -377,7 +395,7 @@ NODE
 
     app.applyData(data(1, [1, 2, 3, 4, 5]));
     assert(rowIds() === "5,4,3,2,1", "newest first: " + rowIds());
-    const row3 = feed.children[2].children[1], req3 = reqs.children[2];
+    let row3 = feed.children[2].children[1]; const req3 = reqs.children[2];
     row3.focus(); ops.moved = 0;
 
     // The two newest rows leave (they sit before the focused row) and a new one arrives
@@ -409,11 +427,18 @@ NODE
     doc.getElementById("thread-close").focus();
     app.closeThread();
     assert(doc.activeElement === row3 && row3.getAttribute("aria-pressed") === "false", "closing returns focus to the row that opened it");
+    // A minute later, with no new data, the time labels move on by themselves
+    const rel = data(5, [2, 6, 7]); rel.messages[2].sent = new Date(Date.now() - 600000).toISOString().replace(/\.\d{3}Z$/, "Z"); app.applyData(rel);
+    const shown = () => ops.textWrites.filter(t => / min ago$/.test(t)).pop(), RealDate = ctx.Date, was = shown();
+    app.tick(); ctx.Date = class extends RealDate { constructor(...a) { if (a.length) super(...a); else super(RealDate.now() + 120000); } static now() { return RealDate.now() + 120000; } };
+    app.tick(); ctx.Date = RealDate;
+    assert(was === "10 min ago" && shown() === "12 min ago", "relabelled: " + was + " -> " + shown());
+    app.applyData(data(6, [1, 2, 3, 6, 7])); row3 = feed.children[2].children[1]; row3.focus();
     // The focused row itself leaves: focus goes to the row now in its place, in the feed and in the requests
-    app.applyData(data(5, [2, 6, 7]));
+    app.applyData(data(7, [2, 6, 7]));
     assert(doc.activeElement === feed.children[2].children[1], "focus moves to the next feed row");
     reqs.children[1].focus();
-    app.applyData(data(6, [2, 7]));
+    app.applyData(data(8, [2, 7]));
     assert(doc.activeElement === reqs.children[1], "focus moves to the next request");
   '
 }
@@ -557,23 +582,22 @@ NODE
     let n = pollTimers();
     assert(poll(st()) === null && pollTimers() === n + 1 && pill().startsWith("Live"), "a good check with nothing new schedules the next: " + pill());
 
-    // 5. status.js goes missing: never "Live" from the old one. Back with the same seq, its data is loaded again (it may be a new folder)
+    // 5. status.js goes missing: never "Live" from the old one. Back with a new seq (the folder made again), its data is shown
     n = pollTimers();
     assert(poll(null) === null && pollTimers() === n + 1 && pill() === "status.js unavailable", "failed status load: " + pill());
-    const d9 = poll(st());
-    assert(d9 && /^data\.js/.test(d9.src), "data.js must be loaded again after status.js was missing");
-    ctx.__agentMailboxData(goodData(1, 4)); d9.onload();
+    const d9 = poll(st({ seq: 9 }));
+    assert(d9 && /^data\.js/.test(d9.src), "a new seq loads data.js");
+    ctx.__agentMailboxData(goodData(9, 4)); d9.onload();
     assert(doc.getElementById("feed-count").textContent === "4" && pill().startsWith("Live"), "new folder shown");
 
-    // 6. A single export into a new folder: seq 1 again, a new check time
-    const later = new Date(Date.parse(nowIso) + 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
-    const d10 = poll(st({ interval: null })) || null;
-    if (d10) { ctx.__agentMailboxData(goodData(1, 4)); d10.onload(); }
-    assert(poll(st({ interval: null })) === null, "the same single export is not loaded twice");
-    const d11 = poll(st({ interval: null, checked_at: later }));
-    assert(d11, "a single export made again must be loaded");
-    ctx.__agentMailboxData(goodData(1, 5)); d11.onload();
-    assert(doc.getElementById("feed-count").textContent === "5", "the new export is shown");
+    // 6. Newer messages still loading: the page keeps the last check that goes with what it shows
+    const s6b = st({ seq: 2, checked_at: new Date(Date.parse(nowIso) + 1000).toISOString().replace(/\.\d{3}Z$/, "Z"), interval: 77 });
+    const slow = poll(s6b); app.tick();
+    assert(slow && pill().includes("every 30 s"), "status.js of messages not shown yet must not count: " + pill());
+    slow.onerror();
+    assert(/keeping previous view/.test(pill()), "data.js failed: " + pill());
+    const back = poll(s6b); ctx.__agentMailboxData(goodData(2, 4)); back.onload();
+    assert(pill().includes("every 77 s"), "loaded: " + pill());
   '
 }
 

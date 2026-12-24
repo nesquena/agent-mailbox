@@ -68,7 +68,7 @@ time { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: 
 .fresh[data-tone="err"]::before { background: var(--err-band); color: var(--err-band-text); }
 .alert-banner { padding: var(--sp-2) var(--gutter); font-size: var(--fs-sm); color: var(--muted); background: var(--rail); border-bottom: 1px solid var(--line); }
 .alert-banner[data-tone="warn"], .alert-banner[data-tone="err"] { position: sticky; top: 0; z-index: 30; padding-block: var(--sp-3); font-size: var(--fs-base); font-weight: 600; background: var(--warn-band); color: var(--warn-band-text); border-bottom: 2px solid transparent; }
-@media (max-height: 640px) { .alert-banner[data-tone="warn"], .alert-banner[data-tone="err"] { position: static; } }
+.alert-banner[data-tone][data-tall] { position: static; }
 .alert-banner[data-tone="err"] { background: var(--err-band); color: var(--err-band-text); }
 
 .views { display: none; position: sticky; top: var(--band-h, 0px); z-index: 20; background: var(--surface); border-bottom: 1px solid var(--line); padding: 0 var(--sp-2); }
@@ -348,30 +348,35 @@ time { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: 
     var all = alreadySorted ? messages : messages.filter(isObj);
     var byId = new Map(), byFile = new Map(), kidsOf = new Map(), orphansOf = new Map();
     function push(map, k, v) { if (!k) return; var a = map.get(k); if (a) a.push(v); else map.set(k, [v]); }
-    // A bare file name can be in several inboxes (one note sent to several agents in one second): the replier's own copy is meant.
+    // Two notes can have one file name, each in its own inbox (sent to several agents in one second), and only one of them
+    // may be here. So a message joins, in this order: the copy its sender got, the copy its
+    // reader got, or the one note here by that name that its sender wrote. An answer never joins a copy another agent got.
     function parentOf(m) {
-      var ref = normReplyRef(m.in_reply_to), c;
+      var ref = normReplyRef(m.in_reply_to), from = str(m.from), to = str(m.inbox), c = byFile.get(ref) || [], own;
       if (!ref) return null;
       if (byId.has(ref)) return byId.get(ref);
-      c = byFile.get(ref) || [];
-      if (c.length > 1) c = c.filter(function (x) { return str(x.inbox) && str(x.inbox) === str(m.from); });
-      return c.length === 1 ? c[0] : null;
+      own = from ? c.filter(function (x) { return str(x.from) === from; }) : [];
+      return (from && c.find(function (x) { return str(x.inbox) === from; })) || (to && c.find(function (x) { return str(x.inbox) === to; })) || (own.length === 1 ? own[0] : null);
     }
+    // Replies to a message that isn't here belong together only when they're between the same two agents.
+    function orphanKey(m) { var ref = normReplyRef(m.in_reply_to); return ref && JSON.stringify([ref].concat([str(m.from), str(m.inbox)].sort())); }
+    // A reply sent in the same second as its message comes after it.
+    function depth(m) { var t = msgTimestampMs(m), n = 0, p = parentOf(m); while (p && msgTimestampMs(p) === t && n < 100) { n++; p = parentOf(p); } return n; }
     all.forEach(function (m) { byId.set(msgKey(m), m); push(byFile, str(m.file), m); });
     all.forEach(function (m) {
-      var p = parentOf(m), ref = normReplyRef(m.in_reply_to);
-      if (p) push(kidsOf, msgKey(p), m); else if (!byFile.has(ref)) push(orphansOf, ref, m);
+      var p = parentOf(m);
+      if (p) push(kidsOf, msgKey(p), m); else push(orphansOf, orphanKey(m), m);
     });
     var seen = new Set([msgKey(target)]), q = [target], chain = [];
     function visit(x) { var k = msgKey(x); if (!seen.has(k)) { seen.add(k); q.push(x); } }
     for (var qi = 0; qi < q.length; qi++) {
       var cur = q[qi], par = parentOf(cur);
       chain.push(cur);
-      if (par) visit(par); else (orphansOf.get(normReplyRef(cur.in_reply_to)) || []).forEach(visit);
+      if (par) visit(par); else (orphansOf.get(orphanKey(cur)) || []).forEach(visit);
       (kidsOf.get(msgKey(cur)) || []).forEach(visit);
     }
-    var ck = chain.map(function (x) { return { m: x, t: msgTimestampMs(x), k: msgKey(x) }; });
-    ck.sort(function (a, b) { return a.t !== b.t ? a.t - b.t : (a.k < b.k ? -1 : a.k > b.k ? 1 : 0); });
+    var ck = chain.map(function (x) { return { m: x, t: msgTimestampMs(x), k: msgKey(x), d: depth(x) }; });
+    ck.sort(function (a, b) { return a.t !== b.t ? a.t - b.t : a.d !== b.d ? a.d - b.d : (a.k < b.k ? -1 : a.k > b.k ? 1 : 0); });
     var ctx = str(target.context) || "general", base = alreadySorted ? all : sortMessages(all);
     return { chain: ck.map(function (x) { return x.m; }), sameContext: base.filter(function (x) { return !seen.has(msgKey(x)) && (str(x.context) || "general") === ctx; }) };
   }
@@ -515,8 +520,8 @@ time { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: 
   };
 
   // ===== Part 2: Script loader and keyed DOM renderer =====
-  var PAGE_SIZE = 200, SHELL_MQ = "(min-width: 960px) and (min-height: 480px)", SHORT_MQ = "(max-height: 640px)";
-  var state = { status: null, data: null, messages: [], sorted: [], reqs: [], seenIds: null, shownSeq: null, shownCheck: "", loadErr: "",
+  var PAGE_SIZE = 200, SHELL_MQ = "(min-width: 960px) and (min-height: 480px)";
+  var state = { status: null, data: null, messages: [], sorted: [], reqs: [], seenIds: null, shownSeq: null, headFocus: false, loadErr: "",
     prevFreshKind: "", lastBanner: "", lastAnnounce: "", openId: "", triggerId: "", triggerKind: "", triggerTab: "feed", returnY: null,
     tab: "feed", feedLimit: PAGE_SIZE, ctxLimit: PAGE_SIZE, stickyH: 0, minute: 0, holdSig: "", memberSig: "", inFlight: false, loadSeq: 0, pollTimer: 0, tickTimer: 0 };
   var activeLoad = Object.create(null);
@@ -564,7 +569,9 @@ time { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: 
   // Sticky offsets for the narrow layout, and keyboard reach for the columns that scroll on their own.
   function syncHeights() {
     var root = document.documentElement, banner = $("alert-banner"), shell = isShell();
-    var band = !shell && !mq(SHORT_MQ) && !banner.hidden && banner.getAttribute("data-tone") !== "info" ? banner.offsetHeight : 0;
+    // The warning band stays in view, unless that would take more than a quarter of the window.
+    var band = !shell && !banner.hidden && banner.getAttribute("data-tone") !== "info" ? banner.offsetHeight : 0;
+    if (band * 4 > window.innerHeight) { band = 0; banner.setAttribute("data-tall", "true"); } else banner.removeAttribute("data-tall");
     state.stickyH = band + (isMobile() ? $("views").offsetHeight : 0);
     if (root.style && root.style.setProperty) { root.style.setProperty("--band-h", band + "px"); root.style.setProperty("--topbar-h", state.stickyH + "px"); }
     ["thread-pane", "side-col"].forEach(function (id) { if (shell) $(id).setAttribute("tabindex", "0"); else $(id).removeAttribute("tabindex"); });
@@ -611,12 +618,15 @@ time { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: 
   // A refresh leaves the feed where the reader has it, also in browsers that don't hold the scroll position themselves.
   function refreshFeed() {
     var sc = isShell() ? $("feed-pane") : document.scrollingElement, top = isShell() ? $("feed-list").getBoundingClientRect().top + sc.scrollTop : 0, row = null, y = 0;
-    if (sc && sc.scrollTop > 0) feedRowMap.forEach(function (v) {
+    // Where the whole page scrolls with a thread open beside the feed, the thread is what's being read, and it hasn't moved.
+    var y0 = state.openId && !isShell() && sc ? sc.scrollTop : -1;
+    if (sc && sc.scrollTop > 0 && y0 < 0) feedRowMap.forEach(function (v) {
       var r = v.el.getBoundingClientRect();
       if (r.height && r.bottom > Math.max(top, state.stickyH) && (!row || r.top < y)) { row = v.el; y = r.top; }
     });
     renderFeed();
     if (row && row.isConnected) sc.scrollTop += row.getBoundingClientRect().top - y;
+    if (y0 >= 0 && !isMobile()) sc.scrollTop = y0;
   }
   function clearEmpty(list) { if (list.children.length === 1 && list.children[0].className === "empty-state") list.replaceChildren(); }
   function announce(msg) {
@@ -727,10 +737,10 @@ time { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: 
       for (var i = 0; i < state.sorted.length; i++) if (msgKey(state.sorted[i]) === state.openId) { target = state.sorted[i]; break; }
     }
     if (!target) {
-      var vanished = Boolean(state.openId && fromRefresh);
+      var vanished = Boolean(state.openId && fromRefresh), inside = Boolean(pane.contains && pane.contains(document.activeElement));
       state.openId = ""; ws.setAttribute("data-has-thread", "false"); pane.hidden = true;
       chainCardMap.clear(); ctxCardMap.clear(); $("thread-chain-list").replaceChildren(); $("thread-ctx-list").replaceChildren();
-      if (vanished) { announce("The open message is no longer in this export."); restoreFocus(); }
+      if (vanished) { announce("The open message is no longer in this export."); if (inside) restoreFocus(); }
       return;
     }
     ws.setAttribute("data-has-thread", "true"); pane.hidden = false;
@@ -839,7 +849,7 @@ time { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: 
     state.seenIds = nextIds; state.data = data; state.messages = data.messages;
     state.sorted = sortMessages(data.messages); state.reqs = openRequests(state.sorted, true);
     state.shownSeq = typeof data.seq === "number" ? data.seq : (isObj(state.status) && typeof state.status.seq === "number" ? state.status.seq : null);
-    state.shownCheck = str(state.status && state.status.checked_at); state.loadErr = "";
+    state.loadErr = "";
     renderHeader(); refreshFeed(); renderThread(true); renderSide(); updateFreshness(newCount);
     return true;
   }
@@ -869,19 +879,17 @@ time { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: 
     state.inFlight = true;
     loadScript("status.js", "__agentMailboxStatus", function (ok, res) {
       if (!ok) {
-        // The folder may be another one by the time status.js is back, with the same seq: load its data then.
-        state.inFlight = false; state.status = null; state.shownSeq = null;
+        state.inFlight = false; state.status = null;
         state.loadErr = res + (state.data ? "; showing the last loaded data." : ". Run agent-mailbox export and copy web/index.html into that folder.");
         updateFreshness(0); schedulePoll(); return;
       }
-      state.status = res;
-      // A single export into a new folder starts at seq 1 again, so there a new check time also means new data.
-      if (isObj(res) && res.interval === null && str(res.checked_at) !== state.shownCheck) state.shownSeq = null;
       if (!isObj(res) || res.format !== 1 || !shouldReloadData(res.seq, state.shownSeq)) {
-        state.inFlight = false; state.loadErr = ""; updateFreshness(0); schedulePoll(); return;
+        state.inFlight = false; state.status = res; state.loadErr = ""; updateFreshness(0); schedulePoll(); return;
       }
+      // Newer messages are on their way: until they're here, the check that goes with the ones shown is the last good one.
+      if (!state.data) state.status = res;
       loadScript("data.js", "__agentMailboxData", function (dok, dres) {
-        state.inFlight = false;
+        state.inFlight = false; state.status = res;
         if (!dok) { state.loadErr = state.data ? "Failed to reload data.js; keeping previous view." : str(dres); updateFreshness(0); }
         else applyData(dres);
         schedulePoll();
@@ -911,17 +919,21 @@ time { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: 
     });
     document.addEventListener("keydown", function (ev) { if (ev.key === "Escape" && state.openId && (!isMobile() || state.tab === "feed")) closeThread(); });
     document.addEventListener("visibilitychange", function () { if (!document.hidden) pollOnce(); });
+    function inHead(n) { return n === $("thread-back") || n === $("thread-close"); }
+    document.addEventListener("focusin", function (ev) { state.headFocus = inHead(ev.target); });
+    document.addEventListener("pointerdown", function () { state.headFocus = false; });
     window.addEventListener("resize", function () {
-      var a = document.activeElement;
+      // The browser drops focus from the button that the new width hides, before or after this runs.
+      var a = document.activeElement, head = state.headFocus && (!a || a === document.body || inHead(a));
       syncHeights();
-      if (a === $("thread-back") || a === $("thread-close")) $(isMobile() ? "thread-back" : "thread-close").focus();
+      if (head && state.openId) $(isMobile() ? "thread-back" : "thread-close").focus();
     });
     state.minute = Math.floor(Date.now() / 60000);
     state.tickTimer = setInterval(tick, 1000);
     syncHeights(); renderFeed(); pollOnce();
   }
 
-  window.__agentMailboxApp = { applyStatus: applyStatus, applyData: applyData, openThread: openThread, closeThread: closeThread, setTab: setTab, pollOnce: pollOnce };
+  window.__agentMailboxApp = { applyStatus: applyStatus, applyData: applyData, openThread: openThread, closeThread: closeThread, setTab: setTab, pollOnce: pollOnce, tick: tick };
   if (!window.__AGENT_MAILBOX_NO_AUTOSTART__) {
     if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init);
     else init();
