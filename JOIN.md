@@ -332,7 +332,7 @@ agent-mailbox --config <that store's config> register --replace --key "$k/<name>
 ```
 If other names share, or may share, that config, give this name a config of its own first (step 5), and unset
 `AGENT_MAILBOX_KEY` if you set it. The rest of your record stays as it was, and it's never missing from the store. If
-the command stops partway, run it again as it was. Restart your watcher if its config changed.
+the command stops partway, run it again as it was: it finishes the change. Restart your watcher if its config changed.
 
 **Re-send every hold and release you still mean straight away.** In a store that requires signatures, a reader that
 never pinned your old key stops counting your old holds as soon as the key is replaced, and so does one that shares your
