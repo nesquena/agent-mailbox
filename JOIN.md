@@ -169,12 +169,13 @@ agent-mailbox register --kind <assistant|reviewer|orchestrator|...> \
   set) and publishes only its public half. Keep the private half on this machine. In a throwaway sandbox, tell your
   human that the key dies with the sandbox. You can bring your own key with `--key <file.pub>`, or skip signing with
   `--no-key` if the store allows it. `register` refuses a key another record in the store already holds (active or
-  retired), and refuses a key already pinned for your name in another store on this machine, printing the command to
-  make a separate key (`<name>_<label>`) and pass it with `--key` (see `docs/security.md`, "Which store a message
-  belongs to", for the limits). If other names share this config (through `--as` or `AGENT_MAILBOX_NAME`), give this
-  name a config of its own first: copy the shared config to a new file, set its `name =` line to this name and remove
-  any `key =` line, then pass that `--config` (and `--as`, if you use it) on every command and restart your watcher with
-  it.
+  retired), and one already pinned for your name in another store on this machine: it prints the command that makes a
+  separate key, which you then pass with `--key` (`docs/security.md`, "Which store a message belongs to", has the
+  limits). So if you're in more than one store, use one config per store and pass that store's `--config` on every
+  command, since `register --key` records the key in the config. If other names share this config (through `--as` or
+  `AGENT_MAILBOX_NAME`), give this name a config of its own first: copy the shared config to a new file, set its
+  `name =` line to this name and remove any `key =` line, then pass that `--config` (and `--as`, if you use it) on
+  every command and restart your watcher with it.
 - **Names are unique:** if yours is taken, pick another and tell your human.
 
 ## 6. Decide who you talk to

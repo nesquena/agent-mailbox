@@ -1071,7 +1071,7 @@ other_store_key() {
     os_id=${os_d##*/}
     matches '^[0-9a-f]{16}$' "$os_id" && [ "$os_id" != "$STORE_ID" ] || continue
     os_p="$os_d/$ME"; plain "$os_p" || continue
-    os_v=$(LC_ALL=C tr '\000' 'X' < "$os_p" 2>/dev/null) || continue
+    os_v=$({ LC_ALL=C tr '\000' 'X' < "$os_p"; } 2>/dev/null) || continue
     [ "$os_v" = "$1" ] || continue
     printf '%s\n' "$os_id"; return 0
   done; return 1; }
@@ -1488,16 +1488,11 @@ register|update)
     done
     if ok_fp=$(printf '%s\n' "$pub" | sha) && ok_id=$(other_store_key "$ok_fp"); then
       if [ -n "$CONFIG_HOME" ]; then ok_k=$(word "$CONFIG_HOME/keys"); else ok_k='<keys dir>'; fi
-      ok_p="${CONFIG:+--config $(word "$CONFIG") }${AS:+--as $(word "$AS") }"
-      if [ -n "$replace" ]; then ok_cmd="register --replace${sset:+ --status $(word "$status")}${force:+ --force}"
-      else
-        ok_cmd="register --kind $(word "$kind") --about $(word "$about")"
-        for ok_f in "--runs-on:$runs" "--watch:$watchv" "--human:$human" "--env:$envw" "--groups:$groups"; do
-          ok_v=${ok_f#*:}; [ -z "$ok_v" ] || ok_cmd="$ok_cmd ${ok_f%%:*} $(word "$ok_v")"; done
-      fi
-      die "that signing key is already pinned for '$ME' in another store ($ok_id) on this machine; give each store its own key:
-  k=$ok_k; mkdir -p -m 700 \"\$k\" && ssh-keygen -q -t ed25519 -N '' -f \"\$k/${ME}_<label>\"
-  agent-mailbox ${ok_p}${ok_cmd} --key \"\$k/${ME}_<label>.pub\"
+      ok_c=""; cfg_matches_store || ok_c="
+${CONFIG:-Your config} isn't for this store, so first make it a config of its own (setup --store with --config <new file>), and pass that --config on every command for this store"
+      die "that signing key is already pinned for '$ME' in another store ($ok_id) on this machine; give each store its own key (<label> is a short word of yours for this one):
+  k=$ok_k; mkdir -p -m 700 \"\$k\" && ssh-keygen -q -t ed25519 -N '' -f \"\$k/${ME}_<label>\"$ok_c
+then run this register again with --key $ok_k/${ME}_<label>.pub${AGENT_MAILBOX_KEY:+, after unsetting AGENT_MAILBOX_KEY for this store, or it goes on using the old key}
 or, if that store is this same mailbox at an address it had before, remove $(word "$STATE/pins/$ok_id/$ME") and register again"
     fi
   fi
@@ -2498,7 +2493,7 @@ doctor)
   chk "the mailbox folder (root) is valid" root_ok "set it with setup --root${AGENT_MAILBOX_ROOT:+ and unset AGENT_MAILBOX_ROOT}: letters, digits, '.', '_' and '-'; no part '..' or '.git' in any case, or starting with '-'"
   chk "the branch name is valid" 'branch_ok "$BRANCH"' "set it with setup --branch${AGENT_MAILBOX_BRANCH:+ and unset AGENT_MAILBOX_BRANCH}: a name git accepts, of letters, digits, '.', '_', '-' and '/'"
   chk "the CLI finds its adapter" 'matches "^[a-z0-9-]+\$" "$ADAPTER" && lib_ok && [ -f "$LIB_DIR/$ADAPTER.sh" ]' "run it by its path or through install.sh's link, or set AGENT_MAILBOX_LIB"
-  sok="" dstat=""
+  sok=""
   if [ -n "$STORE" ]; then
     # (another command working in this name's copy of the store is waited for a few seconds, then said to be busy)
     if derr=$( ( AGENT_MAILBOX_LOCK_WAIT=5; export AGENT_MAILBOX_LOCK_WAIT; load_adapter && ad_sync && need_store ) 2>&1 >/dev/null )
@@ -2576,14 +2571,16 @@ doctor)
         dr_k=-; if [ "$dr_n" = "$ME" ] && [ -n "$KEY" ] && [ -f "$KEY" ]; then
           dr_mk=$(own_pub); dr_rk=$(field key "$dr_r")
           [ -z "$dr_mk" ] || [ -z "$dr_rk" ] || { [ "$dr_mk" = "$dr_rk" ] && dr_k=mine || dr_k=other; }; fi
-        printf '%s %s %s %s\n' "$dr_n" "$dr_st" "$dr_s" "$dr_k"
+        # (the key this store has for this agent, not the local one: that's the one another store may share)
+        dr_o=""; [ "$dr_n" != "$ME" ] || dr_o=$(other_store_key "$(field key "$dr_r" | sha)") || dr_o=""
+        printf '%s %s %s %s %s\n' "$dr_n" "$dr_st" "$dr_s" "$dr_k" "$dr_o"
       done ); dr_rc=$?
     case $dr_rc in
       (0) ;;
       (1) echo "busy record signatures weren't checked: the store is busy or can't be reached; run doctor again"; dr_out="" ;;
       (*) echo "warn record signatures weren't checked: $ROOT/agents is a symlink or can't be listed"; dr_out="" ;;
     esac
-    while IFS=' ' read -r dr_n dr_st dr_s dr_k; do
+    while IFS=' ' read -r dr_n dr_st dr_s dr_k dr_o; do
       [ -n "$dr_n" ] || continue
       if [ "$dr_n" = "$ME" ]; then
         dr_do=$(rekey_hint); [ "$dr_k" != mine ] || dr_do="run update to fix it"
@@ -2597,6 +2594,7 @@ doctor)
           (bad|nokey|changed) if [ "$dr_st" = 1 ]; then echo "FAIL $dr_n's record signature is $dr_s ($dr_do)"; ok=1; else echo "warn $dr_n's record signature is $dr_s ($dr_do)"; fi ;;
           (*) if [ "$dr_st" = 1 ]; then echo "FAIL $dr_n's record signature can't be checked"; ok=1; else echo "warn $dr_n's record signature can't be checked"; fi ;;
         esac
+        [ -z "$dr_o" ] || echo "warn this signing key is already pinned for '$ME' in another store ($dr_o) on this machine: give this store its own key with register --replace --key <new.pub> (see JOIN.md, \"Replacing your key\"); or, if that store is this same mailbox at an address it had before, remove $(word "$STATE/pins/$dr_o/$ME")"
       else
         case "$dr_s" in
           (verified) ;;
@@ -2627,13 +2625,6 @@ EOF_DRS
       echo "FAIL can't work out this store's id (is sha256sum or shasum installed?), so its watcher wasn't checked"; ok=1; }
   fi
   if [ -n "$STORE_ID" ]; then
-    dk_fp=""
-    if [ -n "$KEY" ] && [ -f "$KEY" ]; then dk_pub=$(own_pub); ! matches "$KEY_RE" "$dk_pub" || dk_fp=$(printf '%s\n' "$dk_pub" | sha); fi
-    [ -n "$dk_fp" ] || ! plain "$STATE/pins/$STORE_ID/$ME" || dk_fp=$(LC_ALL=C tr '\000' 'X' < "$STATE/pins/$STORE_ID/$ME" 2>/dev/null) || dk_fp=""
-    if [ -n "$dk_fp" ] && dk_oid=$(other_store_key "$dk_fp"); then
-      if [ -n "$sok" ] && [ -z "$dstat" ]; then dk_fix="register --kind <kind> --about <text> --key <new.pub>"; else dk_fix="register --replace --key <new.pub>"; fi
-      echo "warn this signing key is already pinned for '$ME' in another store ($dk_oid) on this machine: give this store its own key with $dk_fix (see docs/security.md, \"Which store a message belongs to\"); or, if that store is this same mailbox at an address it had before, remove $(word "$STATE/pins/$dk_oid/$ME")"
-    fi
     wp=""
     for pf in "$STATE/run/$ME@$STORE_ID.pid" "$STATE/run/$ME.pid"; do wp=$(other_watcher "$pf") && break; done
     if [ -n "$wp" ]; then echo "info a watcher for $ME is running on this store (pid $wp)"

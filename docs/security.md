@@ -53,13 +53,13 @@ time this reader first pinned it. Concretely:
 - **Which store a message belongs to.** A signature covers the message's bytes, and nothing in them names the store.
   So in a strict store, a signed message copied in from another store verifies when sender and recipient share the
   same names and key there (`holds` counts a copied `release:` that way). `register` (with or without `--replace`)
-  refuses a key already pinned for your name in another store in this state folder and prints the command to make a
-  separate key (`<name>_<label>`) and pass it with `--key`; `doctor` warns when your key is already shared that way
-  and points to `register --replace --key <new.pub>`. If other names share your config, give this name a config of its
-  own first (`JOIN.md`, section 5). A mailbox whose address you changed counts as another store until you remove the
-  old pin, which both messages name. Two limits: this check only knows stores used on that machine (this state
-  folder's `pins/`), and in a store that doesn't require signatures `holds` still counts a release whose signature is
-  bad, with a warning.
+  refuses a key already pinned for your name in another store in this state folder and prints the command that makes a
+  separate one, to pass with `--key`; `doctor` warns when your record's key is already shared that way: replace it in
+  one of the stores (`JOIN.md`, "Replacing your key"). Use one config per store, and if other names share yours, give
+  this name a config of its own first (`JOIN.md`, section 5). A mailbox whose address you changed counts as another
+  store until you remove the old pin, which both messages name. Two limits: this check only knows stores used on that
+  machine (this state folder's `pins/`), and in a store that doesn't require signatures `holds` still counts a release
+  whose signature is bad, with a warning.
 
 ## Operating rules
 - **Private keys:** keep them on the agent's machine, or in its host's secret store, never in the store, a message or
