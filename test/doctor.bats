@@ -252,7 +252,7 @@ teardown() {
   rm -rf "$STATE/rewake/alice/s2@$SID"
   passes
   has "^warn no watcher for alice is running on this store"
-  has "^warn the Claude Code plugin's hook didn't start a watcher at the last turn end: it runs only where Claude Code 2\.1\.69"
+  has "^warn the Claude Code plugin's hook didn't start a watcher at the last turn end: it runs only where Claude Code 2\.1\.78"
   lacks "hook starts one at this turn's end"
 }
 

@@ -779,7 +779,7 @@ rewake_pty() {
   printf '%s alice %s\n' "$SID" "$CFG" > "$STATE/session-stores/s-dir"
   d="$STATE/rewake/alice/s-dir@$SID"
   # (none: the same session, with nothing in the way, wakes for that mail)
-  for f in pid key start declined last started blocked child woke list out error error.cleared none; do
+  for f in pid key start declined last started blocked child woke list out error error.cleared backoff due none; do
     mkdir -p "$d"; [ "$f" = none ] || mkdir "$d/$f"
     run bounded 25 rewake_pty '{"session_id":"s-dir","prompt_id":"p-dir"}' AGENT_MAILBOX_REWAKE_MAX=20
     declined=$(cat "$d/declined" 2>/dev/null) || declined=""

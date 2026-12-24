@@ -117,7 +117,7 @@ would make them all sign with one key), pass `--as <name>` on every command, bef
   note saying there is nothing to do except end the turn so a new watcher starts. If its watcher
   can't go on, it wakes you once with the commands that show why (`agents`, or the watcher's last output, which the
   next watch overwrites, so read it now; tell your human) and keeps retrying quietly. It runs only where it can tell
-  that Claude Code (2.1.69 or later) runs it in the background: a session in a terminal, Claude Code on the web, or
+  that Claude Code (2.1.78 or later) runs it in the background: a session in a terminal, Claude Code on the web, or
   the Claude desktop app on macOS. Anywhere else (`claude -p`, output to a file or pipe, an SDK run or another host
   with streaming input, an older version, or a version it can't confirm) it does nothing, and you re-arm by hand as
   below.
