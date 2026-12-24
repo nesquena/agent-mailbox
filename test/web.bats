@@ -72,14 +72,16 @@ function makeEl(tag) {
       return node;
     },
     replaceChildren(...nodes) { el.children = []; nodes.forEach(n => el.appendChild(n)); },
-    removeChild(child) { const idx = el.children.indexOf(child); if (idx >= 0) el.children.splice(idx, 1); return child; },
+    removeChild(child) { const idx = el.children.indexOf(child); if (idx >= 0) { el.children.splice(idx, 1); child.parentNode = null; } return child; },
     remove() { ops.removed++; if (el.parentNode && el.parentNode.removeChild) el.parentNode.removeChild(el); },
     addEventListener(ev, fn) { el._listeners[ev] = fn; },
     removeEventListener() {},
     focus() { el._focused = true; doc.activeElement = el; },
+    contains(n) { while (n) { if (n === el) return true; n = n.parentNode; } return false; },
     querySelector() { return null; },
     querySelectorAll() { return []; }
   };
+  Object.defineProperty(el, "lastChild", { get() { return el.children.length ? el.children[el.children.length - 1] : null; } });
   Object.defineProperty(el, "nextSibling", { get() { const p = el.parentNode; return (p && p.children[p.children.indexOf(el) + 1]) || null; } });
   Object.defineProperty(el, "innerHTML", { get() { return ""; }, set() { ops.forbidden.push("innerHTML"); throw new Error("forbidden innerHTML write"); } });
   Object.defineProperty(el, "outerHTML", { get() { return ""; }, set() { ops.forbidden.push("outerHTML"); throw new Error("forbidden outerHTML write"); } });
@@ -769,6 +771,295 @@ NODE
     assert(doc.getElementById("thread-chain-list").children.length === 150, "expected 150 chain cards");
     assert(doc.getElementById("thread-ctx-list").children.length === 200, "sameContext should page at 200");
     assert(elapsed < 5000, "1500-message render + openThread took too long: " + elapsed + " ms");
+    assert(ops.forbidden.length === 0, "forbidden DOM ops: " + ops.forbidden.join(", "));
+  '
+}
+
+@test "focus stays in thread when context list empties and moves off disappearing Show more" {
+  run_web_js '
+    const assert = (c, msg) => { if (!c) throw new Error(msg); };
+    const store = { address: "https://example.invalid/s.git", adapter: "git", root: "mailbox", branch: "main", title: "Demo", require_signatures: false, history: "full" };
+    let seq = 1;
+    const mk = (i, ctxName, o) => {
+      const ts = new Date(Date.parse("2026-12-01T00:00:00Z") + i * 60000).toISOString().replace(/\.\d{3}Z$/, "Z");
+      const file = ts.replace(/[-:]/g, "") + "-al-m-" + i + ".md";
+      return Object.assign({
+        state: "unread", id: "inbox/bo/" + file, file, inbox: "bo",
+        from: "al", to: "bo", topic: "topic-" + i, context: ctxName || "ctx",
+        sent: ts, in_reply_to: "none", needs: "none", hold: null, release: null,
+        status: "verified", key_note: null, body: "synthetic " + i
+      }, o);
+    };
+    const show = (ms) => app.applyData({ format: 1, seq: seq++, days: 30, store, members: [], messages: ms, holds: [] });
+    const summaryOf = (card) => card.children[1].lastChild.children[0];
+    const rowId = (btn) => btn.attrs && btn.attrs["data-msg-id"] || btn.id;
+    const ctxList = doc.getElementById("thread-ctx-list");
+    const chainList = doc.getElementById("thread-chain-list");
+    const feedList = doc.getElementById("feed-list");
+
+    // 1a. Focused context card leaves -> neighbor context card, then emptying context stays in open thread on last chain card
+    const base = mk(1, "alpha");
+    const reply = mk(5, "alpha", { in_reply_to: base.file });
+    const c1 = mk(2, "alpha"), c2 = mk(3, "alpha"), c3 = mk(4, "alpha");
+    show([base, reply, c1, c2, c3]);
+    app.openThread(reply.id, reply.id, "feed", true);
+    assert(chainList.children.length === 2, "expected 2 chain cards");
+    summaryOf(ctxList.children[1]).focus();
+    const keepC1 = summaryOf(ctxList.children[2]);
+    show([base, reply, c1, c3]);
+    assert(doc.activeElement === keepC1, "middle context card removed -> neighbor context summary, got " + (doc.activeElement.id || doc.activeElement.tagName));
+    summaryOf(ctxList.children[0]).focus();
+    const keepLastCtx = summaryOf(ctxList.children[1]);
+    show([base, reply, c1]);
+    assert(doc.activeElement === keepLastCtx, "first context card removed -> remaining context summary");
+    summaryOf(ctxList.children[0]).focus();
+    show([base, reply]);
+    assert(doc.activeElement === summaryOf(chainList.children[1]), "context list emptied (desktop) -> last chain summary, got " + (doc.activeElement.id || doc.activeElement.tagName));
+    ctx.window.innerWidth = 390;
+    show([base, reply, c1]);
+    summaryOf(ctxList.children[0]).focus();
+    show([base, reply]);
+    assert(doc.activeElement === summaryOf(chainList.children[1]), "context list emptied (mobile) -> last chain summary, got " + (doc.activeElement.id || doc.activeElement.tagName));
+    ctx.window.innerWidth = 1440;
+    app.closeThread();
+
+    // 1b. Feed "Show more" stays focused while visible, then moves to updated bottom row (or fallback when empty)
+    const many = [];
+    for (let i = 0; i < 205; i++) many.push(mk(i, "feed-" + i));
+    show(many);
+    assert(!doc.getElementById("feed-more").hidden, "feed-more should be visible with 205 rows");
+    doc.getElementById("feed-more-btn").focus();
+    show(many.slice(3)); // 202 messages -> feed-more still visible
+    assert(!doc.getElementById("feed-more").hidden && doc.activeElement === doc.getElementById("feed-more-btn"), "feed-more-btn stays focused while still shown");
+    show(many.slice(10)); // 195 messages -> feed-more hides, last row is many[10]
+    assert(doc.getElementById("feed-more").hidden, "feed-more should hide at 195 rows");
+    assert(rowId(doc.activeElement) === many[10].id, "feed-more disappeared -> last surviving feed row (" + many[10].id + "), got " + rowId(doc.activeElement));
+
+    // Old last visible row re-sorted upward while feed shrinks below limit -> focus stays at updated bottom row
+    show(many);
+    doc.getElementById("feed-more-btn").focus();
+    const promoted = Object.assign({}, many[5], { sent: "2026-12-30T00:00:00Z" });
+    show(many.slice(10).concat([promoted])); // 196 rows, old last row many[5] is now at top
+    assert(doc.getElementById("feed-more").hidden && rowId(doc.activeElement) === many[10].id, "feed-more re-sorted bottom -> updated bottom row (" + many[10].id + "), got " + rowId(doc.activeElement));
+
+    // Disjoint replacement where feed-more hides -> last row in new feed
+    show(many);
+    doc.getElementById("feed-more-btn").focus();
+    const fresh = [mk(500, "x"), mk(501, "x"), mk(502, "x")];
+    show(fresh);
+    assert(doc.getElementById("feed-more").hidden && rowId(doc.activeElement) === fresh[0].id, "feed-more disjoint replacement -> last row (" + fresh[0].id + "), got " + rowId(doc.activeElement));
+
+    // Feed empties while feed-more-btn focused -> pane (desktop) / tab (mobile)
+    show(many);
+    doc.getElementById("feed-more-btn").focus();
+    show([]);
+    assert(doc.activeElement.id === "feed-pane", "feed-more emptied (desktop) -> feed-pane, got " + doc.activeElement.id);
+    ctx.window.innerWidth = 390;
+    show(many);
+    doc.getElementById("feed-more-btn").focus();
+    show([]);
+    assert(doc.activeElement.id === "tab-feed", "feed-more emptied (mobile) -> tab-feed, got " + doc.activeElement.id);
+    ctx.window.innerWidth = 1440;
+
+    // 1b. Context "Show more" stays focused while visible, then moves to last surviving context card, or last chain card when emptied
+    const target = mk(1000, "shared");
+    const targetReply = mk(1001, "shared", { in_reply_to: target.file });
+    const ctxMany = [];
+    for (let i = 0; i < 205; i++) ctxMany.push(mk(i, "shared"));
+    show([target, targetReply].concat(ctxMany));
+    app.openThread(targetReply.id, targetReply.id, "feed", true);
+    assert(!doc.getElementById("ctx-more").hidden, "ctx-more should be visible with 205 context rows");
+    doc.getElementById("ctx-more-btn").focus();
+    show([target, targetReply].concat(ctxMany.slice(3))); // 202 context rows -> still visible
+    assert(!doc.getElementById("ctx-more").hidden && doc.activeElement === doc.getElementById("ctx-more-btn"), "ctx-more-btn stays focused while still shown");
+    show([target, targetReply].concat(ctxMany.slice(10))); // 195 context rows -> hides
+    assert(doc.getElementById("ctx-more").hidden, "ctx-more should hide at 195 rows");
+    assert(doc.activeElement === summaryOf(ctxList.children[ctxList.children.length - 1]), "ctx-more disappeared -> last surviving context card summary, got " + (doc.activeElement.id || doc.activeElement.tagName));
+
+    show([target, targetReply].concat(ctxMany));
+    doc.getElementById("ctx-more-btn").focus();
+    show([target, targetReply]);
+    assert(doc.getElementById("ctx-more").hidden && doc.getElementById("thread-ctx-wrap").hidden, "ctx-more and ctx-wrap should hide when 0 context rows remain");
+    assert(doc.activeElement === summaryOf(chainList.children[1]), "ctx-more emptied -> last chain card summary, got " + (doc.activeElement.id || doc.activeElement.tagName));
+    assert(ops.forbidden.length === 0, "forbidden DOM ops: " + ops.forbidden.join(", "));
+  '
+}
+
+@test "hold and message dates without a year gain the year across New Year on tick() and applyData()" {
+  TZ=UTC run_web_js '
+    const assert = (c, msg) => { if (!c) throw new Error(msg); };
+    const store = { address: "https://example.invalid/s.git", adapter: "git", root: "mailbox", branch: "main", title: "NY", require_signatures: false, history: "full" };
+    const textOf = (n) => !n ? "" : n.nodeType === 3 ? n.textContent : (n.children.length ? n.children.map(textOf).join("") : n.textContent);
+    const findTag = (n, tag) => {
+      if (!n) return null;
+      if (n.tagName === tag) return n;
+      for (const c of n.children || []) { const r = findTag(c, tag); if (r) return r; }
+      return null;
+    };
+    const origNow = Date.now;
+    let fakeNow = Date.parse("2026-12-31T23:59:30Z");
+    Date.now = () => fakeNow;
+    try {
+      const mkData = (seq, sent) => ({
+        format: 1, seq, days: 30, store, members: [],
+        messages: [{
+          state: "unread", id: "inbox/bo/m" + seq + ".md", file: "m1.md", inbox: "bo",
+          from: "al", to: "bo", topic: "year-check", context: "ny", sent,
+          in_reply_to: "none", needs: "review", hold: null, release: null,
+          status: "verified", key_note: null, body: "synthetic"
+        }],
+        holds: [{ to: "bo", from: "al", item: "rel#1", version: "1", kind: "hold", sent, file: "m1.md", status: "verified", key_note: null }]
+      });
+      const checkYears = (want, label) => {
+        const feedDay = textOf(doc.getElementById("feed-list").children[0].children[0]);
+        const cardTime = textOf(findTag(doc.getElementById("thread-chain-list").children[0], "TIME"));
+        const reqTime = textOf(findTag(doc.getElementById("req-list").children[0], "TIME"));
+        const holdTime = textOf(findTag(doc.getElementById("hold-list").children[0], "TIME"));
+        for (const [name, txt] of [["feed day", feedDay], ["thread time", cardTime], ["request time", reqTime], ["hold date", holdTime]]) {
+          assert(txt.includes("2026") === want, label + " " + name + " expected 2026=" + want + ", got: " + JSON.stringify(txt));
+        }
+      };
+
+      // Path 1: tick() across midnight on Dec 31 -> Jan 1
+      app.applyStatus({ format: 1, seq: 1, checked_at: new Date(fakeNow).toISOString().replace(/\.\d{3}Z$/, "Z"), interval: 30, error: null }, "");
+      app.applyData(mkData(1, "2026-12-20T12:00:00Z"));
+      app.openThread("inbox/bo/m1.md", "inbox/bo/m1.md", "feed", false);
+      app.tick();
+      checkYears(false, "before NY (tick)");
+
+      fakeNow = Date.parse("2027-01-01T00:00:30Z");
+      app.tick();
+      checkYears(true, "after NY (tick)");
+
+      // Path 2: applyData() across midnight without calling tick()
+      fakeNow = Date.parse("2026-12-31T23:59:30Z");
+      const sameDayMsg = (seq) => ({
+        format: 1, seq, days: 30, store, members: [],
+        messages: [{
+          state: "unread", id: "inbox/bo/m2.md", file: "m2.md", inbox: "bo",
+          from: "al", to: "bo", topic: "year-check-2", context: "ny2", sent: "2026-12-19T12:00:00Z",
+          in_reply_to: "none", needs: "review", hold: null, release: null,
+          status: "verified", key_note: null, body: "synthetic"
+        }],
+        holds: [{ to: "bo", from: "al", item: "rel#2", version: "1", kind: "hold", sent: "2026-12-19T12:00:00Z", file: "m2.md", status: "verified", key_note: null }]
+      });
+      app.applyData(sameDayMsg(2));
+      app.openThread("inbox/bo/m2.md", "inbox/bo/m2.md", "feed", false);
+      checkYears(false, "before NY (applyData)");
+
+      fakeNow = Date.parse("2027-01-01T00:00:30Z");
+      app.applyData(sameDayMsg(3));
+      checkYears(true, "after NY (applyData)");
+    } finally {
+      Date.now = origNow;
+    }
+    assert(ops.forbidden.length === 0, "forbidden DOM ops: " + ops.forbidden.join(", "));
+  '
+}
+
+@test "warning band appearing and disappearing in wide shell mode keeps reading place" {
+  run_web_js '
+    const assert = (c, msg) => { if (!c) throw new Error(msg); };
+    ctx.window.innerWidth = 1440;
+    ctx.window.innerHeight = 900;
+    ctx.window.matchMedia = () => ({ matches: true });
+    const store = { address: "https://example.invalid/s.git", adapter: "git", root: "mailbox", branch: "main", title: "Band", require_signatures: false, history: "full" };
+    const msgs = [];
+    for (let i = 0; i < 20; i++) {
+      const ts = new Date(Date.parse("2026-12-20T00:00:00Z") + i * 60000).toISOString().replace(/\.\d{3}Z$/, "Z");
+      msgs.push({ state: "unread", id: "inbox/bo/b" + i + ".md", file: "b" + i + ".md", inbox: "bo", from: "al", to: "bo", topic: "row " + i, context: "c", sent: ts, in_reply_to: "none", needs: "none", status: "verified", body: "x" });
+    }
+    const banner = doc.getElementById("alert-banner");
+    const bannerText = doc.getElementById("alert-banner-text");
+    const feedPane = doc.getElementById("feed-pane");
+    const feedHead = doc.getElementById("feed-head");
+    const threadPane = doc.getElementById("thread-pane");
+    const threadHead = doc.getElementById("thread-head");
+    const sideCol = doc.getElementById("side-col");
+    const feedList = doc.getElementById("feed-list");
+    const bandOff = () => banner.hidden ? 0 : bannerText.textContent.length > 90 ? 72.6 : 46.3;
+    const rect = (top, h) => ({ top, bottom: top + h, height: h });
+    feedPane.getBoundingClientRect = () => rect(60 + bandOff(), 840 - bandOff());
+    feedHead.getBoundingClientRect = () => rect(60 + bandOff(), 40);
+    threadPane.getBoundingClientRect = () => rect(60 + bandOff(), 840 - bandOff());
+    threadHead.getBoundingClientRect = () => rect(60 + bandOff(), 50);
+    sideCol.getBoundingClientRect = () => rect(60 + bandOff(), 840 - bandOff());
+
+    const fresh = { format: 1, seq: 1, checked_at: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"), interval: 30, error: null };
+    const staleStatus = { format: 1, seq: 1, checked_at: new Date(Date.now() - 600000).toISOString().replace(/\.\d{3}Z$/, "Z"), interval: 30, error: null };
+    const errStatus = { format: 1, seq: 1, checked_at: new Date(Date.now() - 600000).toISOString().replace(/\.\d{3}Z$/, "Z"), interval: 30, error: "fetch failed with a long enough diagnostic message to wrap to two lines" };
+    app.applyStatus(fresh, "");
+    app.applyData({ format: 1, seq: 1, days: 7, store, members: [], messages: msgs, holds: [] });
+    feedList.children.forEach((row) => {
+      Object.defineProperty(row, "isConnected", { get() { return feedList.children.indexOf(row) >= 0; } });
+      row.getBoundingClientRect = () => {
+        const idx = feedList.children.indexOf(row);
+        return rect(100 + bandOff() + idx * 80 - feedPane.scrollTop, 80);
+      };
+    });
+
+    feedPane.scrollTop = 300;
+    const row5 = feedList.children[5];
+    const yBefore = row5.getBoundingClientRect().top;
+    app.applyStatus(staleStatus, "");
+    assert(!banner.hidden && banner.getAttribute("data-tone") === "warn", "stale warning band should appear");
+    assert(Math.abs(feedPane.scrollTop - 346.3) < 0.01, "scrollTop should rise by band height (46.3), got " + feedPane.scrollTop);
+    assert(Math.abs(row5.getBoundingClientRect().top - yBefore) < 0.01, "row 5 viewport y shifted on stale band appear");
+
+    // Banner stays visible but grows taller (46.3 -> 72.6) and changes tone (warn -> err)
+    app.applyStatus(errStatus, "");
+    assert(!banner.hidden && banner.getAttribute("data-tone") === "err", "error band should replace stale band");
+    assert(Math.abs(feedPane.scrollTop - 372.6) < 0.01, "scrollTop should rise to 372.6 when band grows, got " + feedPane.scrollTop);
+    assert(Math.abs(row5.getBoundingClientRect().top - yBefore) < 0.01, "row 5 viewport y shifted on band growth");
+
+    // Re-entrant applyData() clears the "newer messages" banner while preserving scrollTop
+    app.applyStatus(fresh, "");
+    assert(banner.hidden && Math.abs(feedPane.scrollTop - 300) < 0.01, "scrollTop should return to 300 on band hide, got " + feedPane.scrollTop);
+    app.applyData({ format: 1, seq: 0, days: 7, store, members: [], messages: msgs, holds: [] });
+    assert(!banner.hidden && Math.abs(feedPane.scrollTop - 346.3) < 0.01, "applyData() info band should shift scrollTop to 346.3, got " + feedPane.scrollTop);
+    app.applyData({ format: 1, seq: 1, days: 7, store, members: [], messages: msgs, holds: [] });
+    assert(banner.hidden && Math.abs(feedPane.scrollTop - 300) < 0.01, "applyData() clearing info band should return scrollTop to 300, got " + feedPane.scrollTop);
+
+    feedPane.scrollTop = 0;
+    app.applyStatus(staleStatus, "");
+    assert(!banner.hidden && feedPane.scrollTop === 0, "at scrollTop=0, band appear must not shift scrollTop: " + feedPane.scrollTop);
+    assert(ops.forbidden.length === 0, "forbidden DOM ops: " + ops.forbidden.join(", "));
+  '
+}
+
+@test "hold changing in place reuses DOM node and shows updated version, kind, status, and key_note" {
+  run_web_js '
+    const assert = (c, msg) => { if (!c) throw new Error(msg); };
+    const store = { address: "https://example.invalid/s.git", adapter: "git", root: "mailbox", branch: "main", title: "Holds", require_signatures: false, history: "full" };
+    const textOf = (n) => !n ? "" : n.nodeType === 3 ? n.textContent : (n.children.length ? n.children.map(textOf).join(" ") : n.textContent);
+    const holdList = doc.getElementById("hold-list");
+
+    app.applyData({
+      format: 1, seq: 1, days: 7, store, members: [], messages: [],
+      holds: [{ to: "a", from: "b", item: "r#1", version: "v1", kind: "hold", sent: "2026-12-20T12:00:00Z", status: "verified", key_note: null }]
+    });
+    assert(holdList.children.length === 1, "expected 1 hold");
+    assert(doc.getElementById("tab-side-n").textContent === "1", "expected active hold badge 1");
+    const nodeBefore = holdList.children[0];
+    assert(nodeBefore.children[0].children[1].className === "tag tag-hold" && nodeBefore.children[0].children[1].textContent === "hold", "initial hold tag mismatch");
+
+    app.applyData({
+      format: 1, seq: 2, days: 7, store, members: [], messages: [],
+      holds: [{ to: "a", from: "b", item: "r#1", version: "v2", kind: "release", sent: "2026-12-20T12:00:00Z", status: "changed", key_note: "key rotated" }]
+    });
+    assert(holdList.children.length === 1 && holdList.children[0] === nodeBefore, "expected hold DOM node to be reused in place");
+    assert(doc.getElementById("tab-side-n").textContent === "0", "release should decrement tab-side-n to 0");
+    assert(nodeBefore.children[0].children[1].className === "tag" && nodeBefore.children[0].children[1].textContent === "release", "updated tag should be release");
+    assert(nodeBefore.children[2] && nodeBefore.children[2].className.includes("is-danger"), "expected danger alert node");
+    const after = textOf(nodeBefore);
+    for (const want of ["v2", "release", "changed", "key rotated"]) assert(after.includes(want), "updated hold missing " + want + ": " + after);
+    assert(!after.includes("v1") && !after.includes("hold"), "updated hold still shows stale v1/hold: " + after);
+
+    app.applyData({
+      format: 1, seq: 3, days: 7, store, members: [], messages: [],
+      holds: [{ to: "a", from: "b", item: "r#1", version: "v2", kind: "release", sent: "2026-12-20T12:00:00Z", status: "verified", key_note: null }]
+    });
+    assert(holdList.children[0] === nodeBefore && nodeBefore.children.length === 2, "reverting to verified/null should clear alert node in place");
     assert(ops.forbidden.length === 0, "forbidden DOM ops: " + ops.forbidden.join(", "));
   '
 }
