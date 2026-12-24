@@ -189,10 +189,13 @@ SUITE=$$
 # pending, then every process of the run's tree and every process naming its folder, waits up to 5 s for them, KILLs
 # what's left, and TERMs the run again. If the run is still there 5 s later (a step blocked on something that names no
 # folder of the run's), it KILLs the run: the run always ends, with exit 137 and no FAIL line of its own. A KILLed run
-# skips its exit trap, so the watchdog then stops what still names the run's folder and removes it. (It never holds
-# the run's output: a caller reading that to its end before reaping the run would see a zombie run still there)
+# skips its exit trap, so the watchdog then stops what still names the run's folder and removes it, as it does within 5 s
+# of the run going away before the deadline (killed by something else; after a normal end there's nothing left). (It
+# never holds the run's output: a caller reading that to its end before reaping the run would see a zombie run still there)
 ( ( wd=$(sh -c 'echo $PPID'); n=0
-  while [ "$n" -lt "$TL" ]; do sleep 5; kill -0 "$SUITE" 2>/dev/null || exit 0; touch -c "$RUNW" 2>/dev/null; n=$((n+5)); done
+  gone() { for _wp in $(procs_naming "$RUNW" | awk '{ print $1 }'); do [ "$_wp" = "$wd" ] || kill_tree "$_wp"; done
+    rm -rf "$RUNW"; exit 0; }
+  while [ "$n" -lt "$TL" ]; do sleep 5; kill -0 "$SUITE" 2>/dev/null || gone; touch -c "$RUNW" 2>/dev/null; n=$((n+5)); done
   # (the list is a command's output, which every shell splits, zsh included)
   set -- $(for _wp in $(tree "$SUITE"; for _wq in $(procs_naming "$RUNW" | awk '{ print $1 }'); do tree "$_wq"; done); do
     [ "$_wp" = "$SUITE" ] || [ "$_wp" = "$wd" ] || echo "$_wp"; done)
@@ -202,8 +205,7 @@ SUITE=$$
   kill -TERM "$SUITE" 2>/dev/null; _wn=0
   while [ $_wn -lt 50 ] && kill -0 "$SUITE" 2>/dev/null; do sleep 0.1 2>/dev/null || sleep 1; _wn=$((_wn+1)); done
   kill -0 "$SUITE" 2>/dev/null || exit 0
-  kill -KILL "$SUITE" 2>/dev/null
-  for _wp in $(procs_naming "$RUNW" | awk '{ print $1 }'); do [ "$_wp" = "$wd" ] || kill_tree "$_wp"; done; rm -rf "$RUNW" ) >/dev/null 2>&1 & )
+  kill -KILL "$SUITE" 2>/dev/null; gone ) >/dev/null 2>&1 & )
 # (end of the run's watchdog: the safeguards' checks copy the suite's start up to here)
 SSH=""; command -v ssh-keygen >/dev/null 2>&1 && ssh-keygen -Y 2>&1 | grep -Eq 'ssh-keygen -Y (sign|verify)' && SSH=1
 # On CI, signatures must be tested, never skipped (REQUIRE_SSH=1 turns a missing ssh-keygen into a failure)
@@ -393,6 +395,21 @@ else
 fi
 [ ! -d "$W/tmp2/agent mailbox test.OLDxxx" ] && [ -d "$W/tmp2/agent mailbox test.NEWxxx" ] &&
   ok "a run sweeps an hour-old folder a killed run left, and keeps a recent one" || no "the sweep removed the wrong folders" "$(ls "$W/tmp2")"
+# a run killed outright, long before its deadline: its watchdog stops what it left, a stopped process included (TERM
+# alone doesn't end one), and removes its folder
+{ sed -n '1,/^SUITE=\$\$$/p' "$0"; sed -n '/^SUITE=\$\$$/,/^# (end of the run.s watchdog/p' "$0" | sed 1d
+  echo '( "$SH" -c "sleep 600; :" "$W/orphan" & ); ( "$SH" -c "kill -STOP \$\$; :" "$W/stopped" & ); sleep 1'
+  echo 'echo "dir $W"; while :; do sleep 1; done'; } > "$W/killed.sh"
+mkdir -p "$W/tmpk"; TMPDIR="$W/tmpk" "$SH" "$W/killed.sh" > "$W/killed.out" 2>&1 & sp=$!
+i=0; while [ ! -s "$W/killed.out" ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done
+sd=$(sed -n 's/^dir //p' "$W/killed.out"); before=$(procs_naming "${sd:-/nonexistent}")
+kill -KILL "$sp"; wait "$sp" 2>/dev/null
+i=0; while [ -n "$sd" ] && [ -d "$sd" ] && [ $i -lt 250 ]; do sleep 0.1; i=$((i+1)); done
+left=$(procs_naming "${sd:-/nonexistent}")
+case $before in (*/orphan*/stopped*|*/stopped*/orphan*) c=1 ;; (*) c="" ;; esac
+[ -n "$c" ] && [ ! -d "$sd" ] && [ -z "$left" ] && ok "a run killed outright leaves no process or folder behind" ||
+  no "a run killed outright left something behind" "started: $before${NL}left: $left"
+for p in $(procs_naming "${sd:-/nonexistent}" | awk '{ print $1 }'); do kill_tree "$p"; done
 # a run read through dash's $(...), which reads the run's output to its end before reaping it, returns at once, with
 # no FAIL line: the watchdog never holds the run's output, so the read ends when the run does
 if command -v dash >/dev/null 2>&1; then
