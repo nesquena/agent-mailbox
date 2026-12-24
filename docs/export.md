@@ -21,6 +21,8 @@ first makes `export` refuse it), then copy the viewer page in one command from a
 cp web/index.html ~/mailbox-view/
 ```
 
+The page shows the days you export: a request left unread for longer than `--days` isn't on it.
+
 Open `~/mailbox-view/index.html` directly in your browser as a file — no web server is needed. It loads only the sibling
 `status.js` and `data.js` files and treats every message field as plain text. Copying the file does not auto-update it
 when you upgrade the CLI; run `cp` again after updating.

@@ -315,6 +315,12 @@ NODE
     assert(ids([two[0], two[1], third], third) === "dave/t", "third agent: " + ids([two[0], two[1], third], third));
     const fwd = { id: "inbox/erin/f.md", file: "f.md", inbox: "erin", from: "al", sent: "2026-12-24T06:05:00Z", in_reply_to: "n.md" };
     assert(ids([two[0], fwd], fwd) === "erin/f" && logic.buildThread([two[0], fwd], fwd).sameContext.length === 1, "passed on: not guessed");
+    // ...also when its context is another: a linked message is always somewhere on the page, from both ends
+    const far = Object.assign({}, fwd, { context: "other" });
+    for (const [t, want] of [[far, "carol/n"], [two[0], "erin/f"]]) {
+      const got = logic.buildThread([two[0], far, { id: "inbox/x/u.md", file: "", inbox: "x", from: "y", context: "third", in_reply_to: "none" }], t).sameContext.map(m => m.id.slice(6, -3)).join();
+      assert(got === want, "linked across contexts: " + got);
+    }
     // An answer in the same second comes after its message, whatever the names
     const same = [{ id: "inbox/z/q.md", file: "q.md", inbox: "z", from: "al", sent: "2026-12-24T06:00:00Z", in_reply_to: "none" },
       { id: "inbox/al/a.md", file: "a.md", inbox: "al", from: "z", sent: "2026-12-24T06:00:00Z", in_reply_to: "q.md" }];
@@ -487,9 +493,11 @@ NODE
     assert(tagsOf("hold-list") === "hold+bad! release conflict! malformed!", "holds: " + tagsOf("hold-list"));
     assert(tagsOf("member-list") === " retired", "members: " + tagsOf("member-list"));
     assert(doc.getElementById("tab-side-n").textContent === "4", "one request and three holds; a release is not a hold");
+    assert(doc.getElementById("req-note").hidden === false && doc.getElementById("req-note").textContent.includes("Older unread mail"), "the requests say what the export leaves out");
     const note = () => doc.getElementById("hold-list").children.map(text).filter(t => t.includes("keeps no consumed mail")).length;
     assert(note() === 0, "full history: no note");
     app.applyData({ format: 1, seq: 3, days: 7, store: { title: "S", history: "current" }, messages: [msg(1, { from: "", topic: "", sent: "", body: "", status: "bad" })], holds: [], members: [] });
+    assert(text(doc.getElementById("req-list")) === "No open requests in the last 7 days.", "none within the days exported: " + text(doc.getElementById("req-list")));
     assert(note() === 1, "a store without history says what the list leaves out");
     app.openThread("inbox/a/m1.md");
     assert(text(find(doc.getElementById("thread-chain-list").children[0], "msg-body")[0]).includes("header can"), "unreadable header is said"); app.closeThread();
@@ -605,6 +613,8 @@ NODE
     slow.onerror();
     const old = poll(s6b); ctx.__agentMailboxData(goodData(1, 4)); old.onload();
     assert(/newer messages than these/.test(doc.getElementById("alert-banner-text").textContent) && !pill().startsWith("Live"), "older data than the status: " + pill());
+    const nos = poll(s6b); ctx.__agentMailboxData(Object.assign(goodData(2, 9), { seq: "2" })); nos.onload();
+    assert(doc.getElementById("feed-count").textContent === "4" && !pill().startsWith("Live"), "data.js without a valid seq is not taken");
     const old2 = poll(s6b); assert(old2, "asked for again"); old2.onerror();
     assert(/keeping previous view/.test(pill()), "data.js failed: " + pill());
     const back = poll(s6b); ctx.__agentMailboxData(goodData(2, 4)); back.onload();

@@ -129,7 +129,7 @@ time { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: 
 .row-preview { margin-top: 1px; color: var(--muted); overflow-wrap: anywhere; }
 
 /* Thread: a conversation, oldest first; file, context and verify detail sit behind "Details" */
-.thread-head { position: sticky; top: 0; z-index: 10; display: flex; align-items: flex-start; gap: var(--sp-3); padding: var(--sp-4) var(--gutter) var(--sp-3); background: var(--surface); border-bottom: 1px solid var(--line); }
+.thread-head { position: sticky; top: var(--band-h, 0px); z-index: 10; display: flex; align-items: flex-start; gap: var(--sp-3); padding: var(--sp-4) var(--gutter) var(--sp-3); background: var(--surface); border-bottom: 1px solid var(--line); }
 .thread-heading { flex: 1 1 auto; min-width: 0; }
 .thread-title { font-size: var(--fs-xl); font-weight: 650; line-height: 1.25; letter-spacing: -0.012em; }
 .thread-meta { margin-top: 2px; font-size: var(--fs-sm); color: var(--muted); }
@@ -270,6 +270,7 @@ time { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: 
     <section class="side-section requests-section" aria-label="Open requests">
       <div class="pane-head"><h2 class="pane-title">Open requests</h2><span id="req-count" class="count">0</span></div>
       <div id="req-list"></div>
+      <p id="req-note" class="side-note" hidden></p>
     </section>
     <section class="side-section holds-section" aria-label="Holds and releases">
       <div class="pane-head"><h2 class="pane-title">Holds &amp; releases</h2><span id="hold-count" class="count">0</span></div>
@@ -380,8 +381,16 @@ time { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: 
     }
     var ck = chain.map(function (x) { return { m: x, t: msgTimestampMs(x), k: msgKey(x), d: depth(x) }; });
     ck.sort(function (a, b) { return a.t !== b.t ? a.t - b.t : a.d !== b.d ? a.d - b.d : (a.k < b.k ? -1 : a.k > b.k ? 1 : 0); });
+    // A message that answers one of these, or is answered by one, but isn't surely part of the conversation is listed below it,
+    // also when its context is another.
+    var names = new Set(), refs = new Set();
+    chain.forEach(function (x) { names.add(str(x.file)); names.add(msgKey(x)); refs.add(normReplyRef(x.in_reply_to)); });
+    names.delete(""); refs.delete("");
     var ctx = str(target.context) || "general", base = alreadySorted ? all : sortMessages(all);
-    return { chain: ck.map(function (x) { return x.m; }), sameContext: base.filter(function (x) { return !seen.has(msgKey(x)) && (str(x.context) || "general") === ctx; }) };
+    return { chain: ck.map(function (x) { return x.m; }), sameContext: base.filter(function (x) { 
+      if (seen.has(msgKey(x))) return false;
+      return (str(x.context) || "general") === ctx || names.has(normReplyRef(x.in_reply_to)) || refs.has(str(x.file)) || refs.has(msgKey(x));
+    }) };
   }
 
   function formatAge(sec) {
@@ -618,18 +627,27 @@ time { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: 
     var next = at < 0 ? null : container.children[Math.min(at, container.children.length - 1)];
     if (next) (next.tagName === "BUTTON" ? next : next.children[1]).focus();
   }
-  // A refresh leaves the feed where the reader has it, also in browsers that don't hold the scroll position themselves.
-  function refreshFeed() {
-    var sc = isShell() ? $("feed-pane") : document.scrollingElement, top = isShell() ? $("feed-list").getBoundingClientRect().top + sc.scrollTop : 0, row = null, y = 0;
-    // Where the whole page scrolls with a thread open beside the feed, the thread is what's being read, and it hasn't moved.
-    var y0 = state.openId && !isShell() && sc ? sc.scrollTop : -1;
-    if (sc && sc.scrollTop > 0 && y0 < 0) feedRowMap.forEach(function (v) {
+  // Run fn (a re-render) and keep the first element in view where the reader has it, also in browsers that don't do that themselves.
+  function holdPlace(map, sc, edge, fn) {
+    var e = null, y = 0;
+    if (sc && sc.scrollTop > 0) map.forEach(function (v) {
       var r = v.el.getBoundingClientRect();
-      if (r.height && r.bottom > Math.max(top, state.stickyH) && (!row || r.top < y)) { row = v.el; y = r.top; }
+      if (r.height && r.bottom > edge && (!e || r.top < y)) { e = v.el; y = r.top; }
     });
-    renderFeed();
-    if (row && row.isConnected) sc.scrollTop += row.getBoundingClientRect().top - y;
-    if (y0 >= 0 && !isMobile()) sc.scrollTop = y0;
+    fn();
+    if (e && e.isConnected) sc.scrollTop += e.getBoundingClientRect().top - y;
+  }
+  function refreshFeed() {
+    var shell = isShell(), sc = shell ? $("feed-pane") : document.scrollingElement;
+    // Where the whole page scrolls with a thread open beside the feed, the thread is what's being read, and it hasn't moved.
+    var y0 = state.openId && !shell && !isMobile() && sc ? sc.scrollTop : -1;
+    holdPlace(y0 < 0 ? feedRowMap : new Map(), sc, shell ? $("feed-list").getBoundingClientRect().top + sc.scrollTop : state.stickyH, renderFeed);
+    if (y0 >= 0) sc.scrollTop = y0;
+  }
+  function refreshThread() {
+    var shell = isShell(), sc = shell ? $("thread-pane") : document.scrollingElement, head = $("thread-head");
+    if (!state.openId || !sc) { renderThread(true); return; }
+    holdPlace(new Map(Array.from(chainCardMap).concat(Array.from(ctxCardMap).map(function (x) { return ["+" + x[0], x[1]]; }))), sc, head.getBoundingClientRect().bottom, function () { renderThread(true); });
   }
   function clearEmpty(list) { if (list.children.length === 1 && list.children[0].className === "empty-state") list.replaceChildren(); }
   function announce(msg) {
@@ -684,7 +702,7 @@ time { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: 
     var list = $("feed-list"), shown = state.sorted.slice(0, state.feedLimit), now = Date.now(), prevDay = null;
     $("feed-count").textContent = str(state.sorted.length); $("tab-feed-n").textContent = str(state.sorted.length);
     if (!shown.length) {
-      feedRowMap.clear(); list.replaceChildren(el("p", "empty-state", state.data ? "No messages in this export." : "No data loaded yet."));
+      feedRowMap.clear(); list.replaceChildren(el("p", "empty-state", state.data ? "No messages in this export" + (state.data.days ? " (last " + str(state.data.days) + " d)." : ".") : "No data loaded yet."));
       $("feed-more").hidden = true; return;
     }
     clearEmpty(list);
@@ -750,15 +768,16 @@ time { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: 
     }
     ws.setAttribute("data-has-thread", "true"); pane.hidden = false;
     var th = buildThread(state.sorted, target, true), ctx = str(target.context) || "general", topic = str(target.topic) || "(no topic)";
+    var allCtx = th.sameContext.every(function (x) { return (str(x.context) || "general") === ctx; });
     $("thread-title").textContent = topic;
-    $("thread-meta").textContent = ctx + " \u00b7 " + th.chain.length + (th.chain.length === 1 ? " message" : " messages") + (th.sameContext.length ? " \u00b7 " + th.sameContext.length + " more in this context" : "");
+    $("thread-meta").textContent = ctx + " \u00b7 " + th.chain.length + (th.chain.length === 1 ? " message" : " messages") + (th.sameContext.length ? " \u00b7 " + th.sameContext.length + (allCtx ? " more in this context" : " more related") : "");
     $("thread-chain-title").textContent = "Conversation (" + th.chain.length + ")";
     function cardSig(m) { return msgSig(m, [str(m.in_reply_to), str(m.body), msgKey(m) === state.openId, topic, when(m.sent, "full")]); }
     function fill(card, m) { fillCard(card, m, topic); }
     patchList($("thread-chain-list"), th.chain, chainCardMap, msgKey, cardSig, function () { return el("article", "msg"); }, fill);
     var ctxShown = th.sameContext.slice(0, state.ctxLimit), ctxRem = th.sameContext.length - ctxShown.length;
     $("thread-ctx-wrap").hidden = th.sameContext.length === 0;
-    $("thread-ctx-title").textContent = "Also in " + ctx + " (" + th.sameContext.length + ")";
+    $("thread-ctx-title").textContent = (allCtx ? "Also in " + ctx : "Also in " + ctx + ", or linked to these messages") + " (" + th.sameContext.length + ")";
     patchList($("thread-ctx-list"), ctxShown, ctxCardMap, msgKey, cardSig, function () { return el("article", "msg"); }, fill);
     $("ctx-more").hidden = ctxRem <= 0;
     if (ctxRem > 0) $("ctx-more-btn").textContent = "Show more (" + ctxRem + " remaining)";
@@ -766,7 +785,9 @@ time { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: 
   function renderRequests() {
     var reqs = state.reqs, list = $("req-list");
     $("req-count").textContent = str(reqs.length);
-    if (!reqs.length) { reqBtnMap.clear(); list.replaceChildren(el("p", "empty-state", "No open requests.")); return; }
+    var days = state.data && str(state.data.days), span = days ? " in the last " + (days === "1" ? "day" : days + " days") : "";
+    $("req-note").hidden = !days; $("req-note").textContent = "Older unread mail isn't in this export.";
+    if (!reqs.length) { reqBtnMap.clear(); list.replaceChildren(el("p", "empty-state", "No open requests" + span + ".")); return; }
     clearEmpty(list);
     patchList(list, reqs, reqBtnMap, function (r) { return r.id; },
       function (r) { return JSON.stringify([r.from, r.to, r.needs, r.topic, r.sent, r.status, r.key_note, when(r.sent, "short")]); },
@@ -857,7 +878,7 @@ time { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: 
     state.sorted = sortMessages(data.messages); state.reqs = openRequests(state.sorted, true);
     state.shownSeq = data.seq;
     state.loadErr = isObj(state.status) && data.seq < state.status.seq ? "The last check found newer messages than these; loading them." : "";
-    renderHeader(); refreshFeed(); renderThread(true); renderSide(); updateFreshness(newCount);
+    renderHeader(); refreshFeed(); refreshThread(); renderSide(); updateFreshness(newCount);
     return true;
   }
   function loadScript(file, cbName, done) {
@@ -907,7 +928,7 @@ time { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: 
   function tick() {
     var minute = Math.floor(Date.now() / 60000);
     updateFreshness(0);
-    if (minute !== state.minute && state.data) { refreshFeed(); renderThread(true); renderRequests(); }
+    if (minute !== state.minute && state.data) { refreshFeed(); refreshThread(); renderRequests(); }
     state.minute = minute;
   }
   function init() {
