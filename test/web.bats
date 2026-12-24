@@ -1,0 +1,774 @@
+#!/usr/bin/env bats
+# Local viewer web/index.html: static safety/CSP checks, pure decision logic (freshness, stale/clock-skew,
+# live-region transitions, threads, duplicate-file/orphan handling, open requests, seq reset, passthrough),
+# loadScript timeout race & pollOnce behavior, focus/tab return, DOM escaping under hostile payloads,
+# made-up fixture verification, real CLI export integration, and 1,500-message scale check (incl. openThread).
+
+load helpers
+
+WEB_HTML="$ROOTDIR/web/index.html"
+FIX_DIR="$ROOTDIR/test/fixtures/web"
+
+need_node() {
+  if ! command -v node >/dev/null 2>&1; then
+    if [ -z "${CI:-}" ]; then
+      skip "node is required to test web/index.html"
+    else
+      echo "FAIL: node is required in CI to test web/index.html" >&2
+      return 1
+    fi
+  fi
+}
+
+run_web_js() {
+  need_node
+  node - "$WEB_HTML" "$FIX_DIR" "$1" <<'NODE'
+const fs = require("fs");
+const vm = require("vm");
+const webPath = process.argv[2];
+const fixDir = process.argv[3];
+const userCode = process.argv[4];
+if (!fs.existsSync(webPath)) throw new Error("missing " + webPath);
+const html = fs.readFileSync(webPath, "utf8");
+const m = html.match(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/i);
+if (!m) throw new Error("no inline <script> found in web/index.html");
+const scriptSrc = m[1];
+
+const ops = { createdTags: [], attrsSet: [], textWrites: [], removed: 0, moved: 0, forbidden: [], scripts: [], timers: [] };
+function makeEl(tag) {
+  const el = {
+    tagName: String(tag).toUpperCase(),
+    children: [], attrs: {}, dataset: {}, className: "", value: "", disabled: false, hidden: false,
+    scrollTop: 0, offsetHeight: 60, _listeners: {},
+    style: new Proxy({
+      setProperty(k, v) { if ((k !== "--topbar-h" && k !== "--band-h") || !/^\d+px$/.test(String(v))) ops.forbidden.push("style.setProperty(" + k + ")"); }
+    }, {
+      set(t, k, v) { if (k !== "display") ops.forbidden.push("style." + String(k) + "=" + String(v)); t[k] = v; return true; },
+      get(t, k) { return t[k] !== undefined ? t[k] : ""; }
+    }),
+    classList: {
+      add(...cs) { const s = new Set(el.className.split(/\s+/).filter(Boolean)); cs.forEach(c => s.add(c)); el.className = Array.from(s).join(" "); },
+      remove(...cs) { const s = new Set(el.className.split(/\s+/).filter(Boolean)); cs.forEach(c => s.delete(c)); el.className = Array.from(s).join(" "); },
+      toggle(c, force) { const has = el.className.split(/\s+/).filter(Boolean).includes(c); const on = force === undefined ? !has : Boolean(force); if (on) el.classList.add(c); else el.classList.remove(c); return on; },
+      contains(c) { return el.className.split(/\s+/).filter(Boolean).includes(c); }
+    },
+    setAttribute(k, v) {
+      const lk = String(k).toLowerCase();
+      if (/^on/.test(lk) || lk === "style" || lk === "href" || lk === "srcdoc") ops.forbidden.push("setAttribute(" + k + ")");
+      if (lk === "src" && el.tagName !== "SCRIPT") ops.forbidden.push("non-script src=" + v);
+      el.attrs[k] = String(v);
+      ops.attrsSet.push({ tag: el.tagName, k, v: String(v) });
+    },
+    getAttribute(k) { return Object.prototype.hasOwnProperty.call(el.attrs, k) ? el.attrs[k] : null; },
+    removeAttribute(k) { delete el.attrs[k]; },
+    appendChild(child) { el.children.push(child); child.parentNode = el; if (child.tagName === "SCRIPT") ops.scripts.push(child); return child; },
+    append(...nodes) { nodes.forEach(n => el.appendChild(n)); },
+    insertBefore(node, ref) {
+      const at = el.children.indexOf(node);
+      if (at >= 0) { el.children.splice(at, 1); ops.moved++; if (doc.activeElement === node) doc.activeElement = null; }
+      const idx = ref ? el.children.indexOf(ref) : -1;
+      if (idx >= 0) el.children.splice(idx, 0, node); else el.children.push(node);
+      node.parentNode = el;
+      return node;
+    },
+    replaceChildren(...nodes) { el.children = []; nodes.forEach(n => el.appendChild(n)); },
+    removeChild(child) { const idx = el.children.indexOf(child); if (idx >= 0) el.children.splice(idx, 1); return child; },
+    remove() { ops.removed++; if (el.parentNode && el.parentNode.removeChild) el.parentNode.removeChild(el); },
+    addEventListener(ev, fn) { el._listeners[ev] = fn; },
+    removeEventListener() {},
+    focus() { el._focused = true; doc.activeElement = el; },
+    querySelector() { return null; },
+    querySelectorAll() { return []; }
+  };
+  Object.defineProperty(el, "nextSibling", { get() { const p = el.parentNode; return (p && p.children[p.children.indexOf(el) + 1]) || null; } });
+  Object.defineProperty(el, "innerHTML", { get() { return ""; }, set() { ops.forbidden.push("innerHTML"); throw new Error("forbidden innerHTML write"); } });
+  Object.defineProperty(el, "outerHTML", { get() { return ""; }, set() { ops.forbidden.push("outerHTML"); throw new Error("forbidden outerHTML write"); } });
+  el.insertAdjacentHTML = () => { ops.forbidden.push("insertAdjacentHTML"); throw new Error("forbidden insertAdjacentHTML"); };
+  let _tc = "";
+  Object.defineProperty(el, "textContent", { get() { return _tc; }, set(v) { _tc = String(v); ops.textWrites.push(_tc); el.children = []; } });
+  return el;
+}
+
+const byId = new Map();
+const doc = {
+  readyState: "loading",
+  head: makeEl("head"),
+  body: makeEl("body"),
+  documentElement: makeEl("html"),
+  hidden: false,
+  activeElement: null,
+  createElement(tag) {
+    const t = String(tag).toLowerCase();
+    ops.createdTags.push(t);
+    if (["a", "img", "iframe", "object", "embed", "link", "svg", "math", "form"].includes(t)) ops.forbidden.push("createElement(" + t + ")");
+    return makeEl(t);
+  },
+  createDocumentFragment() { return makeEl("fragment"); },
+  createTextNode(s) { ops.textWrites.push(String(s)); return { nodeType: 3, textContent: String(s) }; },
+  getElementById(id) { if (!byId.has(id)) { const e = makeEl("div"); e.id = id; byId.set(id, e); } return byId.get(id); },
+  querySelector() { return null; },
+  querySelectorAll() { return []; },
+  addEventListener() {},
+  write() { ops.forbidden.push("document.write"); throw new Error("forbidden document.write"); },
+  writeln() { ops.forbidden.push("document.writeln"); throw new Error("forbidden document.writeln"); }
+};
+
+const ctx = {
+  console, Date, Math, Set, Map, Array, Object, String, Number, Boolean, RegExp, Error, JSON,
+  document: doc,
+  innerWidth: 1440,
+  setTimeout: (fn, ms) => { ops.timers.push({ fn, ms }); return ops.timers.length; },
+  clearTimeout: () => {},
+  setInterval: () => 1,
+  clearInterval: () => {},
+  addEventListener: () => {},
+  getSelection: () => null,
+  __AGENT_MAILBOX_NO_AUTOSTART__: true
+};
+ctx.window = ctx;
+ctx.globalThis = ctx;
+
+vm.runInNewContext(scriptSrc, ctx, { filename: webPath });
+if (!ctx.__agentMailboxLogic) throw new Error("window.__agentMailboxLogic missing");
+if (!ctx.__agentMailboxApp) throw new Error("window.__agentMailboxApp missing");
+
+const fn = new Function("logic", "app", "html", "ctx", "ops", "fs", "vm", "fixDir", "process", "doc", userCode);
+fn(ctx.__agentMailboxLogic, ctx.__agentMailboxApp, html, ctx, ops, fs, vm, fixDir, process, doc);
+NODE
+}
+
+@test "static HTML, CSP, tokens block, and forbidden-sink checks" {
+  need_node
+  [ -f "$WEB_HTML" ]
+
+  node - "$WEB_HTML" <<'NODE'
+const fs = require("fs");
+const html = fs.readFileSync(process.argv[2], "utf8");
+for (const re of [
+  /<meta\s+charset=["']utf-8["']/i,
+  /<meta\s+name=["']viewport["']/i,
+  /<meta\s+name=["']color-scheme["']/i,
+  /<meta\s+http-equiv=["']Content-Security-Policy["']/i,
+  /@media\s*\(\s*prefers-color-scheme\s*:\s*dark\s*\)/i,
+  /:root\s*\{[\s\S]*--/
+]) {
+  if (!re.test(html)) throw new Error("missing required pattern: " + re);
+}
+for (const re of [
+  /\binnerHTML\b/, /\bouterHTML\b/, /\binsertAdjacentHTML\b/, /\bdocument\.write(ln)?\b/,
+  /\beval\s*\(/, /\bnew\s+Function\b/, /<script[^>]+src\s*=\s*["']https?:/i,
+  /<link[^>]+href\s*=\s*["']https?:/i, /<(img|iframe|object|embed|math|form|base)\b/i
+]) {
+  if (re.test(html)) throw new Error("forbidden pattern found: " + re);
+}
+const csp = (html.match(/http-equiv=["']Content-Security-Policy["'][^>]*content="([^"]*)"/i) || [])[1] || "";
+if (!/^default-src 'none';/.test(csp) || /\*|https?:|unsafe-eval|connect-src/.test(csp)) throw new Error("the CSP must start from default-src 'none' and allow no network: " + csp);
+const noScript = html.replace(/<script[\s\S]*?<\/script>/gi, "");
+if (/\son[a-z]+\s*=/i.test(noScript)) throw new Error("inline event handler found in HTML markup");
+const pillTag = noScript.match(/<[^>]*id=["']freshness-pill["'][^>]*>/i);
+if (!pillTag || /aria-live|role=["']status["']/i.test(pillTag[0])) throw new Error("#freshness-pill must not be live");
+const alertTag = noScript.match(/<[^>]*id=["']alert-banner["'][^>]*>/i);
+if (!alertTag || /role=["']alert["']|aria-live/i.test(alertTag[0])) throw new Error("#alert-banner must not spam assertive role=alert");
+if (!/id=["']live-announce["'][^>]*aria-live=["']polite["']/i.test(noScript)) throw new Error("missing polite aria-live #live-announce");
+// The view switch is a labelled nav of toggle buttons; tab roles would need the whole tab pattern, so none are used.
+if (/role=["']tab(list|panel)?["']/i.test(html)) throw new Error("tab roles without the full tab pattern");
+const views = noScript.match(/<nav[^>]*aria-label=["']Views["'][^>]*>([\s\S]*?)<\/nav>/i);
+if (!views || (views[1].match(/<button[^>]*aria-pressed=/gi) || []).length !== 3) throw new Error("view switch needs three aria-pressed buttons in a labelled nav");
+NODE
+}
+
+@test "freshnessState and announceTransition cover missing, error, skew, snapshot, stale boundary, absurd interval, and ticking silence" {
+  run_web_js '
+    const assert = (c, msg) => { if (!c) throw new Error(msg); };
+    const now = Date.parse("2026-12-24T04:10:00Z");
+    const iso = (secAgo) => new Date(now - secAgo * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
+
+    assert(!logic.freshnessState(null, false, "", now).live, "missing both");
+    const m2 = logic.freshnessState(null, true, "status.js could not be read", now);
+    assert(m2.kind === "missing" && m2.banner.includes("could not be read"), "missing status");
+
+    assert(logic.freshnessState({ format: 2, seq: 1, checked_at: iso(5), interval: 30, error: null }, true, "", now).kind === "bad-status", "bad format");
+    assert(logic.freshnessState({ format: 1, seq: 1, checked_at: "nope", interval: 30, error: null }, true, "", now).kind === "bad-status", "bad checked_at");
+    assert(logic.freshnessState({ format: 1, seq: 1, checked_at: iso(5), interval: 0, error: null }, true, "", now).kind === "bad-status", "zero interval");
+    assert(logic.freshnessState({ format: 1, seq: 1, checked_at: iso(5), interval: "30", error: null }, true, "", now).kind === "bad-status", "string interval");
+    assert(logic.freshnessState({ format: 1, seq: 1, checked_at: "1970-01-01T00:00:00Z", interval: 1e308, error: null }, true, "", now).kind === "bad-status", "overflow interval");
+    for (const seq of ["1", null, undefined, -1, 1.5]) assert(logic.freshnessState({ format: 1, seq, checked_at: iso(5), interval: 30, error: null }, true, "", now).kind === "bad-status", "bad seq " + seq);
+
+    const er = logic.freshnessState({ format: 1, seq: 2, checked_at: iso(5), interval: 30, error: "git fetch failed" }, true, "", now);
+    assert(er.kind === "error" && !er.live && er.banner.includes("git fetch failed") && er.banner.includes("last successful"), "error w/ data");
+    const er0 = logic.freshnessState({ format: 1, seq: 2, checked_at: iso(5), interval: 30, error: "boom" }, false, "", now);
+    assert(!er0.banner.includes("last successful"), "error without data must not claim last successful");
+
+    const le = logic.freshnessState({ format: 1, seq: 2, checked_at: iso(5), interval: 30, error: null }, true, "Failed to reload data.js; keeping previous view.", now);
+    assert(le.kind === "load-error" && !le.live && le.banner.includes("previous view"), "load-error");
+
+    const sn = logic.freshnessState({ format: 1, seq: 1, checked_at: iso(10), interval: null, error: null }, true, "", now);
+    assert(sn.kind === "snapshot" && !sn.live && /single export/i.test(sn.banner), "snapshot");
+
+    // Skew banner stays static across 1-second ticks
+    const sk1 = logic.freshnessState({ format: 1, seq: 1, checked_at: iso(-45), interval: 30, error: null }, true, "", now);
+    const sk2 = logic.freshnessState({ format: 1, seq: 1, checked_at: iso(-45), interval: 30, error: null }, true, "", now + 1000);
+    assert(sk1.kind === "skew" && !sk1.live && sk1.banner === sk2.banner, "skew banner must not churn each second");
+    assert(!logic.freshnessState({ format: 1, seq: 1, checked_at: iso(-45), interval: null, error: null }, true, "", now).live, "skew snapshot");
+
+    // Exact stale boundary: max(3 * interval, 90)
+    assert(logic.freshnessState({ format: 1, seq: 1, checked_at: iso(89), interval: 10, error: null }, true, "", now).live, "10@89");
+    assert(logic.freshnessState({ format: 1, seq: 1, checked_at: iso(90), interval: 10, error: null }, true, "", now).live, "10@90");
+    const s91 = logic.freshnessState({ format: 1, seq: 1, checked_at: iso(91), interval: 10, error: null }, true, "", now);
+    assert(s91.kind === "stale" && /no check for over a minute; the export may have stopped/i.test(s91.banner), "10@91");
+    assert(logic.freshnessState({ format: 1, seq: 1, checked_at: iso(180), interval: 60, error: null }, true, "", now).live, "60@180");
+    const s181 = logic.freshnessState({ format: 1, seq: 1, checked_at: iso(181), interval: 60, error: null }, true, "", now);
+    assert(s181.kind === "stale" && /no check for 3 minutes; the export may have stopped/i.test(s181.banner), "60@181");
+
+    // Live-region announcements
+    assert(logic.announceTransition("live", sn, 0).length > 0, "live->snapshot");
+    assert(logic.announceTransition("live", logic.freshnessState({ format: 1, seq: 1, checked_at: iso(5), interval: 30, error: null }, true, "", now), 0) === "", "live->live silent");
+    assert(logic.announceTransition("stale", s91, 0) === "", "stale->stale silent");
+    assert(logic.announceTransition("error", er, 0) === "", "error->error silent");
+    assert(logic.announceTransition("live", s91, 0).length > 0, "live->stale");
+    assert(logic.announceTransition("error", logic.freshnessState({ format: 1, seq: 1, checked_at: iso(5), interval: 30, error: null }, true, "", now), 0).length > 0, "recovery");
+    assert(logic.announceTransition("live", s91, 2).includes("2 new messages"), "new messages");
+  '
+}
+
+@test "sortMessages, buildThread (incl. duplicate filename & orphan siblings), openRequests, seq reset, and passthrough" {
+  run_web_js '
+    const assert = (c, msg) => { if (!c) throw new Error(msg); };
+    assert(logic.str(Object.create(null)) === "[unprintable]", "str on null-proto object");
+    assert(logic.shouldReloadData(1, null) && logic.shouldReloadData(2, 1) && logic.shouldReloadData(1, 5), "reload cases");
+    assert(!logic.shouldReloadData(5, 5) && !logic.shouldReloadData("bad", 5) && !logic.shouldReloadData(-1, 5), "no-reload cases");
+    for (const s of ["bad", "changed", "misrouted"]) assert(logic.statusTone(s) === "danger", s);
+    for (const s of ["unsigned", "nokey", "weird"]) assert(logic.statusTone(s) === "warn", s);
+    assert(logic.statusTone("verified") === "quiet", "verified");
+
+    const nonReqs = [
+      "", "   ", null, undefined, "none", "None", "(none)", "none (FYI)", "FYI: none", "none \u2014 fyi", "none - fyi", "none.",
+      "nothing", "nothing now", "Nothing yet.", "nothing needed", "FYI", "fyi only", "FYI, no reply needed",
+      "no reply needed", "no action needed", "no response needed", "no ack needed", "no further action", "no further action needed",
+      "no need", "no need to reply", "(FYI) no reply needed", "No reply", "no reply is needed", "n/a", "N/A", "-", "--", "\u2013", "not needed"
+    ];
+    for (const n of nonReqs) assert(!logic.isOpenRequest({ state: "unread", needs: n }), "should NOT be open request: " + JSON.stringify(n));
+    // Anything that says more than "nothing" is shown, conditions included
+    const t0 = Date.now(); assert(!logic.isNonRequestText("none" + " ".repeat(300000) + "x") && Date.now() - t0 < 1000, "a very long needs line is quick");
+    for (const n of ["nonetheless check PR", "none-based check", "nothing-left check", "review of #373", "none? please confirm",
+      "none of the integration tests pass; please look today", "no response from the deploy box since 14:00; please restart it",
+      "nothing works after the upgrade, please roll back", "No reply needed unless the build fails; then re-run it",
+      "none, but tell me if you disagree by 5 pm", "None: approve or reject by noon", "no action until Friday, then merge #12",
+      "no ack received, please confirm you got the key", "none; wait for next step", "none (reply only on breakage)", "FYI: please review", "fyi, the build is red - fix it"]) {
+      assert(logic.isOpenRequest({ state: "unread", needs: n }), "SHOULD be open request: " + JSON.stringify(n));
+      assert(!logic.isOpenRequest({ state: "consumed", needs: n }), "consumed excluded: " + JSON.stringify(n));
+    }
+
+    // Invalid calendar date in FILE_TS_RE must NOT jump ahead of real dates
+    const sorted = logic.sortMessages([
+      null,
+      { id: "inbox/a/20269999T999999Z-b-bogus.md", file: "20269999T999999Z-b-bogus.md", sent: "" },
+      { id: "inbox/a/20261224T010000Z-b-old.md", file: "20261224T010000Z-b-old.md", sent: "" },
+      { id: "inbox/a/20261224T030000Z-b-new.md", file: "20261224T030000Z-b-new.md", sent: "2026-12-24T03:00:00Z" }
+    ]);
+    assert(sorted.map(m => m.file).join(",") === "20261224T030000Z-b-new.md,20261224T010000Z-b-old.md,20269999T999999Z-b-bogus.md", "sort order: " + sorted.map(m => m.file));
+
+    // Bidirectional, branching, cycle-safe, duplicate bare filename NOT merged, orphan siblings linked
+    const msgs = [
+      { id: "inbox/b/m1.md", file: "m1.md", from: "a", inbox: "b", sent: "2026-12-24T01:00:00Z", context: "ctx1", in_reply_to: "none" },
+      { id: "inbox/a/m2.md", file: "m2.md", from: "b", inbox: "a", sent: "2026-12-24T02:00:00Z", context: "ctx1", in_reply_to: "m1.md" },
+      { id: "inbox/b/m3.md", file: "m3.md", sent: "2026-12-24T03:00:00Z", context: "ctx1", in_reply_to: "inbox/a/m2.md" },
+      { id: "inbox/a/m4.md", file: "m4.md", from: "b", inbox: "a", sent: "2026-12-24T02:30:00Z", context: "ctx1", in_reply_to: "m2.md" },
+      { id: "inbox/d/m5.md", file: "m5.md", sent: "2026-12-24T04:00:00Z", context: "ctx1", in_reply_to: "none" },
+      { id: "inbox/a/c1.md", file: "c1.md", from: "b", inbox: "a", sent: "2026-12-24T05:00:00Z", context: "cyc", in_reply_to: "c2.md" },
+      { id: "inbox/b/c2.md", file: "c2.md", from: "a", inbox: "b", sent: "2026-12-24T05:01:00Z", context: "cyc", in_reply_to: "c1.md" },
+      { id: "inbox/alice/dup.md", file: "dup.md", sent: "2026-12-24T06:00:00Z", context: "d1", in_reply_to: "none" },
+      { id: "inbox/bob/dup.md", file: "dup.md", sent: "2026-12-24T06:00:00Z", context: "d2", in_reply_to: "none" },
+      { id: "inbox/carol/rdup.md", file: "rdup.md", sent: "2026-12-24T06:01:00Z", context: "d1", in_reply_to: "dup.md" },
+      { id: "inbox/a/o1.md", file: "o1.md", from: "b", inbox: "a", sent: "2026-12-24T07:00:00Z", context: "orp", in_reply_to: "aged.md" },
+      { id: "inbox/b/o2.md", file: "o2.md", from: "a", inbox: "b", sent: "2026-12-24T07:01:00Z", context: "orp", in_reply_to: "aged.md" }
+    ];
+    for (const target of [msgs[0], msgs[1], msgs[2], msgs[3]]) {
+      const th = logic.buildThread(msgs, target);
+      assert(th.chain.map(m => m.file).join(",") === "m1.md,m2.md,m4.md,m3.md", "chain");
+      assert(th.sameContext.map(m => m.file).join(",") === "m5.md", "sameContext");
+    }
+    assert(logic.buildThread(msgs, msgs[5]).chain.length === 2, "2-cycle");
+    assert(logic.buildThread(msgs, msgs[9]).chain.map(m => m.id).join(",") === "inbox/carol/rdup.md", "ambiguous dup.md must not merge");
+    // One note sent to two agents in one second has one file name in two inboxes: a reply belongs to the copy of the agent that sent it
+    const two = [
+      { id: "inbox/carol/n.md", file: "n.md", inbox: "carol", from: "al", sent: "2026-12-24T06:00:00Z", in_reply_to: "none" },
+      { id: "inbox/dave/n.md", file: "n.md", inbox: "dave", from: "al", sent: "2026-12-24T06:00:00Z", in_reply_to: "none" },
+      { id: "inbox/al/rc.md", file: "rc.md", inbox: "al", from: "carol", sent: "2026-12-24T06:01:00Z", in_reply_to: "n.md" },
+      { id: "inbox/al/rd.md", file: "rd.md", inbox: "al", from: "dave", sent: "2026-12-24T06:02:00Z", in_reply_to: "n.md" }
+    ];
+    for (const [t, want] of [[0, "carol/n,al/rc"], [2, "carol/n,al/rc"], [1, "dave/n,al/rd"], [3, "dave/n,al/rd"]])
+      assert(logic.buildThread(two, two[t]).chain.map(m => m.id.slice(6, -3)).join(",") === want, "thread of copy " + t + ": " + logic.buildThread(two, two[t]).chain.map(m => m.id));
+    assert(logic.buildThread(msgs, msgs[10]).chain.map(m => m.file).join(",") === "o1.md,o2.md", "orphan siblings must stay linked");
+
+    // On a store that keeps no consumed mail only one copy may be left: an answer never joins the copy of another agent
+    const ids = (list, t) => logic.buildThread(list, t).chain.map(m => m.id.slice(6, -3)).join(",");
+    assert(ids([two[0], two[3]], two[3]) === "al/rd" && ids([two[0], two[3]], two[0]) === "carol/n", "dave answered a copy that is gone");
+    assert(ids([two[2], two[3]], two[2]) === "al/rc", "two answers to two notes that are gone stay apart");
+    assert(ids([two[1], two[2], two[3]], two[1]) === "dave/n,al/rd", "only the answer of dave joins the copy of dave");
+    // The sender following up on their own note to the same agent
+    const fu = { id: "inbox/dave/fu.md", file: "fu.md", inbox: "dave", from: "al", sent: "2026-12-24T06:03:00Z", in_reply_to: "n.md" };
+    assert(ids(two.concat(fu), fu) === "dave/n,al/rd,dave/fu", "follow-up: " + ids(two.concat(fu), fu));
+    assert(ids([two[0], two[3], fu], fu) === "al/rd,dave/fu", "dave answered and his copy is gone: the follow-up goes with his answer, not with the copy of carol: " + ids([two[0], two[3], fu], fu));
+    // Somebody else brought in: which note is meant is not certain, so it is listed with the context instead
+    const third = { id: "inbox/dave/t.md", file: "t.md", inbox: "dave", from: "erin", sent: "2026-12-24T06:04:00Z", in_reply_to: "n.md" };
+    assert(ids([two[0], two[1], third], third) === "dave/t", "third agent: " + ids([two[0], two[1], third], third));
+    const fwd = { id: "inbox/erin/f.md", file: "f.md", inbox: "erin", from: "al", sent: "2026-12-24T06:05:00Z", in_reply_to: "n.md" };
+    assert(ids([two[0], fwd], fwd) === "erin/f" && logic.buildThread([two[0], fwd], fwd).sameContext.length === 1, "passed on: not guessed");
+    // ...also when its context is another: a linked message is always somewhere on the page, from both ends
+    const far = Object.assign({}, fwd, { context: "other" });
+    for (const [t, want] of [[far, "carol/n"], [two[0], "erin/f"]]) {
+      const got = logic.buildThread([two[0], far, { id: "inbox/x/u.md", file: "", inbox: "x", from: "y", context: "third", in_reply_to: "none" }], t).sameContext.map(m => m.id.slice(6, -3)).join();
+      assert(got === want, "linked across contexts: " + got);
+    }
+    // A note to everybody, herself included: her follow-up goes with the copy it was sent to, else with its answer, never with her own
+    const all = ["al", "dave"].map(i => ({ id: "inbox/" + i + "/n.md", file: "n.md", inbox: i, from: "al", in_reply_to: "none" }));
+    const ans = { id: "inbox/al/x.md", file: "x.md", inbox: "al", from: "dave", in_reply_to: "n.md" }, more = { id: "inbox/dave/y.md", file: "y.md", inbox: "dave", from: "al", in_reply_to: "n.md" };
+    assert(ids(all.concat(ans, more), more) === "dave/n,al/x,dave/y", "to all: " + ids(all.concat(ans, more), more));
+    assert(ids([all[0], ans, more], more) === "al/x,dave/y", "to all, consumed: " + ids([all[0], ans, more], more));
+    // An answer in the same second comes after its message, whatever the names
+    const same = [{ id: "inbox/z/q.md", file: "q.md", inbox: "z", from: "al", sent: "2026-12-24T06:00:00Z", in_reply_to: "none" },
+      { id: "inbox/al/a.md", file: "a.md", inbox: "al", from: "z", sent: "2026-12-24T06:00:00Z", in_reply_to: "q.md" }];
+    assert(ids(same, same[1]) === "z/q,al/a", "same second: " + ids(same, same[1]));
+
+    const nh = logic.normalizeHolds([null, { item: "x/y#1", version: "v1,v2", kind: "conflict", status: "changed", key_note: "note", from: "a", to: "b", sent: "2026-12-24T01:00:00Z" }]);
+    assert(nh.length === 1 && nh[0].kind === "conflict" && nh[0].status === "changed" && nh[0].key_note === "note", "hold passthrough");
+    const nm = logic.normalizeMembers([null, { name: "al", status: "retired", groups: ["a", 42, null] }]);
+    assert(nm.length === 1 && nm[0].status === "retired" && nm[0].groups.length === 1 && nm[0].groups[0] === "a", "member passthrough");
+  '
+}
+
+@test "timeLabel, previewText and agentMark: friendly local times, one-line previews, stable agent marks" {
+  run_web_js '
+    const assert = (c, msg) => { if (!c) throw new Error(msg); };
+    const eq = (a, b) => { if (a !== b) throw new Error("got " + JSON.stringify(a) + ", want " + JSON.stringify(b)); };
+    const at = (s) => Date.parse(s), now = at("2026-12-24T04:05:00Z");
+    const la = { off: 480, h12: true }, utc24 = { off: 0, h12: false }, tokyo = { off: -540, h12: false };
+
+    // 04:05Z is 8:05 PM on Dec 23 in a zone 8 hours behind UTC, and 13:05 on Dec 24 nine hours ahead
+    eq(logic.timeLabel(at("2026-12-24T03:55:00Z"), now, "clock", la), "7:55 PM");
+    eq(logic.timeLabel(at("2026-12-24T03:55:00Z"), now, "clock", utc24), "03:55");
+    eq(logic.timeLabel(at("2026-12-23T08:00:00Z"), now, "clock", la), "12:00 AM");
+    eq(logic.timeLabel(at("2026-12-23T20:07:00Z"), now, "clock", la), "12:07 PM");
+    eq(logic.timeLabel(at("2026-12-24T03:55:00Z"), now, "day", la), "Today");
+    eq(logic.timeLabel(at("2026-12-23T07:59:59Z"), now, "day", la), "Yesterday");
+    eq(logic.timeLabel(at("2026-12-23T08:00:00Z"), now, "day", la), "Today");
+    eq(logic.timeLabel(at("2026-12-23T07:59:59Z"), now, "day", tokyo), "Yesterday");
+    eq(logic.timeLabel(at("2026-12-22T07:59:59Z"), now, "day", la), "Monday, December 21");
+    eq(logic.timeLabel(at("2025-12-31T23:00:00Z"), now, "day", utc24), "Wednesday, December 31, 2025");
+    eq(logic.timeLabel(at("2026-12-25T12:00:00Z"), now, "day", utc24), "Friday, December 25");
+    eq(logic.timeLabel(at("2026-12-24T03:55:00Z"), now, "full", la), "Today, 7:55 PM");
+    eq(logic.timeLabel(at("2026-12-23T03:55:00Z"), now, "full", la), "Yesterday, 7:55 PM");
+    eq(logic.timeLabel(at("2026-12-16T14:00:00Z"), now, "full", la), "Wed, Dec 16, 6:00 AM");
+    eq(logic.timeLabel(at("2025-03-09T14:00:00Z"), now, "full", utc24), "Sun, Mar 9, 2025, 14:00");
+    eq(logic.timeLabel(at("2026-12-24T03:45:00Z"), now, "date", la), "Dec 23, 7:45 PM");
+    eq(logic.timeLabel(at("2026-12-24T04:04:30Z"), now, "short", la), "just now");
+    eq(logic.timeLabel(at("2026-12-24T03:55:00Z"), now, "short", la), "10 min ago");
+    eq(logic.timeLabel(at("2026-12-24T03:05:00Z"), now, "short", la), "7:05 PM");
+    eq(logic.timeLabel(at("2026-12-23T03:05:00Z"), now, "short", la), "Yesterday");
+    eq(logic.timeLabel(at("2026-12-20T03:05:00Z"), now, "short", la), "Dec 19");
+    eq(logic.timeLabel(at("2026-12-24T04:30:00Z"), now, "short", la), "8:30 PM");   // ahead of the clock: never "ago"
+    for (const bad of [0, NaN, -5, Infinity, null, undefined, "2026"]) {
+      eq(logic.timeLabel(bad, now, "day", la), "Undated");
+      eq(logic.timeLabel(bad, now, "full", la), "(no date)");
+    }
+    assert(/^\d{1,2}:\d{2}( [AP]M)?$/.test(logic.timeLabel(now, now, "clock")), "clock in the local zone and style");
+
+    eq(logic.previewText("  Line one.\n\n\tLine   two.  ", 80), "Line one. Line two.");
+    eq(logic.previewText("", 80), ""); eq(logic.previewText(null, 80), "");
+    eq(logic.previewText("abcdefghij", 10), "abcdefghij");
+    eq(logic.previewText("abcdefghijk", 10), "abcdefghij\u2026");
+    eq(logic.previewText("abcd efghijk", 5), "abcd\u2026");
+    eq(logic.previewText("ab\ud83d\udce6cd", 3), "ab\u2026");                           // never half of a surrogate pair
+    assert(logic.previewText("x".repeat(100000), 220).length === 221, "long body is cut");
+    eq(logic.previewText("<b>hi</b>", 80), "<b>hi</b>");                                 // text in, text out
+
+    const a = logic.agentMark("aurora-planner");
+    eq(a.initials, "AP"); eq(logic.agentMark("aurora-planner").hue, a.hue);
+    eq(logic.agentMark("al").initials, "AL"); eq(logic.agentMark("x").initials, "X");
+    eq(logic.agentMark("claude_cloud.steward").initials, "CC");
+    eq(logic.agentMark("").initials, "?"); eq(logic.agentMark(null).initials, "?"); eq(logic.agentMark("--").initials, "?");
+    eq(logic.agentMark("\ud83d\udce6box").initials, "\ud83d\udce6B");
+    const hues = new Set();
+    for (let i = 0; i < 200; i++) { const h = logic.agentMark("agent-" + i).hue; assert(Number.isInteger(h) && h >= 0 && h <= 7, "hue range"); hues.add(h); }
+    eq(hues.size, 8);
+  '
+}
+
+@test "a refresh keeps focus and the open thread: gone rows leave first and no surviving row is moved" {
+  run_web_js '
+    const assert = (c, msg) => { if (!c) throw new Error(msg); };
+    const iso = (min) => new Date(Date.parse("2026-12-20T12:00:00Z") + min * 60000).toISOString().replace(/\.\d{3}Z$/, "Z");
+    const msg = (n) => ({ state: "unread", id: "inbox/a/m" + n + ".md", file: "m" + n + ".md", inbox: "a", from: "b", to: "a", topic: "t" + n, context: "c",
+      sent: iso(n), in_reply_to: "none", needs: "check " + n, hold: null, release: null, status: "verified", key_note: null, body: "body " + n });
+    const data = (seq, ns) => ({ format: 1, seq, days: 7, store: { title: "S" }, members: [], holds: [], messages: ns.map(msg) });
+    const feed = doc.getElementById("feed-list"), reqs = doc.getElementById("req-list");
+    const rowIds = () => feed.children.map(w => w.children[1].getAttribute("data-msg-id").replace(/^inbox\/a\/m|\.md$/g, "")).join(",");
+    app.applyStatus({ format: 1, seq: 1, checked_at: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"), interval: 30, error: null }, "");
+
+    app.applyData(data(1, [1, 2, 3, 4, 5]));
+    assert(rowIds() === "5,4,3,2,1", "newest first: " + rowIds());
+    let row3 = feed.children[2].children[1]; const req3 = reqs.children[2];
+    row3.focus(); ops.moved = 0;
+
+    // The two newest rows leave (they sit before the focused row) and a new one arrives
+    app.applyData(data(2, [1, 2, 3, 6]));
+    assert(rowIds() === "6,3,2,1", "after refresh: " + rowIds());
+    assert(ops.moved === 0, "a surviving row was moved " + ops.moved + " time(s); moving a row drops its focus");
+    assert(doc.activeElement === row3 && feed.children[1].children[1] === row3, "the focused feed row must stay the same focused node");
+    assert(reqs.children[1] === req3, "the request button must be the same node");
+
+    // The same with a thread open: it stays open on the same message, and nothing is announced as gone
+    app.openThread("inbox/a/m3.md", "inbox/a/m3.md", "feed", true);
+    assert(doc.activeElement.id === "thread-close", "focus moves into the thread");
+    const card = doc.getElementById("thread-chain-list").children[0]; ops.moved = 0;
+    app.applyData(data(3, [2, 3, 6, 7]));
+    assert(rowIds() === "7,6,3,2" && ops.moved === 0, "open thread refresh: " + rowIds() + " moved " + ops.moved);
+    assert(doc.activeElement.id === "thread-close", "focus stays in the thread across a refresh");
+    assert(doc.getElementById("thread-chain-list").children[0] === card && card.attrs["aria-current"] === "true", "the open message keeps its node");
+    assert(row3.getAttribute("aria-pressed") === "true" && !doc.getElementById("thread-pane").hidden, "thread still open");
+    assert(!doc.getElementById("live-announce").textContent.includes("no longer"), "nothing vanished");
+    // The open message is consumed: its body and its open Details are the same nodes, so a selection and focus in them stay
+    const main = card.children[1], pre = main.children.find(n => n.tagName === "PRE"), det = main.children.find(n => n.tagName === "DETAILS");
+    det.children[0].focus(); const facts0 = det.children[1].children.length;
+    const d4 = data(4, [2, 3, 6, 7]); d4.messages.find(m => m.file === "m3.md").state = "consumed";
+    app.applyData(d4);
+    assert(main.children.includes(pre) && main.children.includes(det) && card.children[1] === main, "body and Details keep their nodes");
+    assert(doc.activeElement === det.children[0], "focus stays on Details");
+    assert(!main.children[0].children.some(n => n.className === "msg-unread") && det.children[1].children.length === facts0, "the card itself is updated");
+    assert(main.children.map(n => n.tagName + "." + n.className.split(" ")[0]).join() === "DIV.msg-head,PRE.msg-body,DIV.flags,DETAILS.msg-details", "order: " + main.children.map(n => n.className));
+    doc.getElementById("thread-close").focus();
+    app.closeThread();
+    assert(doc.activeElement === row3 && row3.getAttribute("aria-pressed") === "false", "closing returns focus to the row that opened it");
+    // A minute later, with no new data, the time labels move on by themselves
+    const rel = data(5, [2, 6, 7]); rel.messages[2].sent = new Date(Date.now() - 600000).toISOString().replace(/\.\d{3}Z$/, "Z"); app.applyData(rel);
+    const shown = () => ops.textWrites.filter(t => / min ago$/.test(t)).pop(), RealDate = ctx.Date, was = shown();
+    app.tick(); ctx.Date = class extends RealDate { constructor(...a) { if (a.length) super(...a); else super(RealDate.now() + 120000); } static now() { return RealDate.now() + 120000; } };
+    app.tick(); ctx.Date = RealDate;
+    assert(was === "10 min ago" && shown() === "12 min ago", "relabelled: " + was + " -> " + shown());
+    app.applyData(data(6, [1, 2, 3, 6, 7])); row3 = feed.children[2].children[1]; row3.focus();
+    // The focused row itself leaves: focus goes to the row now in its place, in the feed and in the requests
+    app.applyData(data(7, [2, 6, 7]));
+    assert(doc.activeElement === feed.children[2].children[1], "focus moves to the next feed row");
+    reqs.children[1].focus();
+    app.applyData(data(8, [2, 7]));
+    assert(doc.activeElement === reqs.children[1], "focus moves to the next request");
+  '
+}
+
+@test "rows quiet the normal and keep the exceptional: verify status, key note, preview, exact time" {
+  run_web_js '
+    const assert = (c, msg) => { if (!c) throw new Error(msg); };
+    const text = (n) => (n.nodeType === 3 ? n.textContent : n.children.length ? n.children.map(text).join("") : n.textContent);
+    const find = (n, cls) => (n.children || []).reduce((acc, c) => acc.concat((c.className || "").split(" ").includes(cls) ? [c] : [], find(c, cls)), []);
+    const msg = (n, o) => Object.assign({ state: "consumed", id: "inbox/a/m" + n + ".md", file: "m" + n + ".md", inbox: "a", from: "bo", to: "al", topic: "t" + n, context: "general",
+      sent: "2026-12-2" + n + "T12:00:00Z", in_reply_to: "none", needs: "none", hold: null, release: null, status: "verified", key_note: null, body: "first line\nsecond line" }, o);
+    app.applyStatus({ format: 1, seq: 1, checked_at: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"), interval: 30, error: null }, "");
+    const all = { format: 1, seq: 1, days: 7, store: { title: "S" }, members: [], holds: [], messages: [
+      msg(1, {}), msg(2, { status: "bad", key_note: "signature does not match" }), msg(3, { status: "unsigned" }), msg(4, { status: "changed", state: "unread", needs: "look" }),
+      msg(5, { status: "misrouted" }), msg(6, { status: "nokey" }), msg(7, { status: "" }), msg(8, { sent: "not a date", file: "x.md" }) ] };
+    app.applyData(all);
+    const rows = {}; doc.getElementById("feed-list").children.forEach(w => { rows[w.children[1].getAttribute("data-msg-id").slice(9, 10)] = w; });
+
+    // A verified, consumed message carries no tag at all; its row still says who, what and when
+    const plain = rows[1].children[1];
+    assert(find(plain, "tag").length === 0 && find(plain, "alert").length === 0 && !plain.className.includes("is-danger"), "verified row must stay quiet");
+    assert(text(find(plain, "row-preview")[0]) === "first line second line", "preview");
+    const tm = find(plain, "row-time")[0];
+    assert(tm.tagName === "TIME" && tm.attrs.datetime === "2026-12-21T12:00:00Z" && tm.title === "2026-12-21T12:00:00Z", "exact UTC stamp in datetime and title");
+    assert(/^\d{1,2}:\d{2}( [AP]M)?$/.test(text(tm)), "friendly clock time, got " + text(tm));
+
+    // Every other status is spelled out in words on the row, the danger ones marked on the row too
+    for (const [n, word, danger] of [[2, "bad", true], [3, "unsigned", false], [4, "changed", true], [5, "misrouted", true], [6, "nokey", false], [7, "unknown", false]]) {
+      const b = rows[n].children[1], tags = find(b, "tag");
+      assert(tags.length === 1 && text(tags[0]) === word, "status word for " + word + ": " + tags.map(text));
+      assert(tags[0].className.includes(danger ? "tag-danger" : "tag-warn") && b.className.includes("is-danger") === danger, "tone for " + word);
+    }
+    assert(text(find(rows[2].children[1], "key-note")[0]) === "signature does not match", "key note shown in full");
+    assert(text(rows[4].children[1]).includes("Unread. ") && !text(plain).includes("Unread"), "unread is said in words");
+    assert(text(find(rows[4].children[1], "flag-need")[0]) === "Needslook", "open request shown on the row");
+    assert(text(find(rows[8].children[1], "row-time")[0]) === "not a date", "an unreadable date is shown as written");
+
+    // The same words in Open requests, Holds and Members
+    app.applyData({ format: 1, seq: 2, days: 7, store: { title: "S" }, messages: [msg(4, { status: "changed", state: "unread", needs: "look" })],
+      holds: ["hold", "release", "conflict", "malformed"].map((kind, i) => ({ kind, item: "x#" + i, version: "v", from: "a", to: "b", sent: "2026-12-24T01:00:00Z", file: "h.md", status: i ? "verified" : "bad", key_note: null })),
+      members: [{ name: "al", status: "active" }, { name: "bo", status: "retired" }] });
+    const tagsOf = (id) => doc.getElementById(id).children.map(n => find(n, "tag").map(t => text(t) + (t.className.includes("tag-danger") ? "!" : "")).join("+")).join(" ");
+    assert(tagsOf("req-list") === "changed!", "requests: " + tagsOf("req-list"));
+    assert(tagsOf("hold-list") === "hold+bad! release conflict! malformed!", "holds: " + tagsOf("hold-list"));
+    assert(tagsOf("member-list") === " retired", "members: " + tagsOf("member-list"));
+    assert(doc.getElementById("tab-side-n").textContent === "4", "one request and three holds; a release is not a hold");
+    assert(doc.getElementById("req-days").textContent === "last 7 days", "the requests say which days they cover");
+    const note = () => doc.getElementById("hold-note").hidden ? 0 : 1;
+    assert(note() === 0, "full history: no note");
+    app.applyData({ format: 1, seq: 3, days: 7, store: { title: "S", history: "current" }, messages: [msg(1, { from: "", topic: "", sent: "", body: "", status: "bad" })], holds: [], members: [] });
+    assert(text(doc.getElementById("req-list")) === "No open requests in the last 7 days.", "none within the days exported: " + text(doc.getElementById("req-list")));
+    assert(note() === 1, "a store without history says what the list leaves out");
+    app.openThread("inbox/a/m1.md");
+    assert(text(find(doc.getElementById("thread-chain-list").children[0], "msg-body")[0]).includes("header can"), "unreadable header is said"); app.closeThread();
+    app.applyData(all);
+
+    // Day headings: one per local day, on the first row of that day only
+    const heads = doc.getElementById("feed-list").children.map(w => (w.children[0].hidden ? "" : w.children[0].textContent));
+    assert(heads.filter(Boolean).length === new Set(heads.filter(Boolean)).size && heads[0] !== "" && heads[heads.length - 1] === "Undated", "day headings: " + heads.join("|"));
+
+    // In the thread the same message shows the tag and note above its body, and its file under Details
+    app.openThread("inbox/a/m2.md");
+    const card = doc.getElementById("thread-chain-list").children[0];
+    assert(text(find(card, "tag")[0]) === "bad" && text(find(card, "key-note")[0]) === "signature does not match", "thread card status");
+    assert(text(find(card, "msg-body")[0]) === "first line\nsecond line", "body keeps its line breaks");
+    assert(text(find(card, "msg-facts")[0]).includes("m2.md") && text(find(card, "msg-facts")[0]).includes("Verifybad"), "details carry file and verify result");
+    assert(ops.forbidden.length === 0, "forbidden DOM ops: " + ops.forbidden.join(", "));
+  '
+}
+
+@test "pollOnce handles timeout race, corrupt reload keeping view, seq reset, and initial missing data error" {
+  run_web_js '
+    const assert = (c, msg) => { if (!c) throw new Error(msg); };
+    const nowIso = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
+    const goodData = (seq, n) => ({
+      format: 1, seq, days: 7,
+      store: { address: "https://example.invalid/s.git", adapter: "git", root: "mailbox", branch: "main", title: "S", require_signatures: false, history: "full" },
+      members: [],
+      messages: Array.from({ length: n }, (_, i) => ({ state: "unread", id: "inbox/a/m" + i + ".md", file: "m" + i + ".md", inbox: "a", from: "b", to: "a", topic: "t" + i, context: "c", sent: nowIso, in_reply_to: "none", needs: "none", hold: null, release: null, status: "verified", key_note: null, body: "hi" })),
+      holds: []
+    });
+
+    // 1. Timeout race: stalled script #1 firing late must NOT poison script #2
+    app.pollOnce();
+    const s1 = ops.scripts[ops.scripts.length - 1];
+    const t1 = ops.timers[ops.timers.length - 1];
+    t1.fn(); // timeout #1
+    assert(doc.getElementById("freshness-pill").textContent.includes("Missing export"), "initial timeout missing state");
+    app.pollOnce();
+    const s2 = ops.scripts[ops.scripts.length - 1];
+    ctx.__agentMailboxStatus({ format: 1, seq: 99, checked_at: nowIso, interval: 30, error: null }); // late call from #1 ignored?
+    s2.onload(); // wait: activeLoad is token #2, so above called token #2 directly; instead test stale fn capture:
+    // Capture callback before #2 starts:
+    app.pollOnce();
+    const s3 = ops.scripts[ops.scripts.length - 1];
+    const staleCb = ctx.__agentMailboxStatus;
+    const t3 = ops.timers[ops.timers.length - 1];
+    t3.fn(); // timeout #3
+    app.pollOnce();
+    const s4 = ops.scripts[ops.scripts.length - 1];
+    staleCb({ format: 1, seq: 777, checked_at: nowIso, interval: 30, error: null });
+    // Now #4 calls onload without calling its own callback (simulating syntax error)
+    s4.onload();
+    assert(doc.getElementById("freshness-pill").textContent.includes("Missing export") || doc.getElementById("alert-banner-text").textContent.includes("without calling"),
+      "late script #3 poisoned #4: " + doc.getElementById("alert-banner-text").textContent);
+
+    // 2. Initial missing data.js reports specific error (not "keeping previous view")
+    app.pollOnce();
+    const s5 = ops.scripts[ops.scripts.length - 1];
+    ctx.__agentMailboxStatus({ format: 1, seq: 5, checked_at: nowIso, interval: 30, error: null });
+    s5.onload();
+    const d5 = ops.scripts[ops.scripts.length - 1];
+    d5.onerror();
+    assert(!doc.getElementById("alert-banner-text").textContent.includes("keeping previous view"),
+      "initial missing data.js should not mention previous view: " + doc.getElementById("alert-banner-text").textContent);
+
+    // 3. Load seq 5, fail seq 6 keeping view, then reset to seq 1
+    app.pollOnce();
+    const s6 = ops.scripts[ops.scripts.length - 1];
+    ctx.__agentMailboxStatus({ format: 1, seq: 5, checked_at: nowIso, interval: 30, error: null });
+    s6.onload();
+    const d6 = ops.scripts[ops.scripts.length - 1];
+    ctx.__agentMailboxData(goodData(5, 2));
+    d6.onload();
+    assert(doc.getElementById("feed-count").textContent === "2", "loaded 2");
+
+    app.pollOnce();
+    const s7 = ops.scripts[ops.scripts.length - 1];
+    ctx.__agentMailboxStatus({ format: 1, seq: 6, checked_at: nowIso, interval: 30, error: null });
+    s7.onload();
+    const d7 = ops.scripts[ops.scripts.length - 1];
+    d7.onerror();
+    assert(doc.getElementById("feed-count").textContent === "2" && doc.getElementById("alert-banner-text").textContent.includes("keeping previous view"), "failed reload keeps view");
+
+    app.pollOnce();
+    const s8 = ops.scripts[ops.scripts.length - 1];
+    ctx.__agentMailboxStatus({ format: 1, seq: 1, checked_at: nowIso, interval: 30, error: null });
+    s8.onload();
+    const d8 = ops.scripts[ops.scripts.length - 1];
+    ctx.__agentMailboxData(goodData(1, 3));
+    d8.onload();
+    assert(doc.getElementById("feed-count").textContent === "3", "seq reset 5->1 reloaded");
+
+    // 4. After every poll, good or bad, the next one is scheduled
+    const pollTimers = () => ops.timers.filter(t => t.fn === app.pollOnce).length;
+    const poll = (status) => { app.pollOnce(); const sc = ops.scripts[ops.scripts.length - 1]; if (status) { ctx.__agentMailboxStatus(status); sc.onload(); } else sc.onerror(); return ops.scripts[ops.scripts.length - 1] === sc ? null : ops.scripts[ops.scripts.length - 1]; };
+    const st = (o) => Object.assign({ format: 1, seq: 1, checked_at: nowIso, interval: 30, error: null }, o);
+    const pill = () => doc.getElementById("freshness-pill").textContent;
+    let n = pollTimers();
+    assert(poll(st()) === null && pollTimers() === n + 1 && pill().startsWith("Live"), "a good check with nothing new schedules the next: " + pill());
+
+    // 5. status.js goes missing: never "Live" from the old one. Back with a new seq (the folder made again), its data is shown
+    n = pollTimers();
+    assert(poll(null) === null && pollTimers() === n + 1 && pill() === "status.js unavailable", "failed status load: " + pill());
+    const d9 = poll(st({ seq: 9 }));
+    assert(d9 && /^data\.js/.test(d9.src), "a new seq loads data.js");
+    ctx.__agentMailboxData(goodData(9, 4)); d9.onload();
+    assert(doc.getElementById("feed-count").textContent === "4" && pill().startsWith("Live"), "new folder shown");
+
+    // 6. Newer messages still loading: the page keeps the last check that goes with what it shows
+    const s6b = st({ seq: 2, checked_at: new Date(Date.parse(nowIso) + 1000).toISOString().replace(/\.\d{3}Z$/, "Z"), interval: 77 });
+    const slow = poll(s6b); app.tick();
+    assert(slow && pill().includes("every 30 s"), "status.js of messages not shown yet must not count: " + pill());
+    slow.onerror();
+    const old = poll(s6b); ctx.__agentMailboxData(goodData(1, 4)); old.onload();
+    assert(/newer messages than these/.test(doc.getElementById("alert-banner-text").textContent) && !pill().startsWith("Live"), "older data than the status: " + pill());
+    const nos = poll(s6b); ctx.__agentMailboxData(Object.assign(goodData(2, 9), { seq: "2" })); nos.onload();
+    assert(doc.getElementById("feed-count").textContent === "4" && !pill().startsWith("Live"), "data.js without a valid seq is not taken");
+    const old2 = poll(s6b); assert(old2, "asked for again"); old2.onerror();
+    assert(/keeping previous view/.test(pill()), "data.js failed: " + pill());
+    const back = poll(s6b); ctx.__agentMailboxData(goodData(2, 4)); back.onload();
+    assert(pill().includes("every 77 s"), "loaded: " + pill());
+  '
+}
+
+@test "hostile payloads render strictly via textContent, Open Requests show danger status, and disappeared thread announces" {
+  run_web_js '
+    const assert = (c, msg) => { if (!c) throw new Error(msg); };
+    const xss = "<script>alert(1)<\/script><img src=x onerror=alert(1)> javascript:alert(1) <!-- --> \u0000\u0007";
+    const data = {
+      format: 1, seq: 1, days: 7,
+      store: { address: xss, adapter: "git", root: xss, branch: xss, title: xss, require_signatures: false, history: "current" },
+      members: [{ name: xss, status: xss, kind: xss, about: xss, runs_on: xss, watch: xss, human: xss, env: xss, groups: [xss], key_fingerprint: xss }],
+      messages: [{
+        state: "unread", id: "inbox/a/1.md", file: "1.md", inbox: "a",
+        from: xss, to: xss, topic: xss, context: xss, sent: "2026-12-24T04:00:00Z",
+        in_reply_to: "none", needs: xss, hold: xss, release: null,
+        status: "changed", key_note: xss,
+        body: xss + "\nhttps://evil.invalid/img.png\n![alt](https://evil.invalid/img.png)"
+      }],
+      holds: [{ to: xss, sent: "2026-12-24T04:00:00Z", kind: "hold", item: xss, version: xss, from: xss, file: "1.md", status: "bad", key_note: xss }]
+    };
+    app.applyStatus({ format: 1, seq: 1, checked_at: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"), interval: 30, error: xss }, "");
+    app.applyData(data);
+    assert(doc.getElementById("req-list").children[0].className.includes("is-danger"), "open request missing danger class");
+    app.openThread("inbox/a/1.md", "inbox/a/1.md", "req", true, "side");
+    assert(doc.activeElement.id === "thread-close", "openThread desktop should focus #thread-close");
+    app.closeThread();
+    assert(doc.activeElement.getAttribute("data-req-id") === "inbox/a/1.md", "closeThread should restore Open Request focus");
+    // Open message vanishes on refresh -> announces
+    app.openThread("inbox/a/1.md", "inbox/a/1.md", "feed", false);
+    app.applyData({ format: 1, seq: 2, days: 7, store: data.store, members: [], messages: [], holds: [] });
+    assert(doc.getElementById("live-announce").textContent.includes("no longer in this export"), "disappeared thread must announce");
+    // ...and focus that was elsewhere stays there
+    app.applyData(data); app.openThread("inbox/a/1.md", "inbox/a/1.md", "feed", false); doc.getElementById("tab-members").focus();
+    app.applyData({ format: 1, seq: 3, days: 7, store: data.store, members: [], messages: [], holds: [] });
+    assert(doc.activeElement.id === "tab-members", "a message leaving must not take the focus: " + doc.activeElement.id);
+    // A focused row leaves as others come: focus goes to the row after it, else the one before, else the view
+    const mk = (n, o) => Object.assign({ state: "unread", id: "inbox/a/k" + n + ".md", file: "k" + n + ".md", inbox: "a", from: "b", to: "a", topic: "k", context: "k" + n, sent: "2026-01-01T00:00:" + (10 + n) + "Z", in_reply_to: "none", needs: "do " + n, status: "verified", body: "x" }, o);
+    let seq = 10; const show = (...ms) => app.applyData({ format: 1, seq: seq++, days: 7, store: data.store, members: [], messages: ms, holds: [] });
+    const on = () => { const x = doc.activeElement; return (x.attrs["data-req-id"] || x.attrs["data-msg-id"] || x.id).replace(/^inbox.a.|.md$/g, ""); };
+    const row = (list, n) => doc.getElementById(list).children.map(r => r.tagName === "BUTTON" ? r : r.children[1]).find(b => (b.attrs["data-req-id"] || b.attrs["data-msg-id"]) === "inbox/a/k" + n + ".md");
+    for (const list of ["feed-list", "req-list"]) {
+      show(mk(1), mk(2), mk(3)); row(list, 2).focus();
+      show(mk(1), mk(3), mk(4), mk(5)); assert(on() === "k1", list + ", next: " + on());
+      show(mk(3), mk(4), mk(6)); assert(on() === "k3", list + ", last: " + on());
+      show(mk(3, { topic: "new" }), mk(7)); assert(on() === "k3", list + ", still there: " + on());
+      show(); assert(on() === "feed-pane", list + ", none left: " + on());
+    }
+    // Back on a narrow screen goes to the request the message was opened from, or the one after it once that is answered
+    ctx.window.innerWidth = 390; show(mk(1), mk(2), mk(3)); app.setTab("side"); row("req-list", 2)._listeners.click();
+    show(mk(1), mk(2, { state: "consumed" }), mk(3), mk(4)); app.closeThread();
+    assert(on() === "k1" && doc.activeElement.attrs["data-req-id"], "Back after the request was answered: " + on());
+    app.setTab("side"); row("req-list", 1)._listeners.click(); show(mk(1, { state: "consumed" })); app.closeThread();
+    assert(on() === "tab-side", "Back with no request left: " + on());
+    // The open message leaves as another comes: both are said
+    show(mk(1)); app.openThread("inbox/a/k1.md", "inbox/a/k1.md", "feed", true); show(mk(2));
+    assert(/no longer in this export.*1 new message/.test(doc.getElementById("live-announce").textContent), "said: " + doc.getElementById("live-announce").textContent);
+    show(mk(2), mk(3), mk(4)); assert(!/no longer/.test(doc.getElementById("live-announce").textContent), "said once");
+    const hd = { to: "a", from: "b", item: "r#1", version: "1", kind: "hold", sent: "2026-01-01T00:00:00Z", status: "verified" };
+    app.applyData({ format: 1, seq: 99, days: 7, store: data.store, members: [], messages: [], holds: [hd, Object.assign({}, hd, { version: "2" })] });
+    assert(doc.getElementById("hold-list").children.length === 2, "two holds on one item both show");
+    assert(ops.forbidden.length === 0, "forbidden DOM ops: " + ops.forbidden.join(", "));
+    assert(ops.textWrites.some(t => t.includes("<script>alert(1)</script>")), "literal script tag missing");
+    assert(ops.textWrites.some(t => t.includes("https://evil.invalid/img.png")), "URL missing as plain text");
+  '
+}
+
+@test "made-up fixture set in test/fixtures/web loads cleanly with all statuses, holds, threads, and requests" {
+  run_web_js '
+    const assert = (c, msg) => { if (!c) throw new Error(msg); };
+    let fData = null, fStatus = null;
+    vm.runInNewContext(fs.readFileSync(fixDir + "/data.js", "utf8"), { window: { __agentMailboxData(v) { fData = v; }, __agentMailboxStatus(v) { fStatus = v; } } });
+    vm.runInNewContext(fs.readFileSync(fixDir + "/status.js", "utf8"), { window: { __agentMailboxData(v) { fData = v; }, __agentMailboxStatus(v) { fStatus = v; } } });
+    assert(fData && fStatus && fData.messages.length >= 40, "expected >= 40 messages");
+    const statuses = new Set(fData.messages.map(m => m.status));
+    for (const s of ["verified", "unsigned", "bad", "nokey", "changed", "misrouted"]) assert(statuses.has(s), "missing status: " + s);
+    const hkinds = new Set(fData.holds.map(h => h.kind));
+    for (const k of ["hold", "release", "conflict", "malformed"]) assert(hkinds.has(k), "missing hold kind: " + k);
+    assert(logic.openRequests(fData.messages).length >= 3, "expected >= 3 open requests");
+    const target = fData.messages.find(m => m.file === "20261224T035500Z-aurora-planner-release-0.9-gate.md");
+    const th = logic.buildThread(fData.messages, target);
+    assert(th.chain.length === 2 && th.sameContext.length === 6, "expected 2 chain + 6 context, got " + th.chain.length + "+" + th.sameContext.length);
+    app.applyStatus(fStatus, ""); app.applyData(fData); app.openThread(target.id);
+    assert(ops.forbidden.length === 0, "forbidden DOM ops on fixture: " + ops.forbidden.join(", "));
+  '
+}
+
+@test "real CLI export output feeds cleanly into web/index.html logic and renderer" {
+  need_node
+  local T H D out
+  T=$(workdir)
+  H="$T/home" D="$T/store" out="$T/exp"
+  mkdir -p "$H" "$D"
+  HOME="$H" "$SH" "$CLI" setup --store "$D" --adapter dir --name al >/dev/null
+  HOME="$H" "$SH" "$CLI" init >/dev/null
+  HOME="$H" "$SH" "$CLI" register --kind worker --about "made-up al" --no-key >/dev/null
+  printf 'hello from al\n' > "$T/b1.md"
+  printf 'reply from al\n' > "$T/b2.md"
+  HOME="$H" "$SH" "$CLI" send al demo-topic "$T/b1.md" --needs "check demo" --hold "demo/item v1" >/dev/null
+  local m1; m1=$(HOME="$H" "$SH" "$CLI" list | head -n 1)
+  HOME="$H" "$SH" "$CLI" send al demo-topic "$T/b2.md" --in-reply-to "$(basename "$m1")" --needs "none (FYI)" >/dev/null
+  expect 0 "^$" env HOME="$H" "$SH" "$CLI" export "$out"
+
+  EXP_DIR="$out" run_web_js '
+    const assert = (c, msg) => { if (!c) throw new Error(msg); };
+    let eData = null, eStatus = null;
+    vm.runInNewContext(fs.readFileSync(process.env.EXP_DIR + "/data.js", "utf8"), { window: { __agentMailboxData(v) { eData = v; }, __agentMailboxStatus(v) { eStatus = v; } } });
+    vm.runInNewContext(fs.readFileSync(process.env.EXP_DIR + "/status.js", "utf8"), { window: { __agentMailboxData(v) { eData = v; }, __agentMailboxStatus(v) { eStatus = v; } } });
+    assert(eData.messages.length === 2, "expected 2 exported messages");
+    assert(logic.openRequests(eData.messages).length === 1, "expected 1 open request");
+    assert(logic.buildThread(eData.messages, eData.messages[0]).chain.length === 2, "expected 2-message chain");
+    app.applyStatus(eStatus, ""); app.applyData(eData); app.openThread(eData.messages[0].id);
+    assert(ops.forbidden.length === 0, "forbidden DOM ops: " + ops.forbidden.join(", "));
+  '
+}
+
+@test "1,500-message scale check (including openThread and sameContext paging) completes quickly with accurate counts" {
+  run_web_js '
+    const assert = (c, msg) => { if (!c) throw new Error(msg); };
+    const msgs = [];
+    for (let i = 0; i < 1500; i++) {
+      const ts = new Date(Date.parse("2026-12-01T00:00:00Z") + i * 60000).toISOString().replace(/\.\d{3}Z$/, "Z");
+      const file = ts.replace(/[-:]/g, "") + "-al-msg-" + i + ".md";
+      msgs.push({
+        state: i % 5 === 0 ? "unread" : "consumed", id: "inbox/bo/" + file, file, inbox: "bo",
+        from: i % 2 === 0 ? "al" : "bo", to: "bo", topic: "msg-" + i, context: "general",
+        sent: ts, in_reply_to: i >= 10 ? msgs[i - 10].file : "none",
+        needs: i % 10 === 0 ? "check item " + i : "none",
+        hold: null, release: null, status: "verified", key_note: null, body: "synthetic message body " + i
+      });
+    }
+    const data = {
+      format: 1, seq: 1, days: 30,
+      store: { address: "https://example.invalid/s.git", adapter: "git", root: "mailbox", branch: "main", title: "Scale", require_signatures: false, history: "full" },
+      members: [{ name: "al", status: "active", kind: "worker", about: "a", runs_on: "r", watch: "w", human: "", env: "", groups: [], key_fingerprint: null }],
+      messages: msgs, holds: []
+    };
+    const t0 = Date.now();
+    app.applyStatus({ format: 1, seq: 1, checked_at: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"), interval: 30, error: null }, "");
+    app.applyData(data);
+    app.openThread(msgs[1490].id);
+    const elapsed = Date.now() - t0;
+    assert(logic.openRequests(msgs).length === 150, "expected 150 open requests");
+    assert(doc.getElementById("thread-chain-list").children.length === 150, "expected 150 chain cards");
+    assert(doc.getElementById("thread-ctx-list").children.length === 200, "sameContext should page at 200");
+    assert(elapsed < 5000, "1500-message render + openThread took too long: " + elapsed + " ms");
+    assert(ops.forbidden.length === 0, "forbidden DOM ops: " + ops.forbidden.join(", "));
+  '
+}
