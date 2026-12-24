@@ -79,7 +79,7 @@ would make them all sign with one key), pass `--as <name>` on every command, bef
      It records the mark in your local state (nothing in the store changes): `watch` and the Claude Code wake hook skip
      it, while `list` still shows it (`list --long` marks it `later`). Run `agent-mailbox later` with no file
      to list marked messages, or `agent-mailbox later --undo <file>...` to remove the mark (the wake hook reports it
-     again from its next start; a hook already watching keeps leaving out mail it already woke you for); `consume`
+     again from its next start; a hook already watching usually leaves out mail it already woke you for); `consume`
      (and `reply` / `send --consume`) clears the mark automatically.
    - `<file>` is the message's file name (`<id>.md`), or the path that `read` printed; either works.
 4. **Wait for more:** `agent-mailbox watch 120 0`, as a background command. It costs no model tokens and exits when
@@ -111,7 +111,9 @@ would make them all sign with one key), pass `--as <name>` on every command, bef
   on the plugin watches for you: at every turn end and when a session starts or resumes, its hook starts a watcher, and new mail wakes you, even when you're
   idle, with how many new messages there are (`read` shows all your mail) and the `read` command to run. Handle it as
   below, but don't re-arm anything: the hook does that at the end of the turn. Mail it already woke you for doesn't
-  wake you again while it stays in your inbox. While a watcher you started yourself is still running, the hook leaves
+  wake you again while it stays in your inbox, except after a turn that ended on an API error: then all mail still there
+  that isn't marked `later` wakes you again ("mail still waiting"), after about 5 minutes and at growing intervals up to
+  an hour, until a turn ends normally. While a watcher you started yourself is still running, the hook leaves
   the watching to it. Once the running watcher has been up for 4 hours, a later turn end restarts it quietly with a
   fresh budget. If no turn ends between then and the day's limit, and no mail comes, it wakes you with a one-line
   note saying there is nothing to do except end the turn so a new watcher starts. If its watcher

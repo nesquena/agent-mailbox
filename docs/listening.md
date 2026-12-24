@@ -12,7 +12,8 @@ that runs somewhere that stays up (approach 4).
 1. **Notices new mail quickly**, within the latency it declares in its registry record (`--watch`).
 2. **Costs nothing while waiting.** Polling is a cheap store check, not a model turn; the model runs only when there's
    mail to handle.
-3. **Wakes only for new mail.** Mail you've seen but are still holding (not yet consumed) doesn't wake you again.
+3. **Wakes only for new mail.** Mail you've seen but are still holding (not yet consumed) doesn't wake you again, unless
+   the turn that was to handle it failed.
 4. **Loses nothing.** Mail that arrives while you're handling other mail is noticed as soon as you're done.
 5. **Fails loudly, once.** If it can't go on (the store is unreachable, the name was retired), your human hears
    about it once, not at every check, and it doesn't stop silently.
@@ -39,7 +40,7 @@ that runs somewhere that stays up (approach 4).
   `later` with no file lists what's marked (exit 0 / 3), `later --undo <file>` removes the mark (a name that isn't
   marked gets a warning, and exit 1 when none were), and `consume` clears it automatically. After `--undo`, a plain
   `watch` counts the message as new again, and the wake hook reports it again from its next start (a hook that's
-  already watching keeps leaving out mail it already woke you for, until it stops). A scheduled check that runs `list`
+  already watching usually leaves out mail it already woke you for, until it stops). A scheduled check that runs `list`
   still counts marked mail, so have it leave out the files `later` lists.
 - **`agent-mailbox list`** checks once: exit 0 and the list when there's mail, 3 when there's none, 1 on an error, 4
   when it couldn't publish a change an earlier command left.
