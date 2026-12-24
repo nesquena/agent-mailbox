@@ -655,6 +655,8 @@ ad_sig_trap() { trap 'exit 130' INT TERM HUP; }
 # ad_full <message>: the clone lock can't be written or made: stop (export --watch waits instead, and the lock is tried
 # again when this returns)
 ad_full() { die "$1"; }
+# (then its folder may have to be made again, and the wait for another command's lock starts over)
+ad_again() { ad_full "$1"; mkdir -p "$ld" 2>/dev/null || :; t0=$(date +%s); }
 
 ad_push() {
   # once a commit is saved locally, a stop signal during push must not exit 130 silently: catch it so a push that
@@ -811,7 +813,7 @@ ad_can_make() { ( : > "$ld/probe.$$" ) 2>/dev/null && rm -f "$ld/probe.$$"; }
 # (its own output goes nowhere: bash's printf, failing under a size limit, prints what it couldn't write there on exit)
 ad_take() { while :; do
     ( trap '' XFSZ; set -C; exec 3> "$lk" || exit 1; printf '%s\n' "$mine" >&3 && exit 0; rm -f "$lk"; exit 3 ) >/dev/null 2>&1
-    case $? in (0) return 0 ;; (3) ad_full "can't write the lock $lk (is the disk full?)" ;; (*) return 1 ;; esac; done; }
+    case $? in (0) return 0 ;; (3) ad_again "can't write the lock $lk (is the disk full?)" ;; (*) return 1 ;; esac; done; }
 ad_lock() {
   ld="$STATE/locks/$AD_ID"; mkdir -p "$ld" 2>/dev/null || die "can't create $ld"
   lk="$ld/lock" host=$(uname -n 2>/dev/null | tr -cd 'A-Za-z0-9._-'); host=${host:-unknown}
@@ -830,7 +832,7 @@ ad_lock() {
     # two tries: wait, and try again)
     if ! ad_lock_there; then
       ad_take && break
-      ad_lock_there || ad_can_make || { ad_full "can't create the lock $lk"; continue; }
+      ad_lock_there || ad_can_make || { ad_again "can't create the lock $lk"; continue; }
     fi
     held=$(cat "$lk" 2>/dev/null); hp="" he="" hh="" hs=""
     set -f; set -- $held; set +f; hp=${1:-} he=${2:-} hh=${3:-}; [ $# -lt 3 ] || { shift 3; hs="$*"; }
@@ -849,7 +851,7 @@ ad_lock() {
       fi
       # (still no guard there, and the folder can't be written: the stale lock can't be removed either. One that can
       # be is only another waiter's guard, come and gone: wait, and try again)
-      [ -e "$ld/break" ] || ad_can_make || { ad_full "can't remove the stale lock $lk"; continue; }
+      [ -e "$ld/break" ] || ad_can_make || { ad_again "can't remove the stale lock $lk"; continue; }
       [ -z "$(find "$ld/break" -prune -mmin +1 2>/dev/null)" ] || rm -f "$ld/break"
     fi
     [ $(( $(date +%s) - t0 )) -lt "$lw" ] || {

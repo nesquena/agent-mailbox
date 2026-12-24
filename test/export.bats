@@ -680,6 +680,13 @@ EOF
   as_al send al m2 "$T/body.md" >/dev/null
   within 60 grep -q '"topic":"m2"' "$T/exp-wait/data.js"
   within 30 grep -q '"error":null' "$s"
+  # the lock's folder removed with the lock in it is made again
+  rm -f "$T/wait-seen"
+  within 30 sh -c 'set -C; echo "1 1 elsewhere x" > "$1/lock"' sh "$l"
+  within 30 test -e "$T/wait-seen"
+  rm "$l/lock"; rmdir "$l"
+  as_al send al m3 "$T/body.md" >/dev/null
+  within 60 grep -q '"topic":"m3"' "$T/exp-wait/data.js"
   # a state folder that's gone meanwhile still ends it
   rm -f "$T/wait-seen"
   within 30 sh -c 'set -C; echo "1 1 elsewhere x" > "$1/lock"' sh "$l"
@@ -719,6 +726,31 @@ EOF
   run find "$w" -type f -exec grep -l 'a line of the letter' {} +
   [ "$(printf '%s\n' "$output" | grep -c "^$w/c/")" -eq 1 ]
   [ "$(printf '%s\n' "$output" | grep -c .)" -eq 1 ]
+}
+
+@test "a check that can't fetch the store keeps what earlier ones worked out" {
+  gitstore keep; as_al send al m1 "$T/body.md" >/dev/null; as_al send al m2 "$T/body.md" >/dev/null
+  # (the store can still be asked whether it changed, so the check goes on to fetch it)
+  mkdir "$T/keep-bin"
+  cat > "$T/keep-bin/git" <<EOF
+#!/bin/sh
+[ ! -e "$T/keep-off" ] || for a; do [ "\$a" != fetch ] || { echo "fatal: made-up outage" >&2; exit 128; }; done
+exec $(command -v git) "\$@"
+EOF
+  chmod +x "$T/keep-bin/git"
+  HOME="$H" PATH="$T/keep-bin:$PATH" "$SH" "$CLI" export "$T/exp-keep" --watch 1 >/dev/null 2>&1 3>&- &
+  local wp=$! w before s="$T/exp-keep/status.js"; BG_PIDS="$BG_PIDS $wp"
+  within 60 test -f "$s"
+  w=$(find "$H/.local/state/agent-mailbox" -maxdepth 1 -name "tmp.export.*")
+  kept() { (cd "$w/c" && ls -i) | awk '{ print $1, $2 }'; }
+  before=$(kept); [ -n "$before" ]
+  : > "$T/keep-off"
+  as_al send al m3 "$T/body.md" >/dev/null
+  within 30 grep -q '"error":".*made-up outage' "$s"
+  rm "$T/keep-off"
+  within 60 grep -q '"topic":"m3"' "$T/exp-keep/data.js"
+  # the same files are still there, with the new message's beside them
+  [ "$(kept | grep -cFx "$before")" -eq "$(printf '%s\n' "$before" | grep -c .)" ]
 }
 
 @test "a data.js put together only in part never takes the last good one's place" {
