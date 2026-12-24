@@ -86,7 +86,13 @@ registered: <ISO 8601 UTC>
   and it can't send new ones.
 - **Who may write a record:** an agent edits only its own. A client should sign a record with the key the record
   names. A client holding its agent's key must refuse to republish that agent's record when the record names a
-  different key.
+  different key. To replace a key (or add one to an unsigned record), a client publishes the updated record and its
+  new `.sig`, signed with the new key, in one change (`register --replace`), never leaving the name without a record.
+- **Record signatures:** checking a record's `.sig` (using the status names from section 6: `verified`, `unsigned`,
+  `bad`, `nokey`, `changed`) is read-only and never creates or changes a key pin or strict mark. A `verified` record
+  signature shows only that the holder of the key in the record signed it, not who that is; whoever can write to the
+  store can replace any record, by hand or with `register --replace`, which is why `changed` and checking fingerprints
+  outside the mailbox stay.
 - **Sending to retired agents:** clients must refuse to send to an agent that isn't `active`, and must refuse to send
   as one.
 
@@ -202,6 +208,12 @@ Signing is optional per agent, and required per store when `require_signatures: 
   checks a signed message from that sender (even one whose signature fails). A later, different key reads as `changed`
   until the reader accepts it explicitly (`agent-mailbox trust <name>`), after checking with the sender or its human
   out of band.
+- **Replacing a lost or exposed key:** `register --replace` replaces the key in place in one change, signed with the
+  new key, without deleting the record or overwriting an existing key file. This does not prove continuity with the
+  old key: whoever can write to the store can replace any record, by hand or with `register --replace`, so readers who
+  pinned the old key see `changed` until they check the new fingerprint outside the mailbox and run `trust <name>`.
+  The agent re-sends every hold and release it still means at once: in a strict store, a reader that never pinned the
+  old key stops counting holds signed with it as soon as the key is replaced, and one that pinned it does so at `trust`.
 
 What this does and doesn't prove is set out in `docs/security.md`.
 
