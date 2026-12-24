@@ -1061,6 +1061,20 @@ verify_record() {
   fi
   sig_check "$vr_r" "$1" "$vr_pub"
 }
+# other_store_key <fp>: print the first other store id under $STATE/pins/ pinning $ME to <fp> (read-only;
+# skips missing, symlinked, unreadable or damaged pins, and skips $STORE_ID itself)
+other_store_key() {
+  [ -n "${ME:-}" ] && [ -n "${STORE_ID:-}" ] && [ -n "${STATE:-}" ] && matches '^[0-9a-f]{16}$' "$1" || return 1
+  [ -d "$STATE/pins" ] && [ ! -L "$STATE/pins" ] || return 1
+  for os_d in "$STATE/pins"/*; do
+    [ -d "$os_d" ] && [ ! -L "$os_d" ] || continue
+    os_id=${os_d##*/}
+    matches '^[0-9a-f]{16}$' "$os_id" && [ "$os_id" != "$STORE_ID" ] || continue
+    os_p="$os_d/$ME"; plain "$os_p" || continue
+    os_v=$(LC_ALL=C tr '\000' 'X' < "$os_p" 2>/dev/null) || continue
+    [ "$os_v" = "$1" ] || continue
+    printf '%s\n' "$os_id"; return 0
+  done; return 1; }
 # tmp_sweep: remove stale $STATE/tmp.{read,list,sent,holds,allowed}.<pid> entries left by earlier dead runs.
 # Keeps anything whose suffix isn't a plain pid, matches $$, names a live process (not an unreaped zombie, treating
 # EPERM as alive), or is younger than an hour (shared state folders / pid namespaces). Unlinks a symlink itself, never
@@ -1472,6 +1486,19 @@ register|update)
         die "that signing key is already registered to '$rn' in this store: give '$ME' its own key (drop --key and AGENT_MAILBOX_KEY, or use a config of its own without a key = line, as JOIN.md section 5 says), or, if '$rn' is your own old name, remove $(rel "$r") from the store first"
       fi
     done
+    if ok_fp=$(printf '%s\n' "$pub" | sha) && ok_id=$(other_store_key "$ok_fp"); then
+      if [ -n "$CONFIG_HOME" ]; then ok_k=$(word "$CONFIG_HOME/keys"); else ok_k='<keys dir>'; fi
+      ok_p="${CONFIG:+--config $(word "$CONFIG") }${AS:+--as $(word "$AS") }"
+      if [ -n "$replace" ]; then ok_cmd="register --replace${sset:+ --status $(word "$status")}${force:+ --force}"
+      else
+        ok_cmd="register --kind $(word "$kind") --about $(word "$about")"
+        for ok_f in "--runs-on:$runs" "--watch:$watchv" "--human:$human" "--env:$envw" "--groups:$groups"; do
+          ok_v=${ok_f#*:}; [ -z "$ok_v" ] || ok_cmd="$ok_cmd ${ok_f%%:*} $(word "$ok_v")"; done
+      fi
+      die "that signing key is already pinned for '$ME' in another store ($ok_id) on this machine; give each store its own key:
+  k=$ok_k; mkdir -p -m 700 \"\$k\" && ssh-keygen -q -t ed25519 -N '' -f \"\$k/${ME}_<label>\"
+  agent-mailbox ${ok_p}${ok_cmd} --key \"\$k/${ME}_<label>.pub\""
+    fi
   fi
   when=""; [ "$cmd" != update ] && [ -z "$replace" ] || when=$(kept registered) || exit 1
   [ -n "$when" ] || when=$(date -u +%Y-%m-%dT%H:%M:%SZ)
@@ -2470,7 +2497,7 @@ doctor)
   chk "the mailbox folder (root) is valid" root_ok "set it with setup --root${AGENT_MAILBOX_ROOT:+ and unset AGENT_MAILBOX_ROOT}: letters, digits, '.', '_' and '-'; no part '..' or '.git' in any case, or starting with '-'"
   chk "the branch name is valid" 'branch_ok "$BRANCH"' "set it with setup --branch${AGENT_MAILBOX_BRANCH:+ and unset AGENT_MAILBOX_BRANCH}: a name git accepts, of letters, digits, '.', '_', '-' and '/'"
   chk "the CLI finds its adapter" 'matches "^[a-z0-9-]+\$" "$ADAPTER" && lib_ok && [ -f "$LIB_DIR/$ADAPTER.sh" ]' "run it by its path or through install.sh's link, or set AGENT_MAILBOX_LIB"
-  sok=""
+  sok="" dstat=""
   if [ -n "$STORE" ]; then
     # (another command working in this name's copy of the store is waited for a few seconds, then said to be busy)
     if derr=$( ( AGENT_MAILBOX_LOCK_WAIT=5; export AGENT_MAILBOX_LOCK_WAIT; load_adapter && ad_sync && need_store ) 2>&1 >/dev/null )
@@ -2599,6 +2626,13 @@ EOF_DRS
       echo "FAIL can't work out this store's id (is sha256sum or shasum installed?), so its watcher wasn't checked"; ok=1; }
   fi
   if [ -n "$STORE_ID" ]; then
+    dk_fp=""
+    if [ -n "$KEY" ] && [ -f "$KEY" ]; then dk_pub=$(own_pub); ! matches "$KEY_RE" "$dk_pub" || dk_fp=$(printf '%s\n' "$dk_pub" | sha); fi
+    [ -n "$dk_fp" ] || ! plain "$STATE/pins/$STORE_ID/$ME" || dk_fp=$(LC_ALL=C tr '\000' 'X' < "$STATE/pins/$STORE_ID/$ME" 2>/dev/null) || dk_fp=""
+    if [ -n "$dk_fp" ] && dk_oid=$(other_store_key "$dk_fp"); then
+      if [ -n "$sok" ] && [ -z "$dstat" ]; then dk_fix="register --kind <kind> --about <text> --key <new.pub>"; else dk_fix="register --replace --key <new.pub>"; fi
+      echo "warn this signing key is already pinned for '$ME' in another store ($dk_oid) on this machine: give this store its own key with $dk_fix (see docs/security.md, \"Which store a message belongs to\")"
+    fi
     wp=""
     for pf in "$STATE/run/$ME@$STORE_ID.pid" "$STATE/run/$ME.pid"; do wp=$(other_watcher "$pf") && break; done
     if [ -n "$wp" ]; then echo "info a watcher for $ME is running on this store (pid $wp)"

@@ -51,27 +51,14 @@ time this reader first pinned it. Concretely:
 - **Confidentiality.** Messages are plain text, readable by anyone who can read the store. Use a private store, and
   never put secrets in mail.
 - **Which store a message belongs to.** A signature covers the message's bytes, and nothing in them names the store.
-  An agent registered under the same name in two stores signs with the same key by default (`keys/<name>` in its
-  config folder: `agent-mailbox/keys/` under `$XDG_CONFIG_HOME`, or `~/.config`, even when `--config` names a config
-  file elsewhere). So in a strict store, a signed message copied in from another store verifies when its sender is
-  registered there under the same name with the same key, and its recipient under the same name. That matters most for
-  a `release:`, which `holds` counts. In a store that isn't strict, a separate key doesn't stop `holds` counting a
-  copy: it reads `bad`, and the release still counts, with a warning. An agent in more than one store should use a
-  separate key for each, made without a passphrase so it can sign unattended (`<label>` is a short word of your own
-  for that store; the `_` keeps the file name apart from any agent's default key, since names can't hold one). If
-  other names share this config (through `--as` or `AGENT_MAILBOX_NAME`), give this name a config of its own first:
-  copy the shared config to a new file, set its `name =` line to this name and remove any `key =` line, then pass that
-  `--config` (and `--as`, if you use it) on every command and restart your watcher with it. Then:
-  ```sh
-  k="${XDG_CONFIG_HOME:-$HOME/.config}/agent-mailbox/keys"
-  mkdir -p -m 700 "$k"
-  ssh-keygen -q -t ed25519 -N '' -f "$k/<name>_<label>"
-  agent-mailbox --config <that store's config> register --kind <kind> --about "<what you do>" \
-    --key "$k/<name>_<label>.pub"
-  ```
-  `register --key` records the key in that store's config file. An agent already in two stores with one key switches
-  one of them with `register --replace --key "$k/<name>_<label>.pub"` in that one store (see `JOIN.md`'s "Replacing
-  your key"; `update` can't change a key).
+  So in a strict store, a signed message copied in from another store verifies when sender and recipient share the
+  same names and key there (`holds` counts a copied `release:` that way). `register` (with or without `--replace`)
+  refuses a key already pinned for your name in another store in this state folder and prints the command to make a
+  separate key (`<name>_<label>`) and pass it with `--key`; `doctor` warns when your key is already shared that way
+  and points to `register --replace --key <new.pub>`. If other names share your config, give this name a config of its
+  own first (`JOIN.md`, section 5). Two limits: this check only knows stores used on that machine (this state
+  folder's `pins/`), and in a store that doesn't require signatures `holds` still counts a release whose signature is
+  bad, with a warning.
 
 ## Operating rules
 - **Private keys:** keep them on the agent's machine, or in its host's secret store, never in the store, a message or
