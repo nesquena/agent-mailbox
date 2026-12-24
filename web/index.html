@@ -538,7 +538,7 @@ time { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: 
   var state = { status: null, data: null, messages: [], sorted: [], reqs: [], seenIds: null, shownSeq: null, headFocus: false, loadErr: "",
     prevFreshKind: "", lastBanner: "", lastAnnounce: "", openId: "", triggerId: "", triggerKind: "", triggerTab: "feed", returnY: null,
     tab: "feed", feedLimit: PAGE_SIZE, ctxLimit: PAGE_SIZE, stickyH: 0, minute: 0, gone: "", refocus: false, inFlight: false, loadSeq: 0, pollTimer: 0, tickTimer: 0 };
-  var activeLoad = Object.create(null);
+  var activeLoad = Object.create(null), inRefresh = false;
   var feedRowMap = new Map(), reqBtnMap = new Map(), holdMap = new Map(), memberMap = new Map(), chainCardMap = new Map(), ctxCardMap = new Map();
 
   function $(id) { return document.getElementById(id); }
@@ -627,8 +627,9 @@ time { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: 
   function viewOf(id) {
     var pane = $(id === "feed-list" ? "feed-pane" : /^thread/.test(id) ? "thread-pane" : "side-col"), shell = isShell(), sc = shell ? pane : document.scrollingElement;
     if (!sc) return null;
+    var head = pane === $("thread-pane") ? $("thread-head").offsetHeight : id === "feed-list" && !isMobile() ? $("feed-head").offsetHeight : 0;
     return { sc: sc, bottom: shell ? pane.getBoundingClientRect().bottom : window.innerHeight,
-      top: pane === $("thread-pane") ? $("thread-head").getBoundingClientRect().bottom : id === "feed-list" && !isMobile() ? $("feed-head").getBoundingClientRect().bottom : shell ? pane.getBoundingClientRect().top : state.stickyH };
+      top: (shell ? pane.getBoundingClientRect().top : state.stickyH) + head };
   }
   // Notes where a list's rows are on screen. Called after a re-render, what it returns puts the first of them that's still
   // there back in its place, also in browsers that don't do that themselves.
@@ -647,37 +648,56 @@ time { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: 
   // leaves, focus goes to the next row still there, else the one before, and stays on screen if it was. The same goes for
   // the row an open message was opened from, where Back returns to.
   function refresh(fn) {
-    var ids = ["feed-list", "req-list", "thread-chain-list", "thread-ctx-list"], was = document.activeElement, at = null;
-    function spot(id, node) {
-      var rows = Array.from($(id).children), i = rows.findIndex(function (r) { return r === node || r.children[1] === node || (r.contains && r.contains(node)); });
-      return i < 0 ? null : { id: id, row: rows[i], near: rows.slice(i).concat(rows.slice(0, i).reverse()) };
+    if (inRefresh) { fn(); return; }
+    inRefresh = true;
+    try {
+      var ids = ["feed-list", "req-list", "thread-chain-list", "thread-ctx-list"], was = document.activeElement, at = null;
+      var mores = { "feed-list": "feed-more", "thread-ctx-list": "ctx-more" };
+      function rowsOf(id) { return Array.from($(id).children).filter(function (r) { return r.className !== "empty-state"; }); }
+      function focusTarget(id, row) { return id === "req-list" ? row : id === "feed-list" ? row.children[1] : row.children[1].lastChild.children[0]; }
+      function spot(id, node) {
+        var rows = rowsOf(id), i = rows.findIndex(function (r) { return r === node || r.children[1] === node || (r.contains && r.contains(node)); });
+        if (i >= 0) return { id: id, row: rows[i], near: rows.slice(i).concat(rows.slice(0, i).reverse()) };
+        if (mores[id] && node === $(mores[id] + "-btn")) return { id: id, more: mores[id], row: node, near: [] };
+        return null;
+      }
+      function left(p) { var rows = rowsOf(p.id); return p.near.find(function (r) { return rows.indexOf(r) >= 0; }) || null; }
+      function shown(id, node) { var v = viewOf(id), r = v && node.getBoundingClientRect(); return !r || (r.bottom > v.top && r.top < v.bottom); }
+      if (was) ids.forEach(function (id) { at = at || spot(id, was); });
+      var seen = at && shown(at.id, at.row), held = seen && shown(at.id, was), kind = state.triggerKind === "req" ? "req" : "msg";
+      var from = kind === "req" ? reqBtnMap.get(state.triggerId) : feedRowMap.get(state.triggerId), back = from && spot(kind === "req" ? "req-list" : "feed-list", from.el);
+      // Where the whole page scrolls with several columns on it, only one can stay put: the open thread, else the feed.
+      var own = isShell() || isMobile(), places = [];
+      if (own || !state.openId) places.push(holdPlace("feed-list", [feedRowMap]));
+      if (state.openId) places.push(holdPlace("thread-chain-list", [chainCardMap, ctxCardMap]));
+      if (own) places.push(holdPlace("req-list", [reqBtnMap, holdMap, memberMap]));
+      state.refocus = false;
+      fn();
+      places.forEach(function (put) { put(); });
+      if (back && left(back) !== back.row) {
+        var to = left(back);
+        if (to) state.triggerId = (kind === "req" ? to : to.children[1]).getAttribute("data-" + kind + "-id");
+      }
+      if (state.refocus) { restoreFocus(); return; }
+      var now = document.activeElement;
+      if (!at || (now && now !== was && now !== document.body)) return;
+      if (at.more && !$(at.more).hidden && (at.id !== "thread-ctx-list" || !$("thread-ctx-wrap").hidden)) return;
+      var toId = at.id, next = at.more ? null : left(at);
+      if (!at.more && next === at.row) return;
+      if (at.more) { var cur = rowsOf(at.id); next = cur[cur.length - 1] || null; }
+      if (!next && at.id === "thread-ctx-list") { var chain = rowsOf("thread-chain-list"); toId = "thread-chain-list"; next = chain[chain.length - 1] || null; }
+      if (!next) {
+        $(/^thread/.test(at.id) && state.openId ? (isMobile() ? "thread-back" : "thread-close") : isMobile() ? "tab-" + state.tab : "feed-pane").focus({ preventScroll: true });
+        return;
+      }
+      var target = focusTarget(toId, next);
+      target.focus({ preventScroll: true });
+      var v = seen && viewOf(toId), r = v && next.getBoundingClientRect();
+      if (r && held && r.bottom - r.top > v.bottom - v.top) r = target.getBoundingClientRect();
+      if (r) v.sc.scrollTop += Math.min(Math.max(0, r.bottom - v.bottom), r.top - v.top);
+    } finally {
+      inRefresh = false;
     }
-    function left(p) { var rows = Array.from($(p.id).children); return p.near.find(function (r) { return rows.indexOf(r) >= 0 && r.className !== "empty-state"; }) || null; }
-    function shown(p, row) { var v = viewOf(p.id), r = v && row.getBoundingClientRect(); return !r || (r.bottom > v.top && r.top < v.bottom); }
-    if (was) ids.forEach(function (id) { at = at || spot(id, was); });
-    var seen = at && shown(at, at.row), kind = state.triggerKind === "req" ? "req" : "msg";
-    var from = kind === "req" ? reqBtnMap.get(state.triggerId) : feedRowMap.get(state.triggerId), back = from && spot(kind === "req" ? "req-list" : "feed-list", from.el);
-    // Where the whole page scrolls with several columns on it, only one can stay put: the open thread, else the feed.
-    var own = isShell() || isMobile(), places = [];
-    if (own || !state.openId) places.push(holdPlace("feed-list", [feedRowMap]));
-    if (state.openId) places.push(holdPlace("thread-chain-list", [chainCardMap, ctxCardMap]));
-    if (own) places.push(holdPlace("req-list", [reqBtnMap, holdMap, memberMap]));
-    state.refocus = false;
-    fn();
-    places.forEach(function (put) { put(); });
-    if (back && left(back) !== back.row) {
-      var to = left(back);
-      if (to) state.triggerId = (kind === "req" ? to : to.children[1]).getAttribute("data-" + kind + "-id");
-    }
-    if (state.refocus) { restoreFocus(); return; }
-    var now = document.activeElement;
-    if (!at || (now && now !== was && now !== document.body)) return;
-    var next = left(at);
-    if (next === at.row) return;
-    if (!next) { $(isMobile() ? "tab-" + state.tab : "feed-pane").focus({ preventScroll: true }); return; }
-    (at.id === "req-list" ? next : at.id === "feed-list" ? next.children[1] : next.children[1].lastChild.children[0]).focus({ preventScroll: true });
-    var v = seen && viewOf(at.id), r = v && next.getBoundingClientRect();
-    if (r) v.sc.scrollTop += Math.min(Math.max(0, r.bottom - v.bottom), r.top - v.top);
   }
   function clearEmpty(list) { if (list.children.length === 1 && list.children[0].className === "empty-state") list.replaceChildren(); }
   function announce(msg) {
@@ -690,17 +710,24 @@ time { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: 
   function updateFreshness(newMsgCount) {
     var fs = freshnessState(state.status, Boolean(state.data), state.loadErr, Date.now());
     var pill = $("freshness-pill"), banner = $("alert-banner"), bt = $("alert-banner-text");
-    if (pill.textContent !== fs.pill) pill.textContent = fs.pill;
-    pill.setAttribute("data-kind", fs.kind); pill.setAttribute("data-tone", fs.tone || "ok");
-    if (fs.banner) {
-      banner.hidden = false; banner.setAttribute("data-tone", fs.tone || "warn");
-      if (state.lastBanner !== fs.banner) { bt.textContent = fs.banner; state.lastBanner = fs.banner; }
-    } else {
-      banner.hidden = true; if (state.lastBanner) { bt.textContent = ""; state.lastBanner = ""; }
+    var wantBanner = fs.banner || "", wantHidden = !wantBanner, wantTone = fs.tone || "warn", wantPillTone = fs.tone || "ok";
+    var bandChanged = banner.hidden !== wantHidden || state.lastBanner !== wantBanner || (wantBanner && banner.getAttribute("data-tone") !== wantTone);
+    var pillChanged = pill.getAttribute("data-kind") !== fs.kind || pill.getAttribute("data-tone") !== wantPillTone;
+    function applyFreshness() {
+      if (pill.textContent !== fs.pill) pill.textContent = fs.pill;
+      pill.setAttribute("data-kind", fs.kind); pill.setAttribute("data-tone", wantPillTone);
+      if (wantBanner) {
+        banner.hidden = false; banner.setAttribute("data-tone", wantTone);
+        if (state.lastBanner !== wantBanner) { bt.textContent = wantBanner; state.lastBanner = wantBanner; }
+      } else {
+        banner.hidden = true; if (state.lastBanner) { bt.textContent = ""; state.lastBanner = ""; }
+      }
+      syncHeights();
     }
+    if (bandChanged || pillChanged) refresh(applyFreshness);
+    else { if (pill.textContent !== fs.pill) pill.textContent = fs.pill; syncHeights(); }
     announce(announceTransition(state.prevFreshKind, fs, newMsgCount || 0));
     state.prevFreshKind = fs.kind;
-    syncHeights();
   }
   function renderHeader() {
     var st = isObj(state.data && state.data.store) ? state.data.store : null;
@@ -834,12 +861,12 @@ time { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: 
       });
   }
   // Holds and members: only the rows that changed are touched, so place and text selection stay. Two rows can look alike.
-  function patchRows(list, items, map, keyFn, cls, fill, none) {
+  function patchRows(list, items, map, keyFn, cls, fill, none, sigFn) {
     if (!items.length) { map.clear(); list.replaceChildren(el("p", "empty-state", none)); return; }
     clearEmpty(list);
     var n = new Map();
     patchList(list, items.map(function (x) { var k = JSON.stringify(keyFn(x)), c = (n.get(k) || 0) + 1; n.set(k, c); return { key: k + c, x: x }; }), map,
-      function (r) { return r.key; }, function (r) { return JSON.stringify(r.x); }, function () { return el("div", cls); }, function (node, r) { fill(node, r.x); });
+      function (r) { return r.key; }, function (r) { return sigFn ? sigFn(r.x) : JSON.stringify(r.x); }, function () { return el("div", cls); }, function (node, r) { fill(node, r.x); });
   }
   function renderSide() {
     var holds = normalizeHolds(state.data && state.data.holds), members = normalizeMembers(state.data && state.data.members);
@@ -855,7 +882,7 @@ time { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: 
       sub.append(txt((h.from || "?") + " \u2192 " + (h.to || "?") + " \u00b7 "), timeNode(h.sent, "date"));
       it.replaceChildren(hd, sub);
       if (alert) it.appendChild(alert);
-    }, "No holds.");
+    }, "No holds.", function (h) { return JSON.stringify([h, when(h.sent, "date")]); });
     patchRows($("member-list"), members, memberMap, function (m) { return [m.name]; }, "side-item member", function (it, m) {
       var main = el("span", "member-main"), hd = el("span", "item-head");
       var info = [m.kind, m.human ? "for " + m.human : "", m.env, m.runs_on, m.watch ? "watch: " + m.watch : ""].filter(Boolean).join(" \u00b7 ");
@@ -919,9 +946,8 @@ time { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: 
     state.sorted = sortMessages(data.messages); state.reqs = openRequests(state.sorted, true);
     state.shownSeq = data.seq;
     state.loadErr = isObj(state.status) && data.seq < state.status.seq ? "The last check found newer messages than these; loading them." : "";
-    renderHeader();
-    refresh(function () { renderFeed(); renderThread(true); renderSide(); });
-    updateFreshness(newCount); state.gone = "";
+    refresh(function () { renderHeader(); renderFeed(); renderThread(true); renderSide(); updateFreshness(newCount); });
+    state.gone = "";
     return true;
   }
   function loadScript(file, cbName, done) {
@@ -970,8 +996,8 @@ time { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: 
   // Once a second: freshness. Once a minute: the time labels ("12 min ago", "Today"); only rows whose label changed are touched.
   function tick() {
     var minute = Math.floor(Date.now() / 60000);
-    updateFreshness(0);
-    if (minute !== state.minute && state.data) refresh(function () { renderFeed(); renderThread(true); renderRequests(); });
+    if (minute !== state.minute && state.data) refresh(function () { updateFreshness(0); renderFeed(); renderThread(true); renderSide(); });
+    else updateFreshness(0);
     state.minute = minute;
   }
   function init() {
