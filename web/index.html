@@ -183,7 +183,7 @@ time { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: 
   .workspace[data-has-thread="true"] { grid-template-columns: var(--feed-w) minmax(0, 1fr) var(--side-w); }
   .workspace[data-has-thread="true"] .feed-pane { border-right: 1px solid var(--line); }
   .workspace[data-has-thread="false"] .row-preview { --lines: 1; }
-  .feed-pane > .pane-head { position: sticky; top: 0; z-index: 5; background: var(--surface); }
+  .feed-pane > .pane-head { position: sticky; top: var(--band-h, 0px); z-index: 5; background: var(--surface); }
 }
 @media (min-width: 960px) and (min-height: 480px) {
   html, body { height: 100%; }
@@ -247,7 +247,7 @@ time { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: 
 
 <main id="workspace" class="workspace" data-tab="feed" data-has-thread="false">
   <section id="feed-pane" class="pane feed-pane" aria-label="Messages" tabindex="-1">
-    <div class="pane-head"><h2 class="pane-title">Feed</h2><span id="feed-count" class="count">0</span></div>
+    <div id="feed-head" class="pane-head"><h2 class="pane-title">Feed</h2><span id="feed-count" class="count">0</span></div>
     <div id="feed-list"></div>
     <div id="feed-more" class="more-wrap" hidden><button id="feed-more-btn" class="btn" type="button">Show more</button></div>
   </section>
@@ -276,6 +276,7 @@ time { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: 
     <section class="side-section holds-section" aria-label="Holds and releases">
       <div class="pane-head"><h2 class="pane-title">Holds &amp; releases</h2><span id="hold-count" class="count">0</span></div>
       <div id="hold-list"></div>
+      <p id="hold-note" class="side-note" hidden>This store keeps no consumed mail, so a hold or release that was consumed isn't listed.</p>
     </section>
     <section class="side-section members-section" aria-label="Members">
       <div class="pane-head"><h2 class="pane-title">Members</h2><span id="member-count" class="count">0</span></div>
@@ -536,9 +537,9 @@ time { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: 
   var PAGE_SIZE = 200, SHELL_MQ = "(min-width: 960px) and (min-height: 480px)";
   var state = { status: null, data: null, messages: [], sorted: [], reqs: [], seenIds: null, shownSeq: null, headFocus: false, loadErr: "",
     prevFreshKind: "", lastBanner: "", lastAnnounce: "", openId: "", triggerId: "", triggerKind: "", triggerTab: "feed", returnY: null,
-    tab: "feed", feedLimit: PAGE_SIZE, ctxLimit: PAGE_SIZE, stickyH: 0, minute: 0, holdSig: "", memberSig: "", inFlight: false, loadSeq: 0, pollTimer: 0, tickTimer: 0 };
+    tab: "feed", feedLimit: PAGE_SIZE, ctxLimit: PAGE_SIZE, stickyH: 0, minute: 0, gone: "", refocus: false, inFlight: false, loadSeq: 0, pollTimer: 0, tickTimer: 0 };
   var activeLoad = Object.create(null);
-  var feedRowMap = new Map(), reqBtnMap = new Map(), chainCardMap = new Map(), ctxCardMap = new Map();
+  var feedRowMap = new Map(), reqBtnMap = new Map(), holdMap = new Map(), memberMap = new Map(), chainCardMap = new Map(), ctxCardMap = new Map();
 
   function $(id) { return document.getElementById(id); }
   function el(tag, cls, text) {
@@ -608,11 +609,8 @@ time { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: 
     var keep = new Set(), i;
     for (i = 0; i < items.length; i++) keep.add(keyFn(items[i]));
     // Rows that are gone leave first: otherwise the rows after them get moved, and a moved row loses focus.
-    var focus = document.activeElement, at = -1;
     map.forEach(function (val, key) {
-      if (keep.has(key)) return;
-      if (focus && (focus === val.el || focus === val.el.children[1])) at = Array.from(container.children).indexOf(val.el);
-      val.el.remove(); map.delete(key);
+      if (!keep.has(key)) { val.el.remove(); map.delete(key); }
     });
     var placed = new Set(), ref = container.children[0] || null;
     for (i = 0; i < items.length; i++) {
@@ -624,40 +622,67 @@ time { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: 
       if (entry.el !== ref) container.insertBefore(entry.el, ref);
       else ref = ref.nextSibling || null;
     }
-    // Keyboard focus was on a row that left: go on from the row now in its place.
-    var next = at < 0 ? null : container.children[Math.min(at, container.children.length - 1)];
-    if (next) (next.tagName === "BUTTON" ? next : next.children[1]).focus({ preventScroll: true });
   }
-  // Run fn (a re-render) and keep the first element in view where the reader has it, also in browsers that don't do that themselves.
-  function holdPlace(map, sc, edge, fn) {
-    var e = null, y = 0;
-    if (sc && sc.scrollTop > 0) map.forEach(function (v) {
-      var r = v.el.getBoundingClientRect();
-      if (r.height && r.bottom > edge && (!e || r.top < y)) { e = v.el; y = r.top; }
-    });
+  // What scrolls a list, and the part of the screen its rows show in, below what is stuck above them.
+  function viewOf(id) {
+    var pane = $(id === "feed-list" ? "feed-pane" : /^thread/.test(id) ? "thread-pane" : "side-col"), shell = isShell(), sc = shell ? pane : document.scrollingElement;
+    if (!sc) return null;
+    return { sc: sc, bottom: shell ? pane.getBoundingClientRect().bottom : window.innerHeight,
+      top: pane === $("thread-pane") ? $("thread-head").getBoundingClientRect().bottom : id === "feed-list" && !isMobile() ? $("feed-head").getBoundingClientRect().bottom : shell ? pane.getBoundingClientRect().top : state.stickyH };
+  }
+  // Notes where a list's rows are on screen. Called after a re-render, what it returns puts the first of them that's still
+  // there back in its place, also in browsers that don't do that themselves.
+  function holdPlace(id, maps) {
+    var v = viewOf(id), rows = [];
+    if (v && v.sc.scrollTop > 0) maps.forEach(function (map) { map.forEach(function (x) {
+      var r = x.el.getBoundingClientRect();
+      if (r.height && r.bottom > v.top) rows.push({ el: x.el, y: r.top });
+    }); });
+    return function () {
+      var e = rows.reduce(function (a, r) { return r.el.isConnected && (!a || r.y < a.y) ? r : a; }, null);
+      if (e) v.sc.scrollTop += e.el.getBoundingClientRect().top - e.y;
+    };
+  }
+  // Every update of the data or the labels runs in here, which looks after what the reader is on. When the focused row
+  // leaves, focus goes to the next row still there, else the one before, and stays on screen if it was. The same goes for
+  // the row an open message was opened from, where Back returns to.
+  function refresh(fn) {
+    var ids = ["feed-list", "req-list", "thread-chain-list", "thread-ctx-list"], was = document.activeElement, at = null;
+    function spot(id, node) {
+      var rows = Array.from($(id).children), i = rows.findIndex(function (r) { return r === node || r.children[1] === node || (r.contains && r.contains(node)); });
+      return i < 0 ? null : { id: id, row: rows[i], near: rows.slice(i).concat(rows.slice(0, i).reverse()) };
+    }
+    function left(p) { var rows = Array.from($(p.id).children); return p.near.find(function (r) { return rows.indexOf(r) >= 0 && r.className !== "empty-state"; }) || null; }
+    function shown(p, row) { var v = viewOf(p.id), r = v && row.getBoundingClientRect(); return !r || (r.bottom > v.top && r.top < v.bottom); }
+    if (was) ids.forEach(function (id) { at = at || spot(id, was); });
+    var seen = at && shown(at, at.row), kind = state.triggerKind === "req" ? "req" : "msg";
+    var from = kind === "req" ? reqBtnMap.get(state.triggerId) : feedRowMap.get(state.triggerId), back = from && spot(kind === "req" ? "req-list" : "feed-list", from.el);
+    // Where the whole page scrolls with several columns on it, only one can stay put: the open thread, else the feed.
+    var own = isShell() || isMobile(), places = [];
+    if (own || !state.openId) places.push(holdPlace("feed-list", [feedRowMap]));
+    if (state.openId) places.push(holdPlace("thread-chain-list", [chainCardMap, ctxCardMap]));
+    if (own) places.push(holdPlace("req-list", [reqBtnMap, holdMap, memberMap]));
+    state.refocus = false;
     fn();
-    if (e && e.isConnected) sc.scrollTop += e.getBoundingClientRect().top - y;
-  }
-  function refreshFeed() {
-    var shell = isShell(), sc = shell ? $("feed-pane") : document.scrollingElement;
-    // Where the whole page scrolls with a thread open beside the feed, the thread is what's being read, and it hasn't moved.
-    var y0 = state.openId && !shell && !isMobile() && sc ? sc.scrollTop : -1;
-    holdPlace(y0 < 0 ? feedRowMap : new Map(), sc, shell ? $("feed-list").getBoundingClientRect().top + sc.scrollTop : state.stickyH, renderFeed);
-    if (y0 >= 0) sc.scrollTop = y0;
-  }
-  function refreshThread() {
-    var shell = isShell(), sc = shell ? $("thread-pane") : document.scrollingElement, head = $("thread-head");
-    if (!state.openId || !sc) { renderThread(true); return; }
-    holdPlace(new Map(Array.from(chainCardMap).concat(Array.from(ctxCardMap).map(function (x) { return ["+" + x[0], x[1]]; }))), sc, head.getBoundingClientRect().bottom, function () { renderThread(true); });
-  }
-  function refreshSide(fn) {
-    var shell = isShell(), sc = shell ? $("side-col") : isMobile() ? document.scrollingElement : null, rows = [];
-    ["req-list", "hold-list", "member-list"].forEach(function (id) { Array.from($(id).children).forEach(function (n) { rows.push({ el: n }); }); });
-    holdPlace(rows, sc, shell ? sc.getBoundingClientRect().top : state.stickyH, fn);
+    places.forEach(function (put) { put(); });
+    if (back && left(back) !== back.row) {
+      var to = left(back);
+      if (to) state.triggerId = (kind === "req" ? to : to.children[1]).getAttribute("data-" + kind + "-id");
+    }
+    if (state.refocus) { restoreFocus(); return; }
+    var now = document.activeElement;
+    if (!at || (now && now !== was && now !== document.body)) return;
+    var next = left(at);
+    if (next === at.row) return;
+    if (!next) { $(isMobile() ? "tab-" + state.tab : "feed-pane").focus({ preventScroll: true }); return; }
+    (at.id === "req-list" ? next : at.id === "feed-list" ? next.children[1] : next.children[1].lastChild.children[0]).focus({ preventScroll: true });
+    var v = seen && viewOf(at.id), r = v && next.getBoundingClientRect();
+    if (r) v.sc.scrollTop += Math.min(Math.max(0, r.bottom - v.bottom), r.top - v.top);
   }
   function clearEmpty(list) { if (list.children.length === 1 && list.children[0].className === "empty-state") list.replaceChildren(); }
   function announce(msg) {
     if (!msg) return;
+    if (state.gone && msg !== state.gone) msg = state.gone + " " + msg;
     var lr = $("live-announce");
     if (state.lastAnnounce === msg) { lr.textContent = ""; setTimeout(function () { lr.textContent = msg; }, 20); }
     else { lr.textContent = msg; state.lastAnnounce = msg; }
@@ -769,7 +794,7 @@ time { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: 
       var vanished = Boolean(state.openId && fromRefresh), inside = Boolean(pane.contains && pane.contains(document.activeElement));
       state.openId = ""; ws.setAttribute("data-has-thread", "false"); pane.hidden = true;
       chainCardMap.clear(); ctxCardMap.clear(); $("thread-chain-list").replaceChildren(); $("thread-ctx-list").replaceChildren();
-      if (vanished) { announce("The open message is no longer in this export."); if (inside) restoreFocus(); }
+      if (vanished) { state.gone = "The open message is no longer in this export."; announce(state.gone); state.refocus = inside; }
       return;
     }
     ws.setAttribute("data-has-thread", "true"); pane.hidden = false;
@@ -808,27 +833,33 @@ time { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: 
         if (alert) b.appendChild(alert);
       });
   }
+  // Holds and members: only the rows that changed are touched, so place and text selection stay. Two rows can look alike.
+  function patchRows(list, items, map, keyFn, cls, fill, none) {
+    if (!items.length) { map.clear(); list.replaceChildren(el("p", "empty-state", none)); return; }
+    clearEmpty(list);
+    var n = new Map();
+    patchList(list, items.map(function (x) { var k = JSON.stringify(keyFn(x)), c = (n.get(k) || 0) + 1; n.set(k, c); return { key: k + c, x: x }; }), map,
+      function (r) { return r.key; }, function (r) { return JSON.stringify(r.x); }, function () { return el("div", cls); }, function (node, r) { fill(node, r.x); });
+  }
   function renderSide() {
     var holds = normalizeHolds(state.data && state.data.holds), members = normalizeMembers(state.data && state.data.members);
     var brief = isObj(state.data && state.data.store) && state.data.store.history === "current";
-    var hSig = JSON.stringify([holds, brief]), mSig = JSON.stringify(members), hList = $("hold-list"), mList = $("member-list");
     renderRequests();
     $("hold-count").textContent = str(holds.length); $("member-count").textContent = str(members.length);
     $("tab-side-n").textContent = str(state.reqs.length + holds.filter(function (h) { return h.kind !== "release"; }).length); $("tab-members-n").textContent = str(members.length);
-    // Rebuilt only when their data changed, so a refresh does not drop a text selection here.
-    if (hSig !== state.holdSig || !hList.children.length) hList.replaceChildren.apply(hList, holds.length ? holds.map(function (h) {
-      var it = el("div", "side-item"), hd = el("span", "item-head"), sub = el("span", "item-sub wrap"), alert = alertNode(h.status, h.key_note);
+    $("hold-note").hidden = !brief;
+    patchRows($("hold-list"), holds, holdMap, function (h) { return [h.to, h.from, h.item]; }, "side-item", function (it, h) {
+      var hd = el("span", "item-head"), sub = el("span", "item-sub wrap"), alert = alertNode(h.status, h.key_note);
       var kCls = h.kind === "release" ? "tag" : h.kind === "conflict" || h.kind === "malformed" ? "tag tag-danger" : "tag tag-hold";
       hd.append(el("span", "hold-item wrap", h.item + (h.version ? " " + h.version : "")), el("span", kCls, h.kind || "unknown"));
       sub.append(txt((h.from || "?") + " \u2192 " + (h.to || "?") + " \u00b7 "), timeNode(h.sent, "date"));
-      it.append(hd, sub);
+      it.replaceChildren(hd, sub);
       if (alert) it.appendChild(alert);
-      return it;
-    }) : [el("p", "empty-state", "No holds.")]);
-    if (brief && hSig !== state.holdSig) hList.appendChild(el("p", "side-note", "This store keeps no consumed mail, so a hold or release that was consumed isn't listed."));
-    if (mSig !== state.memberSig || !mList.children.length) mList.replaceChildren.apply(mList, members.length ? members.map(function (m) {
-      var it = el("div", "side-item member" + (m.status === "active" ? "" : " is-inactive")), main = el("span", "member-main"), hd = el("span", "item-head");
+    }, "No holds.");
+    patchRows($("member-list"), members, memberMap, function (m) { return [m.name]; }, "side-item member", function (it, m) {
+      var main = el("span", "member-main"), hd = el("span", "item-head");
       var info = [m.kind, m.human ? "for " + m.human : "", m.env, m.runs_on, m.watch ? "watch: " + m.watch : ""].filter(Boolean).join(" \u00b7 ");
+      it.className = "side-item member" + (m.status === "active" ? "" : " is-inactive");
       hd.appendChild(el("span", "item-name wrap", m.name || "(unnamed)"));
       if (m.status !== "active") hd.appendChild(el("span", "tag", m.status || "unknown"));
       main.appendChild(hd);
@@ -836,19 +867,17 @@ time { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: 
       if (m.about) main.appendChild(el("span", "item-text wrap", m.about));
       if (m.groups.length) main.appendChild(el("span", "item-sub wrap", "groups: " + m.groups.join(", ")));
       main.appendChild(el("span", "member-fp wrap", m.key_fingerprint || "no key"));
-      it.append(sigil(m.name), main);
-      return it;
-    }) : [el("p", "empty-state", "No members listed.")]);
-    state.holdSig = hSig; state.memberSig = mSig;
+      it.replaceChildren(sigil(m.name), main);
+    }, "No members listed.");
   }
   function setTab(tab) {
     state.tab = tab; $("workspace").setAttribute("data-tab", tab);
     ["feed", "side", "members"].forEach(function (t) { $("tab-" + t).setAttribute("aria-pressed", t === tab ? "true" : "false"); });
   }
   function restoreFocus() {
-    var req = state.triggerKind === "req" && reqBtnMap.get(state.triggerId), target = req ? req.el : feedBtn(state.triggerId);
+    var req = state.triggerKind === "req" && reqBtnMap.get(state.triggerId), target = req ? req.el : state.triggerKind === "req" && isMobile() ? null : feedBtn(state.triggerId);
     if (state.triggerKind === "req" && isMobile()) setTab(state.triggerTab || "side");
-    (target || $(isMobile() ? "tab-feed" : "feed-pane")).focus();
+    (target || $(isMobile() ? "tab-" + state.tab : "feed-pane")).focus();
     return target;
   }
   function openThread(id, triggerId, triggerKind, moveFocus, returnTab) {
@@ -890,7 +919,9 @@ time { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: 
     state.sorted = sortMessages(data.messages); state.reqs = openRequests(state.sorted, true);
     state.shownSeq = data.seq;
     state.loadErr = isObj(state.status) && data.seq < state.status.seq ? "The last check found newer messages than these; loading them." : "";
-    renderHeader(); refreshFeed(); refreshThread(); refreshSide(renderSide); updateFreshness(newCount);
+    renderHeader();
+    refresh(function () { renderFeed(); renderThread(true); renderSide(); });
+    updateFreshness(newCount); state.gone = "";
     return true;
   }
   function loadScript(file, cbName, done) {
@@ -940,7 +971,7 @@ time { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: 
   function tick() {
     var minute = Math.floor(Date.now() / 60000);
     updateFreshness(0);
-    if (minute !== state.minute && state.data) { refreshFeed(); refreshThread(); refreshSide(renderRequests); }
+    if (minute !== state.minute && state.data) refresh(function () { renderFeed(); renderThread(true); renderRequests(); });
     state.minute = minute;
   }
   function init() {

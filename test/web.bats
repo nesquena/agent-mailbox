@@ -499,7 +499,7 @@ NODE
     assert(tagsOf("member-list") === " retired", "members: " + tagsOf("member-list"));
     assert(doc.getElementById("tab-side-n").textContent === "4", "one request and three holds; a release is not a hold");
     assert(doc.getElementById("req-days").textContent === "last 7 days", "the requests say which days they cover");
-    const note = () => doc.getElementById("hold-list").children.map(text).filter(t => t.includes("keeps no consumed mail")).length;
+    const note = () => doc.getElementById("hold-note").hidden ? 0 : 1;
     assert(note() === 0, "full history: no note");
     app.applyData({ format: 1, seq: 3, days: 7, store: { title: "S", history: "current" }, messages: [msg(1, { from: "", topic: "", sent: "", body: "", status: "bad" })], holds: [], members: [] });
     assert(text(doc.getElementById("req-list")) === "No open requests in the last 7 days.", "none within the days exported: " + text(doc.getElementById("req-list")));
@@ -659,6 +659,31 @@ NODE
     app.applyData(data); app.openThread("inbox/a/1.md", "inbox/a/1.md", "feed", false); doc.getElementById("tab-members").focus();
     app.applyData({ format: 1, seq: 3, days: 7, store: data.store, members: [], messages: [], holds: [] });
     assert(doc.activeElement.id === "tab-members", "a message leaving must not take the focus: " + doc.activeElement.id);
+    // A focused row leaves as others come: focus goes to the row after it, else the one before, else the view
+    const mk = (n, o) => Object.assign({ state: "unread", id: "inbox/a/k" + n + ".md", file: "k" + n + ".md", inbox: "a", from: "b", to: "a", topic: "k", context: "k" + n, sent: "2026-01-01T00:00:" + (10 + n) + "Z", in_reply_to: "none", needs: "do " + n, status: "verified", body: "x" }, o);
+    let seq = 10; const show = (...ms) => app.applyData({ format: 1, seq: seq++, days: 7, store: data.store, members: [], messages: ms, holds: [] });
+    const on = () => { const x = doc.activeElement; return (x.attrs["data-req-id"] || x.attrs["data-msg-id"] || x.id).replace(/^inbox.a.|.md$/g, ""); };
+    const row = (list, n) => doc.getElementById(list).children.map(r => r.tagName === "BUTTON" ? r : r.children[1]).find(b => (b.attrs["data-req-id"] || b.attrs["data-msg-id"]) === "inbox/a/k" + n + ".md");
+    for (const list of ["feed-list", "req-list"]) {
+      show(mk(1), mk(2), mk(3)); row(list, 2).focus();
+      show(mk(1), mk(3), mk(4), mk(5)); assert(on() === "k1", list + ", next: " + on());
+      show(mk(3), mk(4), mk(6)); assert(on() === "k3", list + ", last: " + on());
+      show(mk(3, { topic: "new" }), mk(7)); assert(on() === "k3", list + ", still there: " + on());
+      show(); assert(on() === "feed-pane", list + ", none left: " + on());
+    }
+    // Back on a narrow screen goes to the request the message was opened from, or the one after it once that is answered
+    ctx.window.innerWidth = 390; show(mk(1), mk(2), mk(3)); app.setTab("side"); row("req-list", 2)._listeners.click();
+    show(mk(1), mk(2, { state: "consumed" }), mk(3), mk(4)); app.closeThread();
+    assert(on() === "k1" && doc.activeElement.attrs["data-req-id"], "Back after the request was answered: " + on());
+    app.setTab("side"); row("req-list", 1)._listeners.click(); show(mk(1, { state: "consumed" })); app.closeThread();
+    assert(on() === "tab-side", "Back with no request left: " + on());
+    // The open message leaves as another comes: both are said
+    show(mk(1)); app.openThread("inbox/a/k1.md", "inbox/a/k1.md", "feed", true); show(mk(2));
+    assert(/no longer in this export.*1 new message/.test(doc.getElementById("live-announce").textContent), "said: " + doc.getElementById("live-announce").textContent);
+    show(mk(2), mk(3), mk(4)); assert(!/no longer/.test(doc.getElementById("live-announce").textContent), "said once");
+    const hd = { to: "a", from: "b", item: "r#1", version: "1", kind: "hold", sent: "2026-01-01T00:00:00Z", status: "verified" };
+    app.applyData({ format: 1, seq: 99, days: 7, store: data.store, members: [], messages: [], holds: [hd, Object.assign({}, hd, { version: "2" })] });
+    assert(doc.getElementById("hold-list").children.length === 2, "two holds on one item both show");
     assert(ops.forbidden.length === 0, "forbidden DOM ops: " + ops.forbidden.join(", "));
     assert(ops.textWrites.some(t => t.includes("<script>alert(1)</script>")), "literal script tag missing");
     assert(ops.textWrites.some(t => t.includes("https://evil.invalid/img.png")), "URL missing as plain text");
