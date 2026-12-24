@@ -430,7 +430,7 @@ setup_file() {
   printf 'tamper\n' >> "$st/mailbox/agents/$me.md"
   run as "$me" doctor
   [ "$status" = 0 ] || fails "doctor non-strict own bad exit $status" "$output"
-  has "^warn $me's record signature is bad \(run update to fix it\)$"
+  has "^warn $me's record signature is bad \(check that the record's last change was yours .*, then run 'update' to fix it\)$"
 
   # 2. Strict via .strict pin (even though store.md is non-strict): own bad FAILs exit 1, other unsigned warns
   printf '\n' > "$(state_of "$me")/pins/$sid/.strict"
@@ -616,7 +616,7 @@ setup_file() {
   has '^re-send any hold or release you still mean once this is published'
   rm -f "$STORE/hooks/pre-receive"
   # the record is published late, and this state folder's pin still names the old key
-  expect 1 "^FAIL fin-a's record signature is changed \(run update to fix it\)" as fin-a doctor
+  expect 1 "^FAIL fin-a's record signature is changed \(check that the record's last change was yours .*, then run 'update' to fix it\)" as fin-a doctor
   # as when it stopped before the config was written, too
   sed '/^key = /d' "$T/home-fin-a/.config/agent-mailbox/config" > "$T/fin-cfg"
   cp "$T/fin-cfg" "$T/home-fin-a/.config/agent-mailbox/config"

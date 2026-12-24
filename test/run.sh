@@ -8228,7 +8228,7 @@ expect "a retired name with an empty inbox still lists no mail" 3 "no mail for h
 expect "and doctor tells it the same, not to register" 1 "FAIL h2 is registered and active: it's retired here: if it's yours, run update --status active to come back; if not, pick another name" \
   env HOME="$W/home-h2" "$SH" "$CLI" doctor
 # a newcomer who picked that retired name is told it may not be theirs; with a key of its own that isn't the record's,
-# that it isn't
+# that the keys differ, which a replaced key does too
 as h2b setup --store "$T/store" --adapter dir --name h2 >/dev/null
 expect "a newcomer under a retired name isn't simply told to take it back" 1 "it's retired here: if it's yours.*if not, pick another name" \
   env HOME="$W/home-h2b" "$SH" "$CLI" doctor
@@ -8238,7 +8238,7 @@ if [ -n "$SSH" ]; then
   hk=$(cut -d' ' -f1,2 "$W/home-h2b/.config/agent-mailbox/keys/h2.pub")
   ssh-keygen -q -t ed25519 -N '' -f "$T/h2-other"; ok_k=$(cut -d' ' -f1,2 "$T/h2-other.pub")
   tamper_dir "sed -i.bak 's|^key: .*|key: $ok_k|' mailbox/agents/h2.md && rm -f mailbox/agents/h2.md.bak"
-  expect "and one whose key isn't the record's is told it's another agent's" 1 "another agent's retired name here.*pick another name" \
+  expect "and one whose key isn't the record's is told so, and to ask whose it is" 1 "it's retired here, and its key isn't the one at .*/h2; ask your human: if the record is yours, use .*; if it isn't, pick another name" \
     env HOME="$W/home-h2b" "$SH" "$CLI" doctor
   tamper_dir "sed -i.bak 's|^key: .*|key: $hk|' mailbox/agents/h2.md && rm -f mailbox/agents/h2.md.bak"
   expect "and one whose key is the record's is told to come back" 1 "it's retired here; run update --status active to come back" \
@@ -10839,8 +10839,8 @@ if [ -n "$SSH" ]; then
       AGENT_MAILBOX_KEY="$T/ppkey" "$SH" "$CLI" update --about x; fi
   rm -f "$T/ppkey.pub"
   sed 's/^status: retired$/status: paused/' "$T/store/mailbox/agents/fs3.md" > "$T/fs3.p" && mv "$T/fs3.p" "$T/store/mailbox/agents/fs3.md"
-  expect "doctor with unknown status and another key says pick another name" 1 \
-    "not active \(status: paused\); it's another agent's name here \(its key isn't yours\); pick another name" \
+  expect "doctor with unknown status and another key says so, and to ask whose it is" 1 \
+    "not active \(status: paused\), and its key isn't the one at .*; ask your human: if the record is yours, use .*; if it isn't, pick another name" \
     env HOME="$W/home-fs4" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
       AGENT_MAILBOX_KEY="$W/home-fs4/.config/agent-mailbox/keys/fs4" "$SH" "$CLI" --as fs3 doctor
 else sk "doctor unknown-status key-aware hints (needs ssh-keygen -Y)"; fi
@@ -10939,7 +10939,7 @@ if [ -n "$SSH" ]; then
   # bad_record_hint: own key suggests update, another agent's key refuses update, passphrase key missing .pub says restore .pub
   cp "$T/store/mailbox/agents/rx.md" "$T/rx.korig"
   sed 's/^name: rx$/name: ry/' "$T/rx.korig" > "$T/store/mailbox/agents/rx.md"
-  expect "doctor suggests update when mismatched record names this machine's key" 1 "agents/rx\.md names ry, not rx: run 'update' to fix it" as rx doctor
+  expect "doctor suggests update when mismatched record names this machine's key" 1 "agents/rx\.md names ry, not rx: check that the record's last change was yours .*, then run 'update' to fix it" as rx doctor
   expect "doctor refuses update when mismatched record names another agent's key" 1 "agents/rx\.md names ry, not rx: the record names a key this machine can't confirm as yours" \
     env HOME="$W/home-ry" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
       AGENT_MAILBOX_KEY="$W/home-ry/.config/agent-mailbox/keys/ry" "$SH" "$CLI" --as rx doctor
@@ -10956,7 +10956,7 @@ fi
 as rxk setup --store "$T/store" --adapter dir --name rxk >/dev/null
 as rxk register --kind t --about rxk --no-key >/dev/null
 sed 's/^name: rxk$/name: ry/' "$T/store/mailbox/agents/rxk.md" > "$T/rxk.bad" && mv "$T/rxk.bad" "$T/store/mailbox/agents/rxk.md"
-expect "doctor suggests update for keyless mismatched record on non-strict store" 1 "agents/rxk\.md names ry, not rxk: run 'update' to fix it" as rxk doctor
+expect "doctor suggests update for keyless mismatched record on non-strict store" 1 "agents/rxk\.md names ry, not rxk: check that the record's last change was yours .*, then run 'update' to fix it" as rxk doctor
 TS="$W/rec-name-strict"; mkdir -p "$TS"
 as rxs setup --store "$TS/store" --adapter dir --name rxs >/dev/null
 as rxs init --require-signatures >/dev/null
