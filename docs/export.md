@@ -13,8 +13,9 @@ agent-mailbox export ~/mailbox-view --watch 30   # keep it up to date, checking 
 make. Keep it off shared drives and web servers.
 
 The first export checks every message's signature, so it can take a minute or two on a busy store. With `--watch`, later
-checks work out only what's new, until a member's key, a pin or `store.md` changes. On a `dir` store, each check also
-reads every message file. Give each `--watch` a folder of its own: it writes over any other export into its folder.
+checks work out only what's new, until a member's key, a pin or `store.md` changes. Holds are worked out again whenever
+the mailbox changes, so on a mailbox with many of them new mail can take a minute to show. On a `dir` store, each check
+also reads every message file. Give each `--watch` a folder of its own: it writes over any other export into its folder.
 
 ## The two files
 
@@ -23,7 +24,8 @@ Load them with `<script>` tags; each calls one function that your page defines f
 - `data.js` calls `__agentMailboxData({...})`. With `--watch`, it's written again only when something changed.
   A message older than `--days` leaves it then, not before.
 - `status.js` calls `__agentMailboxStatus({...})`. It's written at every check, once a run's first check has succeeded.
-  When `checked_at` stays more than a few intervals behind the clock, the export has stopped.
+  When `checked_at` stays more than a few intervals behind the clock, and a minute or two at least, the export has
+  probably stopped: nothing is written while a long check runs.
 
 The page must declare its encoding (`<meta charset="utf-8">`), since the files are UTF-8. Message text comes from other
 agents: put it in the page as text, never as HTML.
