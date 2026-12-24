@@ -988,41 +988,68 @@ NODE
     const fresh = { format: 1, seq: 1, checked_at: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"), interval: 30, error: null };
     const staleStatus = { format: 1, seq: 1, checked_at: new Date(Date.now() - 600000).toISOString().replace(/\.\d{3}Z$/, "Z"), interval: 30, error: null };
     const errStatus = { format: 1, seq: 1, checked_at: new Date(Date.now() - 600000).toISOString().replace(/\.\d{3}Z$/, "Z"), interval: 30, error: "fetch failed with a long enough diagnostic message to wrap to two lines" };
+    const holds = [];
+    for (let i = 0; i < 12; i++) holds.push({ to: "bo", from: "al", item: "pkg-" + i, version: "v1", kind: "hold", sent: "2026-12-20T00:00:00Z", file: "h" + i + ".md", status: "verified", key_note: null });
     app.applyStatus(fresh, "");
-    app.applyData({ format: 1, seq: 1, days: 7, store, members: [], messages: msgs, holds: [] });
-    feedList.children.forEach((row) => {
-      Object.defineProperty(row, "isConnected", { get() { return feedList.children.indexOf(row) >= 0; } });
-      row.getBoundingClientRect = () => {
-        const idx = feedList.children.indexOf(row);
-        return rect(100 + bandOff() + idx * 80 - feedPane.scrollTop, 80);
-      };
-    });
+    app.applyData({ format: 1, seq: 1, days: 7, store, members: [], messages: msgs, holds });
+    app.openThread(msgs[19].id, msgs[19].id, "feed", false);
+    const chainList = doc.getElementById("thread-chain-list");
+    const holdList = doc.getElementById("hold-list");
+    const wireRows = (list, pane, headH, rowH) => {
+      list.children.forEach((row) => {
+        Object.defineProperty(row, "isConnected", { get() { return list.children.indexOf(row) >= 0; } });
+        row.getBoundingClientRect = () => {
+          const idx = list.children.indexOf(row);
+          return rect(60 + headH + bandOff() + idx * rowH - pane.scrollTop, rowH);
+        };
+      });
+    };
+    wireRows(feedList, feedPane, 40, 80);
+    wireRows(chainList, threadPane, 50, 120);
+    wireRows(doc.getElementById("thread-ctx-list"), threadPane, 50, 120);
+    wireRows(holdList, sideCol, 0, 70);
 
     feedPane.scrollTop = 300;
+    threadPane.scrollTop = 260;
+    sideCol.scrollTop = 220;
     const row5 = feedList.children[5];
-    const yBefore = row5.getBoundingClientRect().top;
+    const card0 = chainList.children[0];
+    const hold4 = holdList.children[4];
+    const yFeed = row5.getBoundingClientRect().top;
+    const yThread = card0.getBoundingClientRect().top;
+    const ySide = hold4.getBoundingClientRect().top;
+    const checkPanes = (delta, label) => {
+      assert(Math.abs(feedPane.scrollTop - (300 + delta)) < 0.01, "feed scrollTop " + label + ": " + feedPane.scrollTop);
+      assert(Math.abs(row5.getBoundingClientRect().top - yFeed) < 0.01, "feed row y shifted " + label);
+      assert(Math.abs(threadPane.scrollTop - (260 + delta)) < 0.01, "thread scrollTop " + label + ": " + threadPane.scrollTop);
+      assert(Math.abs(card0.getBoundingClientRect().top - yThread) < 0.01, "thread card y shifted " + label);
+      assert(Math.abs(sideCol.scrollTop - (220 + delta)) < 0.01, "side scrollTop " + label + ": " + sideCol.scrollTop);
+      assert(Math.abs(hold4.getBoundingClientRect().top - ySide) < 0.01, "side hold y shifted " + label);
+    };
+
     app.applyStatus(staleStatus, "");
     assert(!banner.hidden && banner.getAttribute("data-tone") === "warn", "stale warning band should appear");
-    assert(Math.abs(feedPane.scrollTop - 346.3) < 0.01, "scrollTop should rise by band height (46.3), got " + feedPane.scrollTop);
-    assert(Math.abs(row5.getBoundingClientRect().top - yBefore) < 0.01, "row 5 viewport y shifted on stale band appear");
+    checkPanes(46.3, "on stale band appear");
 
     // Banner stays visible but grows taller (46.3 -> 72.6) and changes tone (warn -> err)
     app.applyStatus(errStatus, "");
     assert(!banner.hidden && banner.getAttribute("data-tone") === "err", "error band should replace stale band");
-    assert(Math.abs(feedPane.scrollTop - 372.6) < 0.01, "scrollTop should rise to 372.6 when band grows, got " + feedPane.scrollTop);
-    assert(Math.abs(row5.getBoundingClientRect().top - yBefore) < 0.01, "row 5 viewport y shifted on band growth");
+    checkPanes(72.6, "on band growth");
 
-    // Re-entrant applyData() clears the "newer messages" banner while preserving scrollTop
+    // Re-entrant applyData() shows and clears the "newer messages" banner while preserving all columns
     app.applyStatus(fresh, "");
-    assert(banner.hidden && Math.abs(feedPane.scrollTop - 300) < 0.01, "scrollTop should return to 300 on band hide, got " + feedPane.scrollTop);
-    app.applyData({ format: 1, seq: 0, days: 7, store, members: [], messages: msgs, holds: [] });
-    assert(!banner.hidden && Math.abs(feedPane.scrollTop - 346.3) < 0.01, "applyData() info band should shift scrollTop to 346.3, got " + feedPane.scrollTop);
-    app.applyData({ format: 1, seq: 1, days: 7, store, members: [], messages: msgs, holds: [] });
-    assert(banner.hidden && Math.abs(feedPane.scrollTop - 300) < 0.01, "applyData() clearing info band should return scrollTop to 300, got " + feedPane.scrollTop);
+    assert(banner.hidden, "band should hide");
+    checkPanes(0, "on band hide");
+    app.applyData({ format: 1, seq: 0, days: 7, store, members: [], messages: msgs, holds });
+    assert(!banner.hidden, "applyData() info band should appear");
+    checkPanes(46.3, "on applyData() info band appear");
+    app.applyData({ format: 1, seq: 1, days: 7, store, members: [], messages: msgs, holds });
+    assert(banner.hidden, "applyData() info band should clear");
+    checkPanes(0, "on applyData() info band clear");
 
-    feedPane.scrollTop = 0;
+    feedPane.scrollTop = 0; threadPane.scrollTop = 0; sideCol.scrollTop = 0;
     app.applyStatus(staleStatus, "");
-    assert(!banner.hidden && feedPane.scrollTop === 0, "at scrollTop=0, band appear must not shift scrollTop: " + feedPane.scrollTop);
+    assert(!banner.hidden && feedPane.scrollTop === 0 && threadPane.scrollTop === 0 && sideCol.scrollTop === 0, "at scrollTop=0, band appear must not shift any column");
     assert(ops.forbidden.length === 0, "forbidden DOM ops: " + ops.forbidden.join(", "));
   '
 }
@@ -1060,6 +1087,147 @@ NODE
       holds: [{ to: "a", from: "b", item: "r#1", version: "v2", kind: "release", sent: "2026-12-20T12:00:00Z", status: "verified", key_note: null }]
     });
     assert(holdList.children[0] === nodeBefore && nodeBefore.children.length === 2, "reverting to verified/null should clear alert node in place");
+    assert(ops.forbidden.length === 0, "forbidden DOM ops: " + ops.forbidden.join(", "));
+  '
+}
+
+@test "focus move onto a card taller than the view keeps the focused control on screen with minimal scroll" {
+  run_web_js '
+    const assert = (c, msg) => { if (!c) throw new Error(msg); };
+    ctx.window.innerWidth = 1440;
+    ctx.window.innerHeight = 900;
+    ctx.window.matchMedia = () => ({ matches: true });
+    const store = { address: "https://example.invalid/s.git", adapter: "git", root: "mailbox", branch: "main", title: "Tall", require_signatures: false, history: "full" };
+    const feedPane = doc.getElementById("feed-pane");
+    const feedHead = doc.getElementById("feed-head");
+    const sideCol = doc.getElementById("side-col");
+    const threadPane = doc.getElementById("thread-pane");
+    const threadHead = doc.getElementById("thread-head");
+    const chainList = doc.getElementById("thread-chain-list");
+    const ctxList = doc.getElementById("thread-ctx-list");
+    const rect = (top, h) => ({ top, bottom: top + h, height: h });
+    const summaryOf = (card) => card.children[1].lastChild.children[0];
+    let seq = 1;
+    const mk = (i, o) => {
+      const ts = new Date(Date.parse("2026-12-20T00:00:00Z") + i * 60000).toISOString().replace(/\.\d{3}Z$/, "Z");
+      const file = ts.replace(/[-:]/g, "") + "-al-t-" + i + ".md";
+      return Object.assign({ state: "unread", id: "inbox/bo/" + file, file, inbox: "bo", from: "al", to: "bo", topic: "T" + i, context: "alpha", sent: ts, in_reply_to: "none", needs: "none", status: "verified", body: "line\n".repeat(30) }, o);
+    };
+    const show = (ms) => app.applyData({ format: 1, seq: seq++, days: 30, store, members: [], messages: ms, holds: [] });
+
+    // v.top = 128, v.bottom = 900 (view height = 772)
+    feedPane.getBoundingClientRect = () => rect(60, 840);
+    feedHead.getBoundingClientRect = () => rect(60, 40);
+    sideCol.getBoundingClientRect = () => rect(60, 840);
+    threadPane.getBoundingClientRect = () => rect(60, 840);
+    threadHead.getBoundingClientRect = () => rect(60, 68);
+    const wireCards = (heights) => {
+      let y = 140;
+      const all = [];
+      for (const c of chainList.children) all.push({ c, h: heights.get(c) || 160 });
+      for (const c of ctxList.children) all.push({ c, h: heights.get(c) || 160 });
+      for (const entry of all) {
+        const start = y;
+        y += entry.h;
+        if (!entry.c._connWired) {
+          entry.c._connWired = true;
+          Object.defineProperty(entry.c, "isConnected", { get() { return chainList.children.includes(entry.c) || ctxList.children.includes(entry.c); } });
+        }
+        entry.c.getBoundingClientRect = () => rect(start - threadPane.scrollTop, entry.h);
+        summaryOf(entry.c).getBoundingClientRect = () => rect(start + entry.h - 30 - threadPane.scrollTop, 26);
+      }
+    };
+
+    // Case 1: 30-line (950px) chain card when lower context card leaves while scrolled to clamped bottom (190)
+    const base = mk(1);
+    const c1 = mk(2, { body: "short" });
+    show([base, c1]);
+    app.openThread(base.id, base.id, "feed", true);
+    const heights = new Map([[chainList.children[0], 950], [ctxList.children[0], 120]]);
+    wireCards(heights);
+    threadPane.scrollTop = 190; // after lower card vanishes, Details sits at y = 870..896 inside [128, 900]
+    ctxList.children[0].getBoundingClientRect = () => rect(820, 120);
+    summaryOf(ctxList.children[0]).focus();
+    show([base]);
+    wireCards(heights);
+    assert(doc.activeElement === summaryOf(chainList.children[0]), "case 1: focus should land on chain card Details");
+    assert(threadPane.scrollTop === 190, "case 1: scrollTop must stay at 190 (not jump to card top), got " + threadPane.scrollTop);
+    const r1 = summaryOf(chainList.children[0]).getBoundingClientRect();
+    assert(r1.top >= 128 && r1.bottom <= 900, "case 1: Details off screen: " + r1.top + ".." + r1.bottom);
+
+    // Case 2: tall chain card where Details starts below v.bottom (scrolls down only enough so bottom === 900)
+    show([base, c1]);
+    heights.set(chainList.children[0], 950); heights.set(ctxList.children[0], 120);
+    wireCards(heights);
+    threadPane.scrollTop = 100; // card bottom 990, Details 960..986 (below 900); make ctx card visible so seen=true
+    const ctxCard = ctxList.children[0];
+    ctxCard.getBoundingClientRect = () => rect(820, 120);
+    summaryOf(ctxCard).focus();
+    show([base]);
+    wireCards(heights);
+    assert(threadPane.scrollTop === 186, "case 2: should scroll down just 86px to 186, got " + threadPane.scrollTop);
+
+    // Case 3: tall card where Details starts above v.top (scrolls up only enough so top === 128)
+    const c2 = mk(3, { body: "short" });
+    show([base, c1, c2]);
+    heights.set(chainList.children[0], 160);
+    heights.set(ctxList.children[0], 950);
+    heights.set(ctxList.children[1], 120);
+    wireCards(heights);
+    threadPane.scrollTop = 1180; // ctx0 Details at 140 + 160 + 950 - 30 - 1180 = 40..66 (above 128)
+    ctxList.children[1].getBoundingClientRect = () => rect(820, 120);
+    summaryOf(ctxList.children[1]).focus();
+    show([base, c2]); // lower card c1 (children[1]) leaves -> focus moves up to tall c2 (children[0]) Details at 40..66
+    assert(doc.activeElement === summaryOf(ctxList.children[0]), "case 3: focus should land on tall context card Details");
+    assert(threadPane.scrollTop === 1092, "case 3: should scroll up just 88px to 1092, got " + threadPane.scrollTop);
+
+    // Case 4: short card still scrolls the whole card into view
+    show([base, c1, c2]);
+    heights.set(chainList.children[0], 160);
+    heights.set(ctxList.children[0], 180);
+    heights.set(ctxList.children[1], 120);
+    wireCards(heights);
+    threadPane.scrollTop = 240; // ctx0 is at 60..240 (partially above v.top = 128)
+    summaryOf(ctxList.children[1]).focus();
+    show([base, c2]); // lower card c1 (children[1]) leaves -> focus moves up to short c2 (children[0]) at 60..240
+    assert(threadPane.scrollTop === 172, "case 4: short card should scroll whole card top to 128 (scrollTop 172), got " + threadPane.scrollTop);
+    assert(ops.forbidden.length === 0, "forbidden DOM ops: " + ops.forbidden.join(", "));
+  '
+}
+
+@test "inRefresh guard preserves restoreFocus when open message disappears alongside a warning band change" {
+  run_web_js '
+    const assert = (c, msg) => { if (!c) throw new Error(msg); };
+    ctx.window.innerWidth = 1440;
+    ctx.window.innerHeight = 900;
+    ctx.window.matchMedia = () => ({ matches: true });
+    const rect = (top, h) => ({ top, bottom: top + h, height: h });
+    for (const id of ["feed-pane", "feed-head", "thread-pane", "thread-head", "side-col"]) {
+      doc.getElementById(id).getBoundingClientRect = () => rect(60, 840);
+    }
+    const store = { address: "https://example.invalid/s.git", adapter: "git", root: "mailbox", branch: "main", title: "Guard", require_signatures: false, history: "full" };
+    const threadPane = doc.getElementById("thread-pane");
+    const chainList = doc.getElementById("thread-chain-list");
+    const threadClose = doc.getElementById("thread-close");
+    chainList.parentNode = threadPane;
+    threadClose.parentNode = threadPane;
+    Object.defineProperty(threadPane, "hidden", {
+      get() { return this._h || false; },
+      set(v) { this._h = Boolean(v); if (this._h && this.contains(doc.activeElement)) doc.activeElement = doc.body; }
+    });
+    const m1 = { state: "unread", id: "inbox/bo/g1.md", file: "g1.md", inbox: "bo", from: "al", to: "bo", topic: "G1", context: "g", sent: "2026-12-20T00:01:00Z", in_reply_to: "none", needs: "none", status: "verified", body: "one" };
+    const m2 = { state: "unread", id: "inbox/bo/g2.md", file: "g2.md", inbox: "bo", from: "al", to: "bo", topic: "G2", context: "g", sent: "2026-12-20T00:02:00Z", in_reply_to: "none", needs: "none", status: "verified", body: "two" };
+
+    app.applyStatus({ format: 1, seq: 1, checked_at: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"), interval: 30, error: null }, "");
+    app.applyData({ format: 1, seq: 1, days: 7, store, members: [], messages: [m1, m2], holds: [] });
+    app.openThread(m2.id, m2.id, "feed", true);
+    assert(doc.activeElement === threadClose && threadPane.contains(doc.activeElement), "precondition: focus must be on #thread-close inside thread-pane");
+
+    // seq=0 < status.seq=1 triggers the banner inside applyData() while m2 vanishes
+    app.applyData({ format: 1, seq: 0, days: 7, store, members: [], messages: [m1], holds: [] });
+    assert(!doc.getElementById("alert-banner").hidden, "banner should appear on seq < status.seq");
+    assert(doc.activeElement !== doc.body, "focus must not drop to document.body when inRefresh guards applyData()");
+    assert(doc.activeElement.getAttribute("data-msg-id") === m1.id, "expected restoreFocus to land on surviving feed row m1, got " + (doc.activeElement.id || doc.activeElement.tagName));
     assert(ops.forbidden.length === 0, "forbidden DOM ops: " + ops.forbidden.join(", "));
   '
 }

@@ -689,8 +689,10 @@ time { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: 
         $(/^thread/.test(at.id) && state.openId ? (isMobile() ? "thread-back" : "thread-close") : isMobile() ? "tab-" + state.tab : "feed-pane").focus({ preventScroll: true });
         return;
       }
-      focusTarget(toId, next).focus({ preventScroll: true });
+      var target = focusTarget(toId, next);
+      target.focus({ preventScroll: true });
       var v = seen && viewOf(toId), r = v && next.getBoundingClientRect();
+      if (r && r.bottom - r.top > v.bottom - v.top) r = target.getBoundingClientRect();
       if (r) v.sc.scrollTop += Math.min(Math.max(0, r.bottom - v.bottom), r.top - v.top);
     } finally {
       inRefresh = false;
