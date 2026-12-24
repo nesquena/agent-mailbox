@@ -2664,13 +2664,18 @@ export)
     fi
     em=$(ex_redact "$(printf '%s' "$xerr" | tr '\n' ' ' | sed 's/^agent-mailbox: //; s/  */ /g; s/^ //; s/ $//')")
     [ -n "$em" ] || em="export failed"
-    if [ -n "$good" ]; then ex_status "$seq" "$last_ok" "$em" || warn "can't write $ex_dir/status.js"; else warn "$em"; fi
-    return 1
+    ex_failed "$em"; return 1
   }
+  ex_failed() { if [ -n "$good" ]; then ex_status "$seq" "$last_ok" "$1" || warn "can't write $ex_dir/status.js"; else warn "$1"; fi; }
+  ex_sleep() { sleep "$wsec" </dev/null >/dev/null 2>&1 & sp=$!; wait "$sp" 2>/dev/null; sp=""; }
+  # (an adapter's lock that can't be written, on a full disk say, ends the command: so wait until the state folder takes
+  # a file larger than the lock's. Without $tmpd, the next step stops and says so)
+  ex_room() { while [ -d "$tmpd" ] && ! dd if=/dev/zero of="$tmpd/room" bs=4096 count=1 2>/dev/null; do
+      ex_failed "can't write in $STATE (is the disk full?)"; ex_sleep; done; rm -f "$tmpd/room"; }
   if [ -z "$wsec" ]; then ex_step || exit 1; exit 0; fi
   # (another export of this store can hold its copy for minutes; this one waits, and status.js shows it's behind)
   AGENT_MAILBOX_LOCK_WAIT=${AGENT_MAILBOX_LOCK_WAIT:-99999}
-  while :; do ex_step || :; ad_unlock; sleep "$wsec" </dev/null >/dev/null 2>&1 & sp=$!; wait "$sp" 2>/dev/null; sp=""; ad_lock; done ;;
+  while :; do ex_step || :; ad_unlock; ex_sleep; ex_room; ad_lock; done ;;
 whoami)
   [ $# -eq 0 ] || unknown "$1"
   printf 'name:    %s\nstore:   %s\nadapter: %s\nroot:    %s\nbranch:  %s\nconfig:  %s\nkey:     %s%s\nstate:   %s\n' \
