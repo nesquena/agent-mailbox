@@ -12996,7 +12996,10 @@ else
   chmod 755 "$I/ub"
   [ -f "$I/ub/$f" ] && [ "$(ls "$I/ua" 2>/dev/null | wc -l)" = "$n0" ] &&
     ok "and neither sends nor drops the message" || no "555 inbox sent or dropped the message" "$(ls "$I/ua"; ls "$I/ub")"
-  # keep_pin with the store's pins folder unsearchable (0600) prints only its own error, no raw rm noise
+  # keep_pin with the store's pins folder unsearchable (0600) prints only its own error, no raw rm noise (with the store
+  # not requiring signatures: one that does stops the command first, as the next check says)
+  cp "$T/store/mailbox/store.md" "$T/store.md.kept"
+  sed 's/^require_signatures: true/require_signatures: false/' "$T/store.md.kept" > "$T/store/mailbox/store.md"
   pdir_ub=$(ls -d "$W/home-ub/.local/state/agent-mailbox/pins/"* 2>/dev/null | head -n 1)
   rm -f "$pdir_ub/ua"
   chmod 0600 "$pdir_ub"
@@ -13007,6 +13010,14 @@ else
     ! printf '%s\n' "$out" | grep -Eq "rm:|Permission denied" &&
     ok "keep_pin with an unsearchable pins folder (0600) prints only its own error, no raw rm noise" ||
     no "keep_pin with 0600 pins folder leaked raw rm output or wrong message/exit (exit $rc)" "$out"
+  cat "$T/store.md.kept" > "$T/store/mailbox/store.md"; chmod 0600 "$pdir_ub"
+  bad=""; for c in list read sent "later $f" "verify $f" "consume $f" "watch 1 5"; do
+    out=$(as ub $c 2>&1); rc=$?
+    case "$rc $out" in ("1 agent-mailbox: can't record that this store requires signatures ("*"): check that the state folder can be written and searched") ;;
+      (*) bad="$bad${bad:+; }$c (exit $rc): $out" ;; esac; done
+  chmod 700 "$pdir_ub"
+  [ -z "$bad" ] && [ -f "$I/ub/$f" ] && ok "and with a store that requires signatures, every mail command stops, saying it can't record that" ||
+    no "a mail command went on in a store that requires signatures, with a 0600 pins folder" "$bad"
   as ub verify "$f" >/dev/null 2>&1
   # a config that can't be read stops the command, naming the file, rather than reading as one with nothing set
   chmod 000 "$W/home-ub/.config/agent-mailbox/config"
