@@ -635,7 +635,7 @@ EOF
 @test "--watch says so when it can't write in the state folder, and goes on once it can" {
   gitstore room; as_al send al m1 "$T/body.md" >/dev/null
   as_al export "$T/exp-room" --watch 1 >/dev/null 2>&1 3>&- &
-  local wp=$! w; BG_PIDS="$BG_PIDS $wp"
+  local wp=$! w l; BG_PIDS="$BG_PIDS $wp"
   within 60 test -f "$T/exp-room/status.js"
   # (a folder where the file it tries goes: a write there fails, as on a full disk)
   w=$(find "$H/.local/state/agent-mailbox" -maxdepth 1 -name "tmp.export.*")
@@ -643,10 +643,156 @@ EOF
   within 30 grep -q '"error":"can.t write in .*(is the disk full?)"' "$T/exp-room/status.js"
   grep -q '"messages":\[{' "$T/exp-room/data.js"
   kill -0 "$wp"
+  # it waits without the lock, so another export of this store can go on meanwhile
+  l=$(ls -d "$H/.local/state/agent-mailbox/locks"/*.export)
+  [ ! -e "$l/lock" ]
   rmdir "$w/room"
   as_al send al m2 "$T/body.md" >/dev/null
   within 60 grep -q '"topic":"m2"' "$T/exp-room/data.js"
   within 30 grep -q '"error":null' "$T/exp-room/status.js"
+}
+
+@test "--watch goes on when the disk fills while it waits for another command's lock" {
+  gitstore wait; as_al send al m1 "$T/body.md" >/dev/null
+  # (taking the lock starts with uname: one run while another's lock is there means the watch is waiting for it)
+  mkdir "$T/wait-bin"
+  cat > "$T/wait-bin/uname" <<EOF
+#!/bin/sh
+for f in "$H/.local/state/agent-mailbox/locks"/*.export/lock; do [ ! -e "\$f" ] || : > "$T/wait-seen"; done
+exec $(command -v uname) "\$@"
+EOF
+  chmod +x "$T/wait-bin/uname"
+  HOME="$H" PATH="$T/wait-bin:$PATH" "$SH" "$CLI" export "$T/exp-wait" --watch 1 >/dev/null 2>&1 3>&- &
+  local wp=$! w l s="$T/exp-wait/status.js"; BG_PIDS="$BG_PIDS $wp"
+  within 60 test -f "$s"
+  w=$(find "$H/.local/state/agent-mailbox" -maxdepth 1 -name "tmp.export.*")
+  l=$(ls -d "$H/.local/state/agent-mailbox/locks"/*.export)
+  # a command on another host has the lock
+  within 30 sh -c 'set -C; echo "1 1 elsewhere x" > "$1/lock"' sh "$l"
+  within 30 test -e "$T/wait-seen"
+  # the disk fills (a folder where the file it tries goes), that lock goes, and no other can be made
+  mkdir "$w/room"; mv "$l" "$l.gone"
+  within 30 grep -q '"error":"can.t write in .*(is the disk full?)"' "$s"
+  kill -0 "$wp"
+  # then one can be made but not written, as on a disk with free inodes and no free blocks
+  if [ -c /dev/full ]; then mkdir "$l"; ln -s /dev/full "$l/lock"; else rm "$l.gone/lock"; mv "$l.gone" "$l"; fi
+  rmdir "$w/room"
+  as_al send al m2 "$T/body.md" >/dev/null
+  within 60 grep -q '"topic":"m2"' "$T/exp-wait/data.js"
+  within 30 grep -q '"error":null' "$s"
+  # the lock's folder removed with the lock in it is made again
+  rm -f "$T/wait-seen"
+  within 30 sh -c 'set -C; echo "1 1 elsewhere x" > "$1/lock"' sh "$l"
+  within 30 test -e "$T/wait-seen"
+  rm "$l/lock"; rmdir "$l"
+  as_al send al m3 "$T/body.md" >/dev/null
+  within 60 grep -q '"topic":"m3"' "$T/exp-wait/data.js"
+  # a state folder that's gone meanwhile still ends it
+  rm -f "$T/wait-seen"
+  within 30 sh -c 'set -C; echo "1 1 elsewhere x" > "$1/lock"' sh "$l"
+  within 30 test -e "$T/wait-seen"
+  mv "$H/.local/state/agent-mailbox" "$T/wait-state"
+  local rc=0; wait "$wp" || rc=$?
+  [ "$rc" -eq 1 ]
+}
+
+@test "--watch goes on once a dead command's lock can be removed" {
+  [ "$(id -u)" -ne 0 ] || skip "root can write anywhere"
+  gitstore dead; as_al send al m1 "$T/body.md" >/dev/null
+  as_al export "$T/exp-dead" --watch 1 >/dev/null 2>&1 3>&- &
+  local wp=$! l rc=0; BG_PIDS="$BG_PIDS $wp"
+  within 60 test -f "$T/exp-dead/status.js"
+  l=$(ls -d "$H/.local/state/agent-mailbox/locks"/*.export)
+  # (a lock that names no holder and is over a minute old is a dead command's)
+  within 30 sh -c 'set -C; : > "$1/lock" && chmod 555 "$1" && touch -t 202001010000 "$1/lock"' sh "$l"
+  within 30 grep -q '"error":"can.t remove the stale lock' "$T/exp-dead/status.js" || rc=$?
+  chmod 755 "$l"
+  [ "$rc" -eq 0 ]
+  as_al send al m2 "$T/body.md" >/dev/null
+  within 60 grep -q '"topic":"m2"' "$T/exp-dead/data.js"
+}
+
+@test "a check that fails leaves no part of what it was writing in the state folder" {
+  gitstore left; printf 'a line of the letter\n' > "$T/left-body"
+  as_al send al m1 "$T/left-body" --hold "rel/1 v1" >/dev/null
+  # (a folder where data.js goes: the last write fails, with everything else written)
+  expect 0 "^$" as_al export "$T/exp-left"
+  rm "$T/exp-left/data.js"; mkdir "$T/exp-left/data.js"
+  as_al export "$T/exp-left" --watch 60 >/dev/null 2>"$T/left.err" 3>&- &
+  local wp=$! w; BG_PIDS="$BG_PIDS $wp"
+  within 60 grep -q "can't write" "$T/left.err"
+  w=$(find "$H/.local/state/agent-mailbox" -maxdepth 1 -name "tmp.export.*")
+  # only the finished message is there, in c/, where the next check finds it
+  run find "$w" -type f -exec grep -l 'a line of the letter' {} +
+  [ "$(printf '%s\n' "$output" | grep -c "^$w/c/")" -eq 1 ]
+  [ "$(printf '%s\n' "$output" | grep -c .)" -eq 1 ]
+}
+
+@test "a check that can't fetch the store keeps what earlier ones worked out" {
+  gitstore keep; as_al send al m1 "$T/body.md" >/dev/null; as_al send al m2 "$T/body.md" >/dev/null
+  # (the store can still be asked whether it changed, so the check goes on to fetch it)
+  mkdir "$T/keep-bin"
+  cat > "$T/keep-bin/git" <<EOF
+#!/bin/sh
+[ ! -e "$T/keep-off" ] || for a; do [ "\$a" != fetch ] || { echo "fatal: made-up outage" >&2; exit 128; }; done
+exec $(command -v git) "\$@"
+EOF
+  chmod +x "$T/keep-bin/git"
+  HOME="$H" PATH="$T/keep-bin:$PATH" "$SH" "$CLI" export "$T/exp-keep" --watch 1 >/dev/null 2>&1 3>&- &
+  local wp=$! w before s="$T/exp-keep/status.js"; BG_PIDS="$BG_PIDS $wp"
+  within 60 test -f "$s"
+  w=$(find "$H/.local/state/agent-mailbox" -maxdepth 1 -name "tmp.export.*")
+  kept() { (cd "$w/c" && ls -i) | awk '{ print $1, $2 }'; }
+  before=$(kept); [ -n "$before" ]
+  : > "$T/keep-off"
+  as_al send al m3 "$T/body.md" >/dev/null
+  within 30 grep -q '"error":".*made-up outage' "$s"
+  rm "$T/keep-off"
+  within 60 grep -q '"topic":"m3"' "$T/exp-keep/data.js"
+  # the same files are still there, with the new message's beside them
+  [ "$(kept | grep -cFx "$before")" -eq "$(printf '%s\n' "$before" | grep -c .)" ]
+}
+
+@test "a data.js put together only in part never takes the last good one's place" {
+  dirstore part; as_al send al m1 "$T/body.md" --hold "rel/1 v1" >/dev/null
+  expect 0 "^$" as_al export "$T/exp-part"
+  cat "$T/exp-part/data.js" > "$T/part-good"
+  # a cat that copies only the start: of one piece, and fails, as on a full disk, or of the whole, and exits 0
+  mkdir "$T/part-bin"
+  cat > "$T/part-bin/cat" <<EOF
+#!/bin/sh
+real=$(command -v cat)
+case "\$PART:\$#:\$*" in
+  ("\$PART:1:"*"/\$PART.json") "\$real" "\$@" | head -c 9; exit 1 ;;
+  (whole:0:) "\$real" | head -c 200; exit 0 ;;
+esac
+exec "\$real" "\$@"
+EOF
+  chmod +x "$T/part-bin/cat"
+  local p
+  for p in members messages holds whole; do
+    expect 1 "can't write" env HOME="$H" PART="$p" PATH="$T/part-bin:$PATH" "$SH" "$CLI" export "$T/exp-part"
+    cmp "$T/exp-part/data.js" "$T/part-good"
+  done
+}
+
+@test "a sender whose key can't be read once, as when awk is killed, is checked again" {
+  command -v ssh-keygen >/dev/null 2>&1 && ssh-keygen -Y 2>&1 | grep -q 'ssh-keygen -Y verify' || skip "needs ssh-keygen -Y"
+  dirstore nokey; as_al send al m1 "$T/body.md" >/dev/null
+  # (killed on the first look for a key after a message's sender was read: the one for its signature)
+  mkdir "$T/nokey-bin"
+  cat > "$T/nokey-bin/awk" <<EOF
+#!/bin/sh
+case "\$2" in
+  (k=from) : > "$T/nokey-from" ;;
+  (k=key) [ ! -e "$T/nokey-from" ] || [ -e "$T/nokey-done" ] || { : > "$T/nokey-done"; kill -9 \$\$; } ;;
+esac
+exec $(command -v awk) "\$@"
+EOF
+  chmod +x "$T/nokey-bin/awk"
+  expect 0 "" env HOME="$H" PATH="$T/nokey-bin:$PATH" "$SH" "$CLI" export "$T/exp-nokey"
+  [ -e "$T/nokey-done" ]
+  grep -q '"status":"verified","key_note"' "$T/exp-nokey/data.js"
 }
 
 @test "a signature that reads bad once, as when ssh-keygen is killed, is checked again" {
