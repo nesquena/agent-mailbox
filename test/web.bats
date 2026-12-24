@@ -1150,7 +1150,8 @@ NODE
     const heights = new Map([[chainList.children[0], 950], [ctxList.children[0], 120]]);
     wireCards(heights);
     threadPane.scrollTop = 190; // after lower card vanishes, Details sits at y = 870..896 inside [128, 900]
-    ctxList.children[0].getBoundingClientRect = () => rect(820, 120);
+    ctxList.children[0].getBoundingClientRect = () => rect(770, 120);
+    summaryOf(ctxList.children[0]).getBoundingClientRect = () => rect(860, 26);
     summaryOf(ctxList.children[0]).focus();
     show([base]);
     wireCards(heights);
@@ -1163,9 +1164,10 @@ NODE
     show([base, c1]);
     heights.set(chainList.children[0], 950); heights.set(ctxList.children[0], 120);
     wireCards(heights);
-    threadPane.scrollTop = 100; // card bottom 990, Details 960..986 (below 900); make ctx card visible so seen=true
+    threadPane.scrollTop = 100; // card bottom 990, Details 960..986 (below 900); make ctx card and summary visible so held=true
     const ctxCard = ctxList.children[0];
-    ctxCard.getBoundingClientRect = () => rect(820, 120);
+    ctxCard.getBoundingClientRect = () => rect(770, 120);
+    summaryOf(ctxCard).getBoundingClientRect = () => rect(860, 26);
     summaryOf(ctxCard).focus();
     show([base]);
     wireCards(heights);
@@ -1179,7 +1181,8 @@ NODE
     heights.set(ctxList.children[1], 120);
     wireCards(heights);
     threadPane.scrollTop = 1180; // ctx0 Details at 140 + 160 + 950 - 30 - 1180 = 40..66 (above 128)
-    ctxList.children[1].getBoundingClientRect = () => rect(820, 120);
+    ctxList.children[1].getBoundingClientRect = () => rect(770, 120);
+    summaryOf(ctxList.children[1]).getBoundingClientRect = () => rect(860, 26);
     summaryOf(ctxList.children[1]).focus();
     show([base, c2]); // lower card c1 (children[1]) leaves -> focus moves up to tall c2 (children[0]) Details at 40..66
     assert(doc.activeElement === summaryOf(ctxList.children[0]), "case 3: focus should land on tall context card Details");
@@ -1374,6 +1377,79 @@ NODE
     app.applyData({ format: 1, seq: 2, days: 30, store, members: [], messages: msgs.filter(m => m.id !== dropId), holds: [] });
     assert(doc.activeElement === row19Btn, "focus should move to surviving neighbor row 19");
     assert(feedPane.scrollTop === 100, "off-screen focused row leaving must not scroll the view, got " + feedPane.scrollTop);
+    assert(ops.forbidden.length === 0, "forbidden DOM ops: " + ops.forbidden.join(", "));
+  '
+}
+
+@test "focus leaving onto a tall card follows the three-row visibility rule" {
+  run_web_js '
+    const assert = (c, msg) => { if (!c) throw new Error(msg); };
+    ctx.window.innerWidth = 1440;
+    ctx.window.innerHeight = 900;
+    ctx.window.matchMedia = () => ({ matches: true });
+    const rect = (top, h) => ({ top, bottom: top + h, height: h });
+    const store = { address: "https://example.invalid/s.git", adapter: "git", root: "mailbox", branch: "main", title: "Rule3", require_signatures: false, history: "full" };
+    const feedPane = doc.getElementById("feed-pane");
+    const feedHead = doc.getElementById("feed-head");
+    const sideCol = doc.getElementById("side-col");
+    const threadPane = doc.getElementById("thread-pane");
+    const threadHead = doc.getElementById("thread-head");
+    const chainList = doc.getElementById("thread-chain-list");
+    const ctxList = doc.getElementById("thread-ctx-list");
+    const summaryOf = (card) => card.children[1].lastChild.children[0];
+    feedPane.getBoundingClientRect = () => rect(60, 840);
+    feedHead.offsetHeight = 40; feedHead.getBoundingClientRect = () => rect(60, 40);
+    sideCol.getBoundingClientRect = () => rect(60, 840);
+    threadPane.getBoundingClientRect = () => rect(60, 840);
+    threadHead.offsetHeight = 68; threadHead.getBoundingClientRect = () => rect(60, 68);
+    let seq = 1;
+    const mk = (i) => {
+      const ts = new Date(Date.parse("2026-12-20T00:00:00Z") + i * 60000).toISOString().replace(/\.\d{3}Z$/, "Z");
+      const file = ts.replace(/[-:]/g, "") + "-al-r-" + i + ".md";
+      return { state: "unread", id: "inbox/bo/" + file, file, inbox: "bo", from: "al", to: "bo", topic: "R" + i, context: "alpha", sent: ts, in_reply_to: "none", needs: "none", status: "verified", body: "line\n".repeat(150) };
+    };
+    const show = (ms) => app.applyData({ format: 1, seq: seq++, days: 30, store, members: [], messages: ms, holds: [] });
+    const base = mk(1), cNew = mk(2), cOld = mk(3); // newest-first ctxList: [cOld (0), cNew (1)]
+    const setup = (scrollTop) => {
+      threadPane.scrollTop = 0;
+      show([base, cNew, cOld]);
+      app.openThread(base.id, base.id, "feed", false);
+      const cards = [
+        { c: chainList.children[0], start: 140, h: 160 },
+        { c: ctxList.children[0], start: 300, h: 2000 },
+        { c: ctxList.children[1], start: 2300, h: 1200 }
+      ];
+      for (const x of cards) {
+        if (!x.c._cw) { x.c._cw = true; Object.defineProperty(x.c, "isConnected", { get() { return chainList.children.includes(x.c) || ctxList.children.includes(x.c); } }); }
+        x.c.getBoundingClientRect = () => rect(x.start - threadPane.scrollTop, x.h);
+        summaryOf(x.c).getBoundingClientRect = () => rect(x.start + x.h - 30 - threadPane.scrollTop, 26);
+      }
+      threadPane.scrollTop = scrollTop;
+      summaryOf(ctxList.children[1]).focus();
+    };
+    const dropLower = () => show([base, cOld]); // drops cNew (children[1]), leaving tall cOld (children[0])
+
+    // Row 1: focused control on screen -> new control on screen with minimal move (Details at 2270..2296 -> top 128 -> scrollTop 2142)
+    setup(2600);
+    assert(summaryOf(ctxList.children[1]).getBoundingClientRect().bottom <= 900, "row 1 precondition: control on screen");
+    dropLower();
+    assert(doc.activeElement === summaryOf(ctxList.children[0]), "row 1: focus on surviving tall card Details");
+    assert(threadPane.scrollTop === 2142, "row 1: should scroll minimally to Details (2142), got " + threadPane.scrollTop);
+
+    // Row 2: part of card on screen, focused control off screen below -> next tall card shows from its start (top 128 -> scrollTop 172)
+    setup(2000);
+    const lc = ctxList.children[1].getBoundingClientRect(), ls = summaryOf(ctxList.children[1]).getBoundingClientRect();
+    assert(lc.top < 900 && lc.bottom > 128 && ls.top >= 900, "row 2 precondition: card visible, control off screen");
+    dropLower();
+    assert(doc.activeElement === summaryOf(ctxList.children[0]), "row 2: focus on surviving tall card Details");
+    assert(threadPane.scrollTop === 172, "row 2: should show tall next card from its start (172), got " + threadPane.scrollTop);
+
+    // Row 3: neither card nor control on screen -> view does not move
+    setup(300);
+    assert(ctxList.children[1].getBoundingClientRect().top >= 900, "row 3 precondition: leaving card off screen");
+    dropLower();
+    assert(doc.activeElement === summaryOf(ctxList.children[0]), "row 3: focus on surviving tall card Details");
+    assert(threadPane.scrollTop === 300, "row 3: view must not move (300), got " + threadPane.scrollTop);
     assert(ops.forbidden.length === 0, "forbidden DOM ops: " + ops.forbidden.join(", "));
   '
 }

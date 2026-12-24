@@ -664,7 +664,7 @@ time { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: 
       function left(p) { var rows = rowsOf(p.id); return p.near.find(function (r) { return rows.indexOf(r) >= 0; }) || null; }
       function shown(id, node) { var v = viewOf(id), r = v && node.getBoundingClientRect(); return !r || (r.bottom > v.top && r.top < v.bottom); }
       if (was) ids.forEach(function (id) { at = at || spot(id, was); });
-      var seen = at && shown(at.id, at.row), kind = state.triggerKind === "req" ? "req" : "msg";
+      var seen = at && shown(at.id, at.row), held = seen && shown(at.id, was), kind = state.triggerKind === "req" ? "req" : "msg";
       var from = kind === "req" ? reqBtnMap.get(state.triggerId) : feedRowMap.get(state.triggerId), back = from && spot(kind === "req" ? "req-list" : "feed-list", from.el);
       // Where the whole page scrolls with several columns on it, only one can stay put: the open thread, else the feed.
       var own = isShell() || isMobile(), places = [];
@@ -693,7 +693,7 @@ time { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: 
       var target = focusTarget(toId, next);
       target.focus({ preventScroll: true });
       var v = seen && viewOf(toId), r = v && next.getBoundingClientRect();
-      if (r && r.bottom - r.top > v.bottom - v.top) r = target.getBoundingClientRect();
+      if (r && held && r.bottom - r.top > v.bottom - v.top) r = target.getBoundingClientRect();
       if (r) v.sc.scrollTop += Math.min(Math.max(0, r.bottom - v.bottom), r.top - v.top);
     } finally {
       inRefresh = false;
