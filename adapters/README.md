@@ -61,7 +61,7 @@ commands. On an adapter that sets `AD_IN_PLACE`, they ignore `INT`, `TERM` and `
 
 **Limits.** The contract is file-shaped, which fits stores you can mirror. A service with millions of messages would
 want a query interface instead (list an inbox, fetch one message) rather than a full mirror. That's a protocol
-version 2 question, tracked in [#94](https://github.com/nesquena/agent-mailbox/issues/94).
+version 2 question, tracked in [#93](https://github.com/nesquena/agent-mailbox/issues/93).
 
 ## Writing a new adapter
 1. Copy `dir.sh` as a starting point, and implement the eight functions (`ad_unlock` is a no-op for an adapter
