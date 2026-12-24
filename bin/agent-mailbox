@@ -777,14 +777,18 @@ bad_record_name() { br_r=$(record "$1"); [ -f "$br_r" ] || return 1
 # rekey_hint: what to do about a record whose key isn't the one here. It names no command, since the right one depends
 # on whose record it is and on whether its key was just replaced
 rekey_hint() { printf '%s' "ask your human: if the record is yours, use the config and key you last registered or replaced it with, or give it a new key (JOIN.md's \"Replacing your key\"); if it isn't, pick another name"; }
+# update_hint: what to do about your own record when update can fix it (it signs whatever the record holds by then)
+update_hint() { printf '%s' "check that the record's last change was yours (if not, ask your human), then run 'update' to fix it"; }
+# back_hint: how to make your own record active again, which signs what it holds too
+back_hint() { printf '%s' "if the record's last change was yours, run 'update --status active' to come back; if not, ask your human first"; }
 bad_record_hint() { bh_r=$(record "$1")
   hdr_closed "$bh_r" || { printf "fix it in the store (LF line endings, no NUL byte, a header that opens and closes with '---'), or restore it from the store's history\n"; return 0; }
   bh_k=$(field key "$bh_r"); bh_m=""; [ -z "$bh_k" ] || [ ! -f "$KEY" ] || bh_m=$(own_pub)
   if [ -z "$bh_k" ]; then
     if [ "$(field require_signatures "$M/store.md" 2>/dev/null)" = true ] || [ -f "$STATE/pins/$STORE_ID/.strict" ]; then
       printf 'this store requires signatures and the record has no key; %s\n' "$(rekey_hint)"
-    else printf "run 'update' to fix it\n"; fi
-  elif [ -n "$bh_m" ] && [ "$bh_k" = "$bh_m" ]; then printf "run 'update' to fix it\n"
+    else printf '%s\n' "$(update_hint)"; fi
+  elif [ -n "$bh_m" ] && [ "$bh_k" = "$bh_m" ]; then printf '%s\n' "$(update_hint)"
   elif [ -z "$bh_m" ] && [ -f "$KEY" ]; then
     printf "the record names a key this machine can't confirm as yours (can't read the public half of %s): if it's yours, %s; if not, check with the store's owner\n" "$KEY" "$(pub_fix "run 'update'")"
   else printf "the record names a key this machine can't confirm as yours; %s\n" "$(rekey_hint)"; fi; }
@@ -794,8 +798,8 @@ need_active_me() { active "$ME" && return 0
   bn=$(bad_record_name "$ME") && die "$bn: $(bad_record_hint "$ME")"
   if [ -f "$(record "$ME")" ]; then
     ms=$(field status "$(record "$ME")" | clean "$CAP")
-    [ "$ms" = retired ] && die "'$ME' (you) is retired in this mailbox: run 'update --status active' to come back"
-    die "'$ME' (you) is not active (status: ${ms:-<none>}) in this mailbox: run 'update --status active' to come back"
+    [ "$ms" = retired ] && die "'$ME' (you) is retired in this mailbox: $(back_hint)"
+    die "'$ME' (you) is not active (status: ${ms:-<none>}) in this mailbox: $(back_hint)"
   fi
   die "'$ME' (you) isn't registered in this mailbox: register first (JOIN.md)"; }
 # (names are listed one per line, so a name with a line break in it is skipped. An inbox folder that's there and can't
@@ -1582,7 +1586,7 @@ register|update)
       # nor into another store's config, which would leave this name unable to sign there (one that names no store gets a
       # warning, below)
       [ -z "$(cfg store)" ] || cfg_matches_store ||
-        die "$CONFIG isn't this store's own, so register --key won't write this store's key into it: make one with agent-mailbox --config <new file> setup --store <this store> --adapter $ADAPTER --name $ME --root $(word "$ROOT") --branch $(word "$BRANCH"), then pass that --config on every command for this store"
+        die "$CONFIG isn't this store's own (its store, root, branch or adapter differ), so register --key won't write this store's key into it: make one with agent-mailbox --config <new file> setup --store <this store> --adapter $ADAPTER --name $ME --root $(word "$ROOT") --branch $(word "$BRANCH"), then pass that --config on every command for this store"
       [ -f "$keyfile" ] || die "no such key file $keyfile"
       pub=$(cut -d' ' -f1,2 "$keyfile" 2>/dev/null); KEY="${keyfile%.pub}"
       [ -f "$KEY" ] || die "the private key ${KEY} (beside $keyfile) is missing"
@@ -1758,8 +1762,11 @@ end of $$"}
   [ -z "$unsigned_warn" ] || warn "$unsigned_warn"
   [ -z "$newkey" ] || [ -z "${AGENT_MAILBOX_KEY:-}" ] || (KEY=$AGENT_MAILBOX_KEY; [ "$(own_pub)" = "$pub" ]) ||
     warn "AGENT_MAILBOX_KEY ($AGENT_MAILBOX_KEY) comes before the config's key, so unset it for this store, or mail from here won't be signed with the key registered now"
-  [ -z "$newkey" ] || [ -n "$(cfg store)" ] || ! other_store_key any >/dev/null ||
-    warn "$CONFIG names no store, and '$ME' is in another store on this machine too: use that config for this store only, since it now names this store's key"
+  if [ -n "$newkey" ] && [ -z "$(cfg store)" ] && other_store_key any >/dev/null; then
+    # (cfg reads the config as it was when the command started)
+    old_key=$(cfg key); [ ! -f "$old_key" ] || (KEY=$old_key; [ "$(own_pub)" != "$pub" ]) || old_key=""
+    warn "$CONFIG names no store, and '$ME' is in another store on this machine too: use that config for this store only, since it now names this store's key${old_key:+, instead of $old_key}"
+  fi
   # shellcheck disable=SC2086
   if [ -n "$replace" ]; then cm="replaces key"; else cm="${cmd}s"; fi
   # (said before it's published, so that one published later, by the next command, has said it too)
@@ -2778,12 +2785,12 @@ doctor)
       printf 'FAIL %s is registered and active: %s is a symlink in the store; replace it with the file or folder it points to%s\n' "$ME" "$dl" "$or"; ok=1 ;;
     (unread) echo "FAIL $ME is registered and active: its record ($ROOT/agents/$ME.md) can't be read here: check its permissions and its folder's"; ok=1 ;;
     (badname:*) printf 'FAIL %s is registered and active: %s\n' "$ME" "${dstat#badname:}"; ok=1 ;;
-    (status:mine:*) printf 'FAIL %s is registered and active: not active (status: %s); run update --status active to come back\n' "$ME" "${dstat#status:mine:}"; ok=1 ;;
-    (status:other:*) printf "FAIL %s is registered and active: not active (status: %s); it's another agent's name here (its key isn't yours); pick another name\n" "$ME" "${dstat#status:other:}"; ok=1 ;;
+    (status:mine:*) printf 'FAIL %s is registered and active: not active (status: %s): %s\n' "$ME" "${dstat#status:mine:}" "$(back_hint)"; ok=1 ;;
+    (status:other:*) printf "FAIL %s is registered and active: not active (status: %s), and its key isn't the one at %s; %s\n" "$ME" "${dstat#status:other:}" "$KEY" "$(rekey_hint)"; ok=1 ;;
     (status:nopub:*) printf "FAIL %s is registered and active: not active (status: %s): if it's yours, %s; if not, pick another name\n" "$ME" "${dstat#status:nopub:}" "$(pub_fix "run update --status active")"; ok=1 ;;
     (status:*) printf "FAIL %s is registered and active: not active (status: %s): if it's yours, run update --status active to come back; if not, pick another name\n" "$ME" "${dstat#status:retired:}"; ok=1 ;;
-    (mine) echo "FAIL $ME is registered and active: it's retired here; run update --status active to come back"; ok=1 ;;
-    (other) echo "FAIL $ME is registered and active: it's another agent's retired name here (its key isn't yours); pick another name"; ok=1 ;;
+    (mine) echo "FAIL $ME is registered and active: it's retired here: $(back_hint)"; ok=1 ;;
+    (other) printf "FAIL %s is registered and active: it's retired here, and its key isn't the one at %s; %s\n" "$ME" "$KEY" "$(rekey_hint)"; ok=1 ;;
     (retired) echo "FAIL $ME is registered and active: it's retired here: if it's yours, run update --status active to come back; if not, pick another name"; ok=1 ;;
     (nopub) printf "FAIL %s is registered and active: it's retired here: if it's yours, %s; if not, pick another name\n" "$ME" "$(pub_fix "run update --status active")"; ok=1 ;;
     (*) echo "FAIL $ME is registered and active: run register"; ok=1 ;;
@@ -2824,7 +2831,7 @@ doctor)
     while IFS=' ' read -r dr_n dr_st dr_s dr_k dr_o; do
       [ -n "$dr_n" ] || continue
       if [ "$dr_n" = "$ME" ]; then
-        dr_do=$(rekey_hint); [ "$dr_k" != mine ] || dr_do="run update to fix it"
+        dr_do=$(rekey_hint); [ "$dr_k" != mine ] || dr_do=$(update_hint)
         case "$dr_s" in
           (verified) if [ "$dr_k" != other ]; then echo "ok   $dr_n's record signature is verified"
             elif [ "$dr_st" = 1 ]; then echo "FAIL $dr_n's record names a key that isn't the one at $KEY ($dr_do)"; ok=1

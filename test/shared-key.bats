@@ -265,9 +265,9 @@ setup_file() {
   have_ssh || skip "ssh-keygen -Y unavailable"
   local ad
   for ad in dir git; do
-    local sa="$T/oc-$ad-a.git" sb="$T/oc-$ad-b.git" ca="$T/oc-$ad-a.cfg" cb="$T/oc-$ad-b.cfg" ce="$T/oc-$ad-e.cfg" a="gina-$ad" kd
+    local sa="$T/oc-$ad-a.git" sb="$T/oc-$ad-b.git" sc="$T/oc-$ad-c.git" ca="$T/oc-$ad-a.cfg" cb="$T/oc-$ad-b.cfg" ce="$T/oc-$ad-e.cfg" a="gina-$ad" kd
     kd="$T/home-$a/.config/agent-mailbox/keys"
-    make_store "$sa" "$ad"; make_store "$sb" "$ad"
+    make_store "$sa" "$ad"; make_store "$sb" "$ad"; make_store "$sc" "$ad"
     asc "$a" "$ca" setup --store "$sa" --adapter "$ad" --name "$a" >/dev/null
     asc "$a" "$ca" init --require-signatures >/dev/null
     asc "$a" "$ca" register --kind t --about a >/dev/null
@@ -285,10 +285,18 @@ setup_file() {
     [ "$status" = 1 ] || fails "exit $status ($ad)" "$output"
     hasf "agent-mailbox --config <new file> setup --store <this store> --adapter $ad --name $a --root mailbox --branch main"
     cmp "$T/oc-$ad-a.before" "$ca"
+    # nor does a config where only the adapter differs, the one in use coming from the environment, and it says so
+    if [ "$ad" = dir ]; then
+      printf 'store = %s\nname = %s\n' "$sb" "$a" > "$ce"
+      run env HOME="$T/home-$a" AGENT_MAILBOX_ADAPTER=dir "$SH" "$CLI" --config "$ce" register --replace --key "$kd/${a}_b.pub"
+      [ "$status" = 1 ] || fails "exit $status with only the adapter differing" "$output"
+      hasf "isn't this store's own (its store, root, branch or adapter differ)"
+    fi
     asc "$a" "$cb" setup --store "$sb" --adapter "$ad" --name "$a" --root mailbox --branch main >/dev/null
     run env HOME="$T/home-$a" AGENT_MAILBOX_KEY="$kd/$a" "$SH" "$CLI" --config "$cb" register --replace --key "$kd/${a}_b.pub"
     [ "$status" = 0 ] || fails "exit $status with its own config ($ad)" "$output"
     hasf "AGENT_MAILBOX_KEY ($kd/$a) comes before the config's key, so unset it for this store"
+    lacks "names no store"
     # both stores still take signed mail
     printf 'hi\n' > "$T/oc-body.md"
     asc "$a" "$ca" send "$a" t1 "$T/oc-body.md" >/dev/null
@@ -297,16 +305,31 @@ setup_file() {
     [ "$status" = 0 ] || fails "doctor exit $status ($ad)" "$output"
     lacks "already pinned"
     # a config that names no store is fine for a name in one store, and gets a warning for a name in two
+    # that names the key it replaced; AGENT_MAILBOX_KEY naming the new key itself gets none
     local n
     for n in "h$a" "$a"; do
-      printf 'name = %s\n' "$n" > "$ce"
+      printf 'name = %s\nkey = %s\n' "$n" "$kd/$a" > "$ce"
       ssh-keygen -q -t ed25519 -N '' -f "$kd/${n}_e"
       [ "$n" = "$a" ] && set -- --replace || set -- --kind t --about h
-      run env HOME="$T/home-$a" AGENT_MAILBOX_STORE="$sb" AGENT_MAILBOX_ADAPTER="$ad" "$SH" "$CLI" --config "$ce" register "$@" --key "$kd/${n}_e.pub"
+      run env HOME="$T/home-$a" AGENT_MAILBOX_STORE="$sb" AGENT_MAILBOX_ADAPTER="$ad" AGENT_MAILBOX_KEY="$kd/${n}_e" \
+        "$SH" "$CLI" --config "$ce" register "$@" --key "$kd/${n}_e.pub"
       [ "$status" = 0 ] || fails "exit $status for $n with no store in the config ($ad)" "$output"
       if [ "$n" = "$a" ]; then hasf "$ce names no store, and '$a' is in another store on this machine too"
-      else lacks "names no store|comes before the config's key"; fi
+        hasf "it now names this store's key, instead of $kd/$a"
+      else lacks "names no store"; fi
+      lacks "comes before the config's key"
     done
+    # run again with the key the config names by now, spelled another way there, it has replaced none
+    ln -s "$kd" "$T/oc-$ad-keys"; printf 'name = %s\nkey = %s\n' "$a" "$T/oc-$ad-keys/${a}_e" > "$ce"
+    run env HOME="$T/home-$a" AGENT_MAILBOX_STORE="$sb" AGENT_MAILBOX_ADAPTER="$ad" "$SH" "$CLI" --config "$ce" register --replace --key "$kd/${a}_e.pub"
+    [ "$status" = 0 ] || fails "exit $status with the same key again ($ad)" "$output"
+    hasf "$ce names no store"
+    lacks "instead of"
+    # neither warning comes when no key goes into the config
+    set -- env HOME="$T/home-$a" AGENT_MAILBOX_STORE="$sc" AGENT_MAILBOX_ADAPTER="$ad" AGENT_MAILBOX_KEY="$kd/$a" "$SH" "$CLI" --config "$ce"
+    "$@" init >/dev/null
+    expect 0 "^register: $a \(active\)" "$@" register --kind t --about c --no-key
+    lacks "names no store|comes before the config's key"
   done
 }
 
