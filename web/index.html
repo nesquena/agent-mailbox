@@ -190,6 +190,7 @@ time { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: 
   body { display: flex; flex-direction: column; overflow: hidden; }
   .workspace { flex: 1 1 auto; min-height: 0; align-items: stretch; }
   .pane, .side-col { overflow-y: auto; overscroll-behavior: contain; }
+  .alert-banner { flex: none; max-height: 30vh; overflow-y: auto; }
 }
 @media (min-width: 960px) and (max-width: 1199px) {
   :root { --feed-w: 19rem; --side-w: 16.5rem; --gutter: 1.125rem; }
@@ -354,13 +355,13 @@ time { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: 
     function push(map, k, v) { if (!k) return; var a = map.get(k); if (a) a.push(v); else map.set(k, [v]); }
     // in_reply_to is a file name, and two notes can share one, each in its own inbox (sent to several agents in one second),
     // with maybe only one of them here. So nothing is guessed: a message joins the note by that name in its sender's own
-    // inbox, or the one its sender sent to the same agent. Any other is listed with the context, not in the conversation.
+    // inbox (from somebody else), or the one its sender sent to the same agent. Any other is listed with the context, not in the conversation.
     function parentOf(m) {
       var ref = normReplyRef(m.in_reply_to), from = str(m.from);
       if (!ref) return null;
       if (byId.has(ref)) return byId.get(ref);
       if (!from) return null;
-      return (byFile.get(ref) || []).find(function (x) { return str(x.inbox) === from || (str(x.from) === from && str(x.inbox) === str(m.inbox)); }) || null;
+      return (byFile.get(ref) || []).find(function (x) { return str(x.from) === from ? str(x.inbox) === str(m.inbox) : str(x.inbox) === from; }) || null;
     }
     // Replies to a message that isn't here belong together only when they're between the same two agents.
     function orphanKey(m) { var ref = normReplyRef(m.in_reply_to); return ref && JSON.stringify([ref].concat([str(m.from), str(m.inbox)].sort())); }
@@ -384,12 +385,12 @@ time { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: 
     // A message that answers one of these, or is answered by one, but isn't surely part of the conversation is listed below it,
     // also when its context is another.
     var names = new Set(), refs = new Set();
-    chain.forEach(function (x) { names.add(str(x.file)); names.add(msgKey(x)); refs.add(normReplyRef(x.in_reply_to)); });
+    chain.forEach(function (x) { names.add(str(x.file)); refs.add(normReplyRef(x.in_reply_to)); });
     names.delete(""); refs.delete("");
     var ctx = str(target.context) || "general", base = alreadySorted ? all : sortMessages(all);
     return { chain: ck.map(function (x) { return x.m; }), sameContext: base.filter(function (x) { 
       if (seen.has(msgKey(x))) return false;
-      return (str(x.context) || "general") === ctx || names.has(normReplyRef(x.in_reply_to)) || refs.has(str(x.file)) || refs.has(msgKey(x));
+      return (str(x.context) || "general") === ctx || names.has(normReplyRef(x.in_reply_to)) || refs.has(str(x.file));
     }) };
   }
 
@@ -625,7 +626,7 @@ time { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: 
     }
     // Keyboard focus was on a row that left: go on from the row now in its place.
     var next = at < 0 ? null : container.children[Math.min(at, container.children.length - 1)];
-    if (next) (next.tagName === "BUTTON" ? next : next.children[1]).focus();
+    if (next) (next.tagName === "BUTTON" ? next : next.children[1]).focus({ preventScroll: true });
   }
   // Run fn (a re-render) and keep the first element in view where the reader has it, also in browsers that don't do that themselves.
   function holdPlace(map, sc, edge, fn) {
@@ -648,6 +649,11 @@ time { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: 
     var shell = isShell(), sc = shell ? $("thread-pane") : document.scrollingElement, head = $("thread-head");
     if (!state.openId || !sc) { renderThread(true); return; }
     holdPlace(new Map(Array.from(chainCardMap).concat(Array.from(ctxCardMap).map(function (x) { return ["+" + x[0], x[1]]; }))), sc, head.getBoundingClientRect().bottom, function () { renderThread(true); });
+  }
+  function refreshSide(fn) {
+    var shell = isShell(), sc = shell ? $("side-col") : isMobile() ? document.scrollingElement : null, rows = [];
+    ["req-list", "hold-list", "member-list"].forEach(function (id) { Array.from($(id).children).forEach(function (n) { rows.push({ el: n }); }); });
+    holdPlace(rows, sc, shell ? sc.getBoundingClientRect().top : state.stickyH, fn);
   }
   function clearEmpty(list) { if (list.children.length === 1 && list.children[0].className === "empty-state") list.replaceChildren(); }
   function announce(msg) {
@@ -843,6 +849,7 @@ time { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: 
     var req = state.triggerKind === "req" && reqBtnMap.get(state.triggerId), target = req ? req.el : feedBtn(state.triggerId);
     if (state.triggerKind === "req" && isMobile()) setTab(state.triggerTab || "side");
     (target || $(isMobile() ? "tab-feed" : "feed-pane")).focus();
+    return target;
   }
   function openThread(id, triggerId, triggerKind, moveFocus, returnTab) {
     if (!state.openId) state.returnY = typeof window.scrollY === "number" ? window.scrollY : null;
@@ -856,8 +863,12 @@ time { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: 
     var row = feedBtn(state.openId);
     state.openId = "";
     keepInPlace(row, function () { renderFeed(); renderThread(false); });
-    restoreFocus();
-    if (isMobile() && state.returnY !== null && window.scrollTo) window.scrollTo(0, state.returnY);
+    var target = restoreFocus();
+    if (!isMobile() || state.returnY === null || !window.scrollTo) return;
+    window.scrollTo(0, state.returnY);
+    // Mail that came meanwhile can have moved the message away from there.
+    var r = target && target.getBoundingClientRect();
+    if (r && (r.bottom <= state.stickyH || r.top >= window.innerHeight)) target.scrollIntoView({ block: "center" });
   }
   function applyStatus(status, loadErr) {
     if (status !== undefined) state.status = status;
@@ -879,7 +890,7 @@ time { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: 
     state.sorted = sortMessages(data.messages); state.reqs = openRequests(state.sorted, true);
     state.shownSeq = data.seq;
     state.loadErr = isObj(state.status) && data.seq < state.status.seq ? "The last check found newer messages than these; loading them." : "";
-    renderHeader(); refreshFeed(); refreshThread(); renderSide(); updateFreshness(newCount);
+    renderHeader(); refreshFeed(); refreshThread(); refreshSide(renderSide); updateFreshness(newCount);
     return true;
   }
   function loadScript(file, cbName, done) {
@@ -929,7 +940,7 @@ time { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: 
   function tick() {
     var minute = Math.floor(Date.now() / 60000);
     updateFreshness(0);
-    if (minute !== state.minute && state.data) { refreshFeed(); refreshThread(); renderRequests(); }
+    if (minute !== state.minute && state.data) { refreshFeed(); refreshThread(); refreshSide(renderRequests); }
     state.minute = minute;
   }
   function init() {

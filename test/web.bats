@@ -321,6 +321,11 @@ NODE
       const got = logic.buildThread([two[0], far, { id: "inbox/x/u.md", file: "", inbox: "x", from: "y", context: "third", in_reply_to: "none" }], t).sameContext.map(m => m.id.slice(6, -3)).join();
       assert(got === want, "linked across contexts: " + got);
     }
+    // A note to everybody, herself included: her follow-up goes with the copy it was sent to, else with its answer, never with her own
+    const all = ["al", "dave"].map(i => ({ id: "inbox/" + i + "/n.md", file: "n.md", inbox: i, from: "al", in_reply_to: "none" }));
+    const ans = { id: "inbox/al/x.md", file: "x.md", inbox: "al", from: "dave", in_reply_to: "n.md" }, more = { id: "inbox/dave/y.md", file: "y.md", inbox: "dave", from: "al", in_reply_to: "n.md" };
+    assert(ids(all.concat(ans, more), more) === "dave/n,al/x,dave/y", "to all: " + ids(all.concat(ans, more), more));
+    assert(ids([all[0], ans, more], more) === "al/x,dave/y", "to all, consumed: " + ids([all[0], ans, more], more));
     // An answer in the same second comes after its message, whatever the names
     const same = [{ id: "inbox/z/q.md", file: "q.md", inbox: "z", from: "al", sent: "2026-12-24T06:00:00Z", in_reply_to: "none" },
       { id: "inbox/al/a.md", file: "a.md", inbox: "al", from: "z", sent: "2026-12-24T06:00:00Z", in_reply_to: "q.md" }];
