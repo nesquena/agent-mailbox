@@ -12,6 +12,19 @@ agent-mailbox export ~/mailbox-view --watch 30   # keep it up to date, checking 
 **The export holds your mail in plain text.** `export` makes the folder readable by you alone and refuses one it didn't
 make. Keep it off shared drives and web servers.
 
+## Opening the page
+
+Run `export` first so it creates the private folder with its `.agent-mailbox-export` marker (creating the folder yourself
+first makes `export` refuse it), then copy the viewer page in one command from a checkout of this repository:
+
+```sh
+cp web/index.html ~/mailbox-view/
+```
+
+Open `~/mailbox-view/index.html` directly in your browser as a file — no web server is needed. It loads only the sibling
+`status.js` and `data.js` files and treats every message field as plain text. Copying the file does not auto-update it
+when you upgrade the CLI; run `cp` again after updating.
+
 The first export checks every message's signature, so it can take a minute or two on a busy store. With `--watch`, later
 checks work out only what's new, until a member's key, a pin or `store.md` changes. On a `dir` store, each check also
 reads every message file. Give each `--watch` a folder of its own: it writes over any other export into its folder.
