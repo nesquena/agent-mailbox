@@ -585,7 +585,7 @@ EOF
   "
 }
 
-@test "a dir store that changes while it's read is exported, and read again at the next check" {
+@test "a dir store that changes while it's read is exported" {
   dirstore busy; as_al send al m1 "$T/body.md" >/dev/null
   # new mail comes each time a signature or header is read, as on a busy store
   mkdir -p "$T/busy-bin"
@@ -601,6 +601,32 @@ EOF
   load_export "$T/exp-busy/data.js" "$T/exp-busy/status.js" "
     if (!data.messages.some(m => m.topic === 'm1')) throw new Error('missing m1');
   "
+}
+
+@test "--watch puts its own data.js back when another export wrote into its folder" {
+  dirstore own; as_al send al m1 "$T/body.md" >/dev/null
+  as_al export "$T/exp-own" --watch 1 >/dev/null 2>&1 3>&- &
+  local wp=$! s d; BG_PIDS="$BG_PIDS $wp"
+  within 60 test -f "$T/exp-own/status.js"
+  expect 0 "^$" as_al export "$T/exp-own" --days 30
+  within 60 grep -q '"days":7,' "$T/exp-own/data.js"
+  within 60 grep -q '"seq":3,.*"interval":1' "$T/exp-own/status.js"
+  [ "$(head -c 60 "$T/exp-own/data.js" | sed 's/.*"seq":\([0-9]*\),.*/\1/')" -eq 3 ]
+}
+
+@test "a signature that reads bad once, as when ssh-keygen is killed, is checked again" {
+  command -v ssh-keygen >/dev/null 2>&1 && ssh-keygen -Y 2>&1 | grep -q 'ssh-keygen -Y verify' || skip "needs ssh-keygen -Y"
+  dirstore again; as_al send al m1 "$T/body.md" >/dev/null
+  mkdir -p "$T/again-bin"
+  cat > "$T/again-bin/ssh-keygen" <<EOF
+#!/bin/sh
+case "\$*" in (*"-Y verify -f"*) [ -e "$T/again-done" ] || { : > "$T/again-done"; kill -9 \$\$; } ;; esac
+exec $(command -v ssh-keygen) "\$@"
+EOF
+  chmod +x "$T/again-bin/ssh-keygen"
+  expect 0 "" env HOME="$H" PATH="$T/again-bin:$PATH" "$SH" "$CLI" export "$T/exp-again"
+  [ -e "$T/again-done" ]
+  grep -q '"status":"verified","key_note"' "$T/exp-again/data.js"
 }
 
 @test "--watch needs a number, and writes data.js again when it's gone" {

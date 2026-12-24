@@ -2543,7 +2543,7 @@ export)
   ex_status() { es_err="null"; [ -z "${3:-}" ] || es_err=$(js "$3") || return 1
     printf 'window.__agentMailboxStatus({"format":1,"seq":%s,"checked_at":"%s","interval":%s,"error":%s});\n' \
       "$1" "$2" "${wsec:-null}" "$es_err" | ex_put "$ex_dir/status.js"; }
-  ex_addr=$(ex_redact "$STORE") ex_hr=$(no_dots "$ROOT") ex_hre='^(hold|release):' good="" seq=0 last_tip="" last_ok=""
+  ex_addr=$(ex_redact "$STORE") ex_hr=$(no_dots "$ROOT") ex_hre='^(hold|release):' good="" seq=0 last_tip="" last_ok="" last_sum=""
   # (seq goes on from the data.js in the folder, whichever export wrote it, so a page that's open sees it go up)
   ex_seq() { [ -L "$ex_dir/data.js" ] || [ ! -f "$ex_dir/data.js" ] || xs=$(dd if="$ex_dir/data.js" bs=100 count=1 2>/dev/null | LC_ALL=C tr '\n' ' ' |
       LC_ALL=C sed -n 's/^window.__agentMailboxData({"format":1,"seq":\([1-9][0-9]*\),.*/\1/p')
@@ -2607,8 +2607,8 @@ export)
             msent=$(field sent "$tmpd/m")
             if sent_ok "$msent" && awk -v a="$msent" -v b="$cut_iso" 'BEGIN { exit !(a < b) }'; then continue; fi
             v=$(verify_file "$tmpd/m" "$inb") && [ -n "$v" ] || exit 1
-            # (asked again, as holds does: an ssh-keygen that was killed says no more than bad)
-            [ "$v" != bad ] || { v=$(verify_file "$tmpd/m" "$inb") && [ -n "$v" ]; } || exit 1
+            # (asked again, as holds does: a tool that was killed on the way says no more than bad or nokey)
+            case "$v" in (bad|nokey) false ;; esac || { v=$(verify_file "$tmpd/m" "$inb") && [ -n "$v" ]; } || exit 1
             kn=""; if [ "$v" = changed ]; then kn=$(key_note "$tmpd/m") && [ -n "$kn" ] || exit 1; fi
             ex_rec_json msg "$tmpd/m" "$inb" "$fn" "$v" "$kn" > "$tmpd/j" && ex_whole "$tmpd/j" &&
               mkdir -p "$tmpd/c/${ck%/*}" && mv -f "$tmpd/j" "$tmpd/c/$ck" || die "can't write $tmpd"
@@ -2634,11 +2634,13 @@ export)
       [ "$atip" = "$tip" ] && ex_reg "$M" | cmp -s - "$tmpd/c.reg" || tip=-
       ja=$(js "$ex_addr") && jd=$(js "$ADAPTER") && jr=$(js "$ROOT") && jb=$(js "$BRANCH") && jt=$(js "$(field title "$M/store.md" 2>/dev/null)") ||
         die "can't write $ex_dir/data.js"
-      { printf 'window.__agentMailboxData({"format":1,"seq":%s,"store":{"address":%s,"adapter":%s,"root":%s,"branch":%s,"title":%s,"require_signatures":%s,"history":"%s"},"days":%s,"members":' \
-          "$nseq" "$ja" "$jd" "$jr" "$jb" "$jt" "$req_s" "$hist" "$days"
-        cat "$tmpd/members.json"; printf ',"messages":'; cat "$tmpd/messages.json"
-        printf ',"holds":'; cat "$tmpd/holds.json"; printf '});\n'; } | ex_put "$ex_dir/data.js" || die "can't write $ex_dir/data.js"
-      cat "$tmpd/c.reg" > "$tmpd/last.reg" && printf '%s\n%s\n' "$nseq" "$tip" > "$tmpd/meta" || die "can't write $tmpd"; }
+      printf 'window.__agentMailboxData({"format":1,"seq":%s,"store":{"address":%s,"adapter":%s,"root":%s,"branch":%s,"title":%s,"require_signatures":%s,"history":"%s"},"days":%s,"members":' \
+          "$nseq" "$ja" "$jd" "$jr" "$jb" "$jt" "$req_s" "$hist" "$days" > "$tmpd/data" &&
+        cat "$tmpd/members.json" >> "$tmpd/data" && printf ',"messages":' >> "$tmpd/data" && cat "$tmpd/messages.json" >> "$tmpd/data" &&
+        printf ',"holds":' >> "$tmpd/data" && cat "$tmpd/holds.json" >> "$tmpd/data" && printf '});\n' >> "$tmpd/data" || die "can't write $tmpd"
+      ex_put "$ex_dir/data.js" < "$tmpd/data" || die "can't write $ex_dir/data.js"
+      sum=$(cksum "$tmpd/data" | cut -d' ' -f1-2)
+      cat "$tmpd/c.reg" > "$tmpd/last.reg" && printf '%s\n%s\n%s\n' "$nseq" "$tip" "$sum" > "$tmpd/meta" || die "can't write $tmpd"; }
   ex_step() {
     now_iso=$(date -u +%Y-%m-%dT%H:%M:%SZ)
     # (checked each time: a link or another folder can have taken its place since)
@@ -2648,7 +2650,8 @@ export)
       if [ "$ADAPTER" = git ]; then pt=$(ad_poll "$ROOT/inbox" 2>"$tmpd/err"); else pt=$(ad_ro_sync 2>"$tmpd/err"); fi || {
         em=$(ex_redact "$(tr '\n' ' ' < "$tmpd/err" | sed 's/^agent-mailbox: //; s/  */ /g; s/^ //; s/ $//')"); [ -n "$em" ] || em="can't reach the store"
         ex_status "$seq" "$last_ok" "$em" || warn "can't write $ex_dir/status.js"; return 1; }
-      if [ "$pt" = "$last_tip" ] && [ -f "$ex_dir/data.js" ] && ex_reg "$M" | cmp -s - "$tmpd/last.reg"; then
+      # (the data.js there must be the one written here: another export into this folder may have read the store earlier)
+      if [ "$pt" = "$last_tip" ] && [ "$(cksum "$ex_dir/data.js" 2>/dev/null | cut -d' ' -f1-2)" = "$last_sum" ] && ex_reg "$M" | cmp -s - "$tmpd/last.reg"; then
         last_ok=$now_iso; ex_status "$seq" "$last_ok" "" && return 0; warn "can't write $ex_dir/status.js"; return 1
       fi
     fi
@@ -2656,7 +2659,7 @@ export)
     # (a pin that changed meanwhile: which statuses were worked out with which isn't known)
     ex_reg "$tmpd/s" | cmp -s - "$tmpd/c.reg" || rm -rf "$tmpd/c" "$tmpd/c.reg"
     if [ "$xrc" -eq 0 ]; then
-      { IFS= read -r seq; IFS= read -r last_tip; } < "$tmpd/meta"; good=1
+      { IFS= read -r seq; IFS= read -r last_tip; IFS= read -r last_sum; } < "$tmpd/meta"; good=1
       last_ok=$now_iso; ex_status "$seq" "$last_ok" "" && return 0; warn "can't write $ex_dir/status.js"; return 1
     fi
     em=$(ex_redact "$(printf '%s' "$xerr" | tr '\n' ' ' | sed 's/^agent-mailbox: //; s/  */ /g; s/^ //; s/ $//')")
