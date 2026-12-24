@@ -7374,7 +7374,7 @@ fi
 PH_TOP="$T/plug-ms/hooks/claude-rewake.sh"
 awk '
   /^  top=\$PPID/ { print; print "  [ -z \"${TOP_PID_FILE:-}\" ] || echo \"$top\" > \"$TOP_PID_FILE\"; [ -z \"${PAR_PID_FILE:-}\" ] || echo \"$$\" > \"$PAR_PID_FILE\""; next }
-  /agent-mailbox: new mail for \$name/ { print; print "      if [ -n \"$kid\" ] && [ -n \"${TOP_PID_FILE:-}\" ] && [ -f \"$TOP_PID_FILE\" ]; then _tp=$(cat \"$TOP_PID_FILE\" 2>/dev/null); rm -f \"$TOP_PID_FILE\"; kill -KILL \"$_tp\" 2>/dev/null; sleep 0.2; fi"; next }
+  /agent-mailbox: \$say \$name/ { print; print "      if [ -n \"$kid\" ] && [ -n \"${TOP_PID_FILE:-}\" ] && [ -f \"$TOP_PID_FILE\" ]; then _tp=$(cat \"$TOP_PID_FILE\" 2>/dev/null); rm -f \"$TOP_PID_FILE\"; kill -KILL \"$_tp\" 2>/dev/null; sleep 0.2; fi"; next }
   { print }
 ' "$P/hooks/claude-rewake.sh" > "$PH_TOP"
 if [ "$(grep -c 'TOP_PID_FILE' "$PH_TOP")" -lt 2 ]; then

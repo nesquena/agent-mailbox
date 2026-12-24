@@ -105,10 +105,11 @@ mail, the hook exits 2, which wakes the session with a count of the new messages
 and the `read` command. Its notices never repeat the store's or its host's text (file names and errors included):
 mail is read by `read`, and an error by the commands a notice names. It also:
 - keeps a list of the mail it already woke the session for, passing it as `--except`;
-- starts again after a turn that ends on an API error (`StopFailure`). If that turn was woken by mail that's still in
-  the inbox and not marked `later`, it wakes the session for it again after 5 minutes (`AGENT_MAILBOX_REWAKE_RETRY`),
-  doubling at each further failure up to an hour (`AGENT_MAILBOX_REWAKE_RETRY_MAX`), until a turn ends normally. New
-  mail still wakes at once, and a subagent's API error doesn't count;
+- starts again after a turn that ends on an API error (`StopFailure`). Mail still in the inbox, unless marked `later`,
+  then wakes the session again after about 5 minutes (`AGENT_MAILBOX_REWAKE_RETRY`), and after a longer wait at each
+  further failure, up to an hour (`AGENT_MAILBOX_REWAKE_RETRY_MAX`), until a turn ends normally. The hook can't tell
+  which mail the failed turn had handled, so mail you left there on purpose is announced again too: mark it `later`.
+  New mail still wakes at once, and a subagent's API error doesn't count;
 - reports an error once, naming the commands that show why (`agents`, or the watcher's last output, a local file the
   next watch overwrites when it starts, so read it while the session is woken), then retries quietly;
 - silently hands off to a new watcher at a later turn end once the current one has run for 4 hours

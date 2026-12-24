@@ -16,12 +16,13 @@
 #   commit point, stop signals are ignored so it finishes exiting 2 instead of dropping the wake).
 # It acts only where it can tell that Claude Code (2.1.78 or later) runs it in the background: a session in a terminal,
 # the cloud's launch, or a session the Claude desktop app starts on macOS (see the checks below). Anywhere else it
-# exits 0 at once, and claude-watch-guard.sh asks for a re-arm as before.
+# exits 0 at once, and claude-watch-guard.sh asks for a re-arm as before (a Claude Code before 2.1.78 loads neither: it
+# ignores a hooks file that names an event it doesn't know).
 # One instance per session: a pid file that counts only while that pid is still this script and the Claude Code it
 # ran under is still alive (so neither a pid reused after a restart nor a hook left behind by a crash counts). Mail
 # it already woke the session for is passed to `watch` as --except at its next start, so mail you read but haven't
-# consumed doesn't wake the session at every turn end; only new mail does. When the turn it woke ends on an API error
-# (StopFailure), it wakes the session again for that mail, if it's still in the inbox and not marked `later`, after
+# consumed doesn't wake the session at every turn end; only new mail does. When a turn ends on an API error
+# (StopFailure), it wakes the session again for the mail still in the inbox and not marked `later`, after about
 # AGENT_MAILBOX_REWAKE_RETRY seconds (default 300), doubling at each further failure up to AGENT_MAILBOX_REWAKE_RETRY_MAX
 # (default 3600), until a turn ends normally. New mail still wakes at once.
 #
@@ -231,7 +232,7 @@ if [ "$n" -ge 2 ]; then
           [ -s "$each/err.$j" ] || printf '%s\n' "agent-mailbox: a watcher woke this session, but what it said couldn't be kept in ${each%/*} (is the disk full?): read your mail, or run doctor." >&2
           if [ -f "$each/wake.$j.pending" ]; then
             state_append "$d/woke" < "$each/wake.$j.pending" || unsaved "$d/woke"
-            state_append "$d/retry" < "$each/wake.$j.pending" || :; rm -f -- "$d/due" 2>/dev/null
+            rm -f -- "$d/due" 2>/dev/null
           fi
           # (a staged error is recorded only if the store's error state hasn't changed since it was staged: a newer
           # hook that cleared it with a wake, or recorded another, wins. The record keeps the time its error was
@@ -279,7 +280,7 @@ run="$state/rewake/$name/$sid${store:+@$store}"; mkdir -p "$run" 2>/dev/null || 
 # cleared out of its way. With a folder at one, what that file says would be lost (a lock, the mail it woke for), so the
 # hook steps aside, with a note for the guard, which then asks for a re-arm (doctor has the same list, and names the
 # folder)
-ready() { for rf in pid key start declined last started blocked child woke list out error error.cleared retry kept backoff due; do
+ready() { for rf in pid key start declined last started blocked child woke list out error error.cleared backoff due; do
     clear_way "$run/$rf" || return 1; done; }
 ready || { mine || printf '%s\n' "$key" | state_replace "$run/declined" || :; exit 0; }
 # record the CLI this hook runs for `doctor` (one file per agent name; skip paths with a line break, never fail the hook)
@@ -292,21 +293,14 @@ printf '%s\n' "$key" | state_replace "$run/key" || :
 secs() { sv=${1#"${1%%[!0]*}"}
   case "$sv" in (''|*[!0-9]*) sv=$2 ;; esac; { [ "${#sv}" -le 5 ] && [ "$sv" -le 86400 ]; } || sv=$2; echo "$sv"; }
 refresh=$(secs "${AGENT_MAILBOX_REWAKE_REFRESH:-}" 14400)
-# The mail to wake for again after a failed turn. `retry` lists the mail it woke for whose turn hasn't ended normally,
-# `kept` the part of it that has had a turn end since, `backoff` the last wait and `due` when the next retry is
-# (the epoch), so whichever hook runs then does it.
-# - A turn that fails: every listed message has had its turn. With no retry ahead, one is set, and a hook already
-#   running, which doesn't know of it, is taken over (resched).
-# - A turn that a hook woke (stop_hook_active) and that ends normally: the session has seen the mail, so nothing's left.
-# - Any other turn that ends normally: mail that came during it can still be waiting for its own turn, so what isn't in
-#   `kept` stays listed for one more turn end.
-# ceiling: the input doesn't say which wakes a turn took in. So mail left waiting by a user's turn that a wake joined is
-# announced once more if the next turn fails, and a second wake during a turn a hook woke isn't retried. Upgrade path:
-# read it from the input once Claude Code sends it
+# After a turn that fails, the session is woken again for the mail it was already woken for that's still in the inbox:
+# `due` is when (the epoch), so whichever hook runs then does it, and `backoff` the last wait, which doubles until a turn
+# ends normally. The input doesn't say which mail a turn took in, so it isn't guessed: mail left in the inbox on purpose
+# (without `later`) is announced again too. A hook already running, which doesn't know of the retry, is taken over
+# (resched)
 resched=""
 if [ "$ev" = StopFailure ]; then
-  if plain "$run/retry" && [ -s "$run/retry" ]; then
-    state_replace "$run/kept" < "$run/retry" || :
+  if plain "$run/woke" && [ -s "$run/woke" ]; then
     now=$(date +%s); due=$(secs "$({ plain "$run/due" && cat -- "$run/due"; } 2>/dev/null | awk -v n="$now" '/^[1-9][0-9]*$/ && length($0) <= 12 { print $0 - n; exit }')" 0)
     if [ "$due" = 0 ]; then
       rmin=$(secs "${AGENT_MAILBOX_REWAKE_RETRY:-}" 300) rmax=$(secs "${AGENT_MAILBOX_REWAKE_RETRY_MAX:-}" 3600)
@@ -317,16 +311,7 @@ if [ "$ev" = StopFailure ]; then
       ! printf '%s\n' $((now + rb)) | state_replace "$run/due" || resched=1
     fi
   fi
-elif [ "$ev" != SessionStart ] && { ! mine || ! plain "$run/committed.$mp"; }; then
-  rm -f -- "$run/backoff" "$run/due" 2>/dev/null
-  if [ "$sha" = true ] || ! plain "$run/retry"; then rm -f -- "$run/retry" "$run/kept" 2>/dev/null
-  else
-    { ! plain "$run/kept" || cat -- "$run/kept"; echo /; cat -- "$run/retry"; } 2>/dev/null |
-      awk '$0 == "/" { r = 1; next } !r { k[$0]; next } !($0 in k)' | state_replace "$run/retry" || rm -f -- "$run/retry" 2>/dev/null
-    if [ -s "$run/retry" ]; then state_replace "$run/kept" 2>/dev/null < "$run/retry" || :
-    else rm -f -- "$run/retry" "$run/kept" 2>/dev/null; fi
-  fi
-fi
+elif [ "$ev" != SessionStart ] && { ! mine || ! plain "$run/committed.$mp"; }; then rm -f -- "$run/backoff" "$run/due" 2>/dev/null; fi
 mine && { ! hook_old "$mp" || plain "$run/committed.$mp"; } && exit 0
 # tell the guard this hook is starting at this stop (it waits for the outcome, which can take a few seconds on a node
 # install's --version), and drop the outcome (a wake or a decline) of an earlier stop; keep `last` if it already names
@@ -582,28 +567,23 @@ dog=$!
 
 # the mail it already woke the session for, kept only while it's still in the inbox (when the inbox can't be read,
 # the list is kept as it is)
-if { { plain "$run/woke" && [ -s "$run/woke" ]; } || { plain "$run/retry" && [ -s "$run/retry" ]; }; } && state_touch "$run/list"; then
+if plain "$run/woke" && [ -s "$run/woke" ] && state_touch "$run/list"; then
   # (in the background, so a stop can end it too)
   ${cli_sh:+"$cli_sh"} "$cli" "$@" list > "$run/list" 2>/dev/null & child=$!; wait "$child"; lrc=$?; child=""
   inbox=$(cat -- "$run/list" 2>/dev/null) || lrc=1
   if [ $lrc = 0 ] || [ $lrc = 3 ]; then
     inbox=$(printf '%s\n' "$inbox" | sed 's#.*/##')
-    for pf in woke retry; do
-      if plain "$run/$pf" && [ -s "$run/$pf" ]; then
-        while IFS= read -r f; do
-          [ -n "$f" ] && printf '%s\n' "$inbox" | grep -qxF -- "$f" && printf '%s\n' "$f"
-        done < "$run/$pf" | awk '!seen[$0]++' | state_replace "$run/$pf" || :
-      fi
-    done
+    while IFS= read -r f; do
+      [ -n "$f" ] && printf '%s\n' "$inbox" | grep -qxF -- "$f" && printf '%s\n' "$f"
+    done < "$run/woke" | awk '!seen[$0]++' | state_replace "$run/woke" || :
   fi
 fi
 # a message's file name holds only these characters (the CLI's own rule is narrower), so the list splits safely
 ex_args() {
   plain "$run/woke" && [ -s "$run/woke" ] || return 0
-  ea_s=${1:-}; ea_o=""
+  ea_o=""
   while IFS= read -r ea_f; do
     case "$ea_f" in (*[!A-Za-z0-9._-]*|'') continue ;; esac
-    [ -z "$ea_s" ] || ! plain "$ea_s" || ! grep -qxF -- "$ea_f" "$ea_s" || continue
     case " $ea_o " in (*" --except $ea_f "*) continue ;; esac
     ea_o="$ea_o --except $ea_f"
   done < "$run/woke"
@@ -611,8 +591,8 @@ ex_args() {
 }
 ex=$(ex_args)
 # the next retry, if one is set (more than a day ahead means the clock was moved: now)
-due=""
-if plain "$run/retry" && [ -s "$run/retry" ] && plain "$run/due"; then
+due="" again=""
+if plain "$run/woke" && [ -s "$run/woke" ] && plain "$run/due"; then
   due=$(awk '/^[1-9][0-9]*$/ && length($0) <= 12 { print; exit }' < "$run/due" 2>/dev/null)
   [ -z "$due" ] || [ $((due - $(date +%s))) -le 86400 ] || due=0
 fi
@@ -626,8 +606,8 @@ while :; do
   if [ -n "$due" ]; then
     rw=$(( due - $(date +%s) ))
     if [ "$rw" -le 0 ]; then
-      due=""
-      ex=$(ex_args "$run/retry")
+      # (a turn that ended normally meanwhile cleared it)
+      due=""; ! plain "$run/due" || { ex="" again=1; }
     elif [ "$rw" -lt "$wmax" ]; then
       wmax=$rw
       [ "$wiv" -le "$wmax" ] || wiv=$wmax
@@ -653,14 +633,17 @@ while :; do
       # The store's own text, file names included, never goes into the notice: it's read as mail, by `read`
       new=$({ plain "$out" && sed -n "/^mail for $name:\$/,\${/^mail for /d;s#.*/##p;}" < "$out"; } 2>/dev/null)
       nm=$(printf '%s\n' "$new" | grep -c .)
-      case $nm in (0) m="" ;; (1) m=" (1 new message)" ;; (*) m=" ($nm new messages)" ;; esac
+      say="new mail for" k="new "
+      # (a retry, whose list holds mail the session was already told of)
+      [ -z "$again" ] || ! printf '%s\n' "$new" | grep -qxF -f "$run/woke" 2>/dev/null || { say="mail still waiting for" k=""; }
+      case $nm in (0) m="" ;; (1) m=" (1 ${k}message)" ;; (*) m=" ($nm ${k}messages)" ;; esac
       # (commit point: ignore stop signals once the notice/record begins so a TERM/INT/HUP cannot turn exit 2 into exit 0
       # and drop the wake; a stop before this point still exits 0 with nothing recorded, so the next run wakes. Said
       # first, then recorded as woken for: KILL can't be ignored, so recording first would drop mail if killed then)
       commit_wake
       note last
       rm -f -- "$run/error" 2>/dev/null; state_touch "$run/error.cleared" || :
-      printf '%s\n' "agent-mailbox: new mail for $name$m. Read it: $(cmd) read" >&2
+      printf '%s\n' "agent-mailbox: $say $name$m. Read it: $(cmd) read" >&2
       # (a run for one of several stores stages its list beside its wake marker in the parent's temp folder, so hooks
       # never step on each other's pending mail and the parent records it only after passing the wake on)
       # (no names in the watcher's output: it couldn't be kept, as on a full disk, so there's nothing to record)
@@ -668,7 +651,7 @@ while :; do
       elif [ -n "$kid" ] && [ -n "$commit" ]; then printf '%s\n' "$new" | stage "$commit.pending" || unsaved "${commit%/*}"
       else
         printf '%s\n' "$new" | state_append "$run/woke" || unsaved "$run/woke"
-        printf '%s\n' "$new" | state_append "$run/retry" || :; rm -f -- "$run/due" 2>/dev/null
+        rm -f -- "$run/due" 2>/dev/null
       fi
       exit 2 ;;
     2)

@@ -153,11 +153,10 @@ rewake_pty() {
   send1 m1
   expect 2 "new mail for alice \(1 new message\)" \
     rewake_pty "{\"session_id\":\"$s\",\"hook_event_name\":\"Stop\",\"prompt_id\":\"p0\"}"
-  [ -s "$run_d/retry" ]
 
   # 1st StopFailure: waits 2s (rmin=2, rmax=6), then wakes for m1
   t0=$(date +%s)
-  expect 2 "new mail for alice \(1 new message\)" \
+  expect 2 "mail still waiting for alice \(1 message\)" \
     rewake_pty "{\"session_id\":\"$s\",\"hook_event_name\":\"StopFailure\",\"error\":\"rate_limit\"}" \
     AGENT_MAILBOX_REWAKE_RETRY=2 AGENT_MAILBOX_REWAKE_RETRY_MAX=6 AGENT_MAILBOX_REWAKE_MAX=25
   t1=$(date +%s); dt=$((t1 - t0))
@@ -166,7 +165,7 @@ rewake_pty() {
 
   # 2nd StopFailure: doubles to 4s
   t0=$(date +%s)
-  expect 2 "new mail for alice \(1 new message\)" \
+  expect 2 "mail still waiting for alice \(1 message\)" \
     rewake_pty "{\"session_id\":\"$s\",\"hook_event_name\":\"StopFailure\",\"error\":\"rate_limit\"}" \
     AGENT_MAILBOX_REWAKE_RETRY=2 AGENT_MAILBOX_REWAKE_RETRY_MAX=6 AGENT_MAILBOX_REWAKE_MAX=25
   t1=$(date +%s); dt=$((t1 - t0))
@@ -175,7 +174,7 @@ rewake_pty() {
 
   # 3rd StopFailure: capped at 6s (not 8s)
   t0=$(date +%s)
-  expect 2 "new mail for alice \(1 new message\)" \
+  expect 2 "mail still waiting for alice \(1 message\)" \
     rewake_pty "{\"session_id\":\"$s\",\"hook_event_name\":\"StopFailure\",\"error\":\"rate_limit\"}" \
     AGENT_MAILBOX_REWAKE_RETRY=2 AGENT_MAILBOX_REWAKE_RETRY_MAX=6 AGENT_MAILBOX_REWAKE_MAX=25
   t1=$(date +%s); dt=$((t1 - t0))
@@ -186,7 +185,6 @@ rewake_pty() {
   expect 2 "$QUIET" \
     rewake_pty "{\"session_id\":\"$s\",\"hook_event_name\":\"Stop\",\"prompt_id\":\"p1\"}" \
     AGENT_MAILBOX_REWAKE_MAX=4
-  [ ! -e "$run_d/retry" ]
   [ ! -e "$run_d/backoff" ]
 
   # Next failed wake starts back at rmin (2s), not 6s
@@ -194,7 +192,7 @@ rewake_pty() {
   expect 2 "new mail for alice \(1 new message\)" \
     rewake_pty "{\"session_id\":\"$s\",\"hook_event_name\":\"Stop\",\"prompt_id\":\"p2\"}"
   t0=$(date +%s)
-  expect 2 "new mail for alice \(1 new message\)" \
+  expect 2 "mail still waiting for alice \(2 messages\)" \
     rewake_pty "{\"session_id\":\"$s\",\"hook_event_name\":\"StopFailure\",\"error\":\"server_error\"}" \
     AGENT_MAILBOX_REWAKE_RETRY=2 AGENT_MAILBOX_REWAKE_RETRY_MAX=6 AGENT_MAILBOX_REWAKE_MAX=25
   t1=$(date +%s); dt=$((t1 - t0))
@@ -231,14 +229,14 @@ rewake_pty() {
   [ "$dt" -lt 15 ] || { echo "new mail waited ${dt}s during 30s backoff" >&2; return 1; }
 }
 
-@test "quiet mail stays quiet, later marks are respected, and Stop during backoff cancels pending retry" {
+@test "after a failed turn, mail left in the inbox is announced again unless marked later, and a normal Stop cancels it" {
   need_pty
   local s="sf-quiet"
   local run_d="$STATE/rewake/alice/$s@$SID1"
   printf '%s alice %s\n' "$SID1" "$CFG1" > "$STATE/session-stores/$s"
   rm -rf "$run_d"
 
-  # 1. m0 is woken, then a normal Stop leaves it unconsumed (quiet mail)
+  # 1. m0 is woken, then a normal Stop leaves it unconsumed: quiet
   send1 quiet-m0
   expect 2 "new mail for alice \(1 new message\)" \
     rewake_pty "{\"session_id\":\"$s\",\"hook_event_name\":\"Stop\",\"prompt_id\":\"pq0\"}"
@@ -246,28 +244,20 @@ rewake_pty() {
     rewake_pty "{\"session_id\":\"$s\",\"hook_event_name\":\"Stop\",\"prompt_id\":\"pq1\",\"stop_hook_active\":true}" \
     AGENT_MAILBOX_REWAKE_MAX=4
 
-  # A failed user turn (no mail started it) keeps m0 quiet
-  expect 2 "$QUIET" \
-    rewake_pty "{\"session_id\":\"$s\",\"hook_event_name\":\"StopFailure\",\"error\":\"api_error\"}" \
-    AGENT_MAILBOX_REWAKE_RETRY=1 AGENT_MAILBOX_REWAKE_MAX=5
-
-  # 2. New m1 arrives, wakes, and fails: retry wakes ONLY for m1 (1 new message), leaving m0 quiet
+  # 2. New m1 wakes and its turn fails: both are still in the inbox, so both are announced again
   send1 fail-m1
   expect 2 "new mail for alice \(1 new message\)" \
     rewake_pty "{\"session_id\":\"$s\",\"hook_event_name\":\"Stop\",\"prompt_id\":\"pq2\"}"
-  expect 2 "new mail for alice \(1 new message\)" \
+  expect 2 "mail still waiting for alice \(2 messages\)" \
     rewake_pty "{\"session_id\":\"$s\",\"hook_event_name\":\"StopFailure\",\"error\":\"api_error\"}" \
     AGENT_MAILBOX_REWAKE_RETRY=2 AGENT_MAILBOX_REWAKE_MAX=15
 
-  # 3. Marking fail-m1 with `later` stops StopFailure from waking for it
-  local m1_file
-  m1_file=$("$SH" "$CLI" list | grep 'fail-m1' | sed 's#.*/##')
-  [ -n "$m1_file" ]
-  "$SH" "$CLI" later "$m1_file" >/dev/null
+  # 3. Marked `later`, neither is
+  local f
+  for f in $("$SH" "$CLI" list | grep -E 'quiet-m0|fail-m1' | sed 's#.*/##'); do "$SH" "$CLI" later "$f" >/dev/null; done
   expect 2 "$QUIET" \
     rewake_pty "{\"session_id\":\"$s\",\"hook_event_name\":\"StopFailure\",\"error\":\"api_error\"}" \
     AGENT_MAILBOX_REWAKE_RETRY=1 AGENT_MAILBOX_REWAKE_RETRY_MAX=2 AGENT_MAILBOX_REWAKE_MAX=6
-  "$SH" "$CLI" later --undo "$m1_file" >/dev/null
 
   # 4. A normal Stop arriving while a StopFailure hook is waiting in backoff cancels its retry
   expect 2 "$QUIET" \
@@ -285,14 +275,13 @@ rewake_pty() {
   within 10 test -s "$run_d/child"
   # Normal Stop arrives while StopFailure hook is still alive -> clears retry and exits 0 (keeps watcher running)
   expect 0 "^$" rewake_pty "{\"session_id\":\"$s\",\"hook_event_name\":\"Stop\",\"prompt_id\":\"pq5\"}"
-  [ ! -e "$run_d/retry" ]
   local rc=0
   wait "$hp" || rc=$?
   [ "$rc" -eq 2 ]
   grep -Eq "$QUIET" "$out" || { printf 'expected quiet daily limit after Stop cancelled retry:\n%s\n' "$(cat "$out")" >&2; return 1; }
 }
 
-@test "multi-store StopFailure retries only the store that woke the failed turn and wakes at once for the other" {
+@test "multi-store StopFailure retries only the store with mail waiting, and wakes at once for new mail on the other" {
   need_pty
   local s="sf-multi"
   local d1="$STATE/rewake/alice/$s@$SID1" d2="$STATE/rewake/alice/$s@$SID2"
@@ -303,13 +292,11 @@ rewake_pty() {
   send1 multi-s1
   expect 2 "new mail for alice \(1 new message\)" \
     rewake_pty "{\"session_id\":\"$s\",\"hook_event_name\":\"Stop\",\"prompt_id\":\"pm0\"}"
-  [ -s "$d1/retry" ]
-  [ ! -s "$d2/retry" ]
 
   # StopFailure retries Store 1 after backoff
   local t0 t1 dt
   t0=$(date +%s)
-  expect 2 "new mail for alice \(1 new message\)" \
+  expect 2 "mail still waiting for alice \(1 message\)" \
     rewake_pty "{\"session_id\":\"$s\",\"hook_event_name\":\"StopFailure\",\"error\":\"api_error\"}" \
     AGENT_MAILBOX_REWAKE_RETRY=2 AGENT_MAILBOX_REWAKE_RETRY_MAX=6 AGENT_MAILBOX_REWAKE_MAX=25
   t1=$(date +%s); dt=$((t1 - t0))
@@ -338,8 +325,8 @@ rewake_pty() {
   expect 2 "$QUIET" \
     rewake_pty "{\"session_id\":\"$s\",\"hook_event_name\":\"Stop\",\"prompt_id\":\"pm1\",\"stop_hook_active\":true}" \
     AGENT_MAILBOX_REWAKE_MAX=4
-  [ ! -e "$d1/retry" ] && [ ! -e "$d1/backoff" ]
-  [ ! -e "$d2/retry" ] && [ ! -e "$d2/backoff" ]
+  [ ! -e "$d1/backoff" ]
+  [ ! -e "$d2/backoff" ]
 }
 
 @test "Stop guard and refresh takeover work when Stop and StopFailure hooks meet (and without jq)" {
@@ -387,7 +374,7 @@ EOF
 
   # 4. StopFailure detection works without jq on PATH (error field alone, no hook_event_name)
   local nojq="$T/nojq-bin"; no_jq "$nojq"
-  run env PATH="$nojq" "$SH" -c "command -v jq"
+  run env PATH="$nojq" "$SH" -c "command -v jq || exit 1"
   [ "$status" -ne 0 ]
   local s2="sf-nojq"
   local d_nojq="$STATE/rewake/alice/$s2@$SID1"
@@ -395,7 +382,7 @@ EOF
   send1 nojq-m1
   expect 2 "new mail for alice \(1 new message\)" \
     rewake_pty "{\"session_id\":\"$s2\",\"prompt_id\":\"pnj1\"}" PATH="$nojq"
-  expect 2 "new mail for alice \(1 new message\)" \
+  expect 2 "mail still waiting for alice \(1 message\)" \
     rewake_pty "{\"session_id\":\"$s2\",\"error\":\"api_error\"}" PATH="$nojq" \
     AGENT_MAILBOX_REWAKE_RETRY=2 AGENT_MAILBOX_REWAKE_MAX=15
   [ "$(cat "$d_nojq/backoff")" = 2 ]
@@ -415,34 +402,29 @@ session() {
   local nojq="$T/nojq-agent"
   send1 agent-m1
   expect 2 "new mail for alice" rewake_pty "$(ev Stop ',"prompt_id":"pa0"')"
-  cp "$run_d/retry" "$T/retry-before"
+  cp "$run_d/woke" "$T/retry-before"
   expect 0 "^$" rewake_pty "$(ev StopFailure ',"prompt_id":"pa1","agent_id":"a1","error":"unknown"')" AGENT_MAILBOX_REWAKE_MAX=4
   [ ! -e "$run_d/due" ]
-  [ ! -e "$run_d/kept" ]
-  cmp "$run_d/retry" "$T/retry-before"
+  cmp "$run_d/woke" "$T/retry-before"
   no_jq "$nojq"
   expect 0 "^$" rewake_pty "$(ev StopFailure ',"prompt_id":"pa1","agent_id":"a1","error":"unknown"')" \
     AGENT_MAILBOX_REWAKE_MAX=4 PATH="$nojq"
   [ ! -e "$run_d/due" ]
 }
 
-@test "mail that came during a user's turn is retried when the turn it then gets fails, and only for one more turn end" {
+@test "mail that came during a user's turn is retried when the turn it then gets fails, however many turns came first" {
   need_pty
   session sf-queued
   send1 queued-m1
   expect 2 "new mail for alice" rewake_pty "$(ev Stop ',"prompt_id":"pu0"')"
   # the user's turn, already running at the wake, ends (stop_hook_active false); then the mail's own turn fails
   expect 2 "$QUIET" rewake_pty "$(ev Stop ',"prompt_id":"pu1","stop_hook_active":false')" AGENT_MAILBOX_REWAKE_MAX=4
-  expect 2 "new mail for alice \(1 new message\)" \
+  expect 2 "mail still waiting for alice \(1 message\)" \
     rewake_pty "$(ev StopFailure ',"prompt_id":"pu2","error":"unknown"')" AGENT_MAILBOX_REWAKE_RETRY=2
-  # another message, left waiting through two of the user's turns: quiet when the next one fails
   expect 2 "$QUIET" rewake_pty "$(ev Stop ',"prompt_id":"pu3","stop_hook_active":true')" AGENT_MAILBOX_REWAKE_MAX=4
-  send1 queued-m2
-  expect 2 "new mail for alice" rewake_pty "$(ev Stop ',"prompt_id":"pu4","stop_hook_active":false')"
-  expect 2 "$QUIET" rewake_pty "$(ev Stop ',"prompt_id":"pu5","stop_hook_active":false')" AGENT_MAILBOX_REWAKE_MAX=4
-  expect 2 "$QUIET" rewake_pty "$(ev Stop ',"prompt_id":"pu6","stop_hook_active":false')" AGENT_MAILBOX_REWAKE_MAX=4
-  expect 2 "$QUIET" rewake_pty "$(ev StopFailure ',"prompt_id":"pu7","error":"unknown"')" \
-    AGENT_MAILBOX_REWAKE_RETRY=1 AGENT_MAILBOX_REWAKE_MAX=5
+  expect 2 "$QUIET" rewake_pty "$(ev Stop ',"prompt_id":"pu4","stop_hook_active":false')" AGENT_MAILBOX_REWAKE_MAX=4
+  expect 2 "mail still waiting for alice \(1 message\)" \
+    rewake_pty "$(ev StopFailure ',"prompt_id":"pu5","error":"unknown"')" AGENT_MAILBOX_REWAKE_RETRY=2
 }
 
 @test "a failed turn takes over from a hook a compaction started in it, and the mail is retried" {
@@ -455,7 +437,7 @@ session() {
   rewake_pty "$(ev SessionStart ',"prompt_id":"pc1","source":"compact"')" AGENT_MAILBOX_REWAKE_MAX=60 > "$out" 2>&1 3>&- &
   hp=$!; BG_PIDS="$BG_PIDS $hp"
   within 20 test -s "$run_d/child"
-  expect 2 "new mail for alice \(1 new message\)" \
+  expect 2 "mail still waiting for alice \(1 message\)" \
     rewake_pty "$(ev StopFailure ',"prompt_id":"pc1","error":"unknown"')" AGENT_MAILBOX_REWAKE_RETRY=2
   wait "$hp" || rc=$?
   [ "$rc" -eq 0 ]
@@ -473,7 +455,7 @@ session() {
   hp=$!; BG_PIDS="$BG_PIDS $hp"
   within 20 test -s "$run_d/child"
   stop_tree "$hp"; wait "$hp" 2>/dev/null || true
-  expect 2 "new mail for alice \(1 new message\)" rewake_pty "$(ev SessionStart ',"source":"resume"')"
+  expect 2 "mail still waiting for alice \(1 message\)" rewake_pty "$(ev SessionStart ',"source":"resume"')"
   [ ! -e "$run_d/due" ]
 }
 
@@ -485,4 +467,45 @@ session() {
   send1 mid-m2
   expect 2 "new mail for alice \(1 new message\)" rewake_pty "$(ev SessionStart ',"prompt_id":"pt1","source":"compact"')"
   expect 2 "$QUIET" rewake_pty "$(ev Stop ',"prompt_id":"pt1","stop_hook_active":true')" AGENT_MAILBOX_REWAKE_MAX=4
+}
+
+@test "mail is retried when another Stop hook had continued the turn it came in" {
+  need_pty
+  session sf-cont
+  send1 cont-m1
+  expect 2 "new mail for alice" rewake_pty "$(ev Stop ',"prompt_id":"pe0","stop_hook_active":false')"
+  # that turn's last Stop, with the same prompt; then the mail's own turn fails
+  run rewake_pty "$(ev Stop ',"prompt_id":"pe0","stop_hook_active":true')" AGENT_MAILBOX_REWAKE_MAX=3
+  expect 2 "mail still waiting for alice \(1 message\)" \
+    rewake_pty "$(ev StopFailure ',"prompt_id":"pe1","error":"unknown"')" AGENT_MAILBOX_REWAKE_RETRY=2 AGENT_MAILBOX_REWAKE_MAX=8
+}
+
+@test "a retry whose wake waits behind a user's turn is retried again when its own turn fails" {
+  need_pty
+  session sf-behind
+  send1 behind-m1
+  expect 2 "new mail for alice" rewake_pty "$(ev Stop ',"prompt_id":"pf0"')"
+  expect 2 "mail still waiting for alice \(1 message\)" rewake_pty "$(ev StopFailure ',"prompt_id":"pf1","error":"unknown"')" AGENT_MAILBOX_REWAKE_RETRY=2
+  expect 2 "$QUIET" rewake_pty "$(ev Stop ',"prompt_id":"pf2","stop_hook_active":false')" AGENT_MAILBOX_REWAKE_MAX=3
+  expect 2 "mail still waiting for alice \(1 message\)" \
+    rewake_pty "$(ev StopFailure ',"prompt_id":"pf3","error":"unknown"')" AGENT_MAILBOX_REWAKE_RETRY=2 AGENT_MAILBOX_REWAKE_MAX=8
+}
+
+@test "new mail that comes after a retry found nothing waiting is announced as new" {
+  need_pty
+  session sf-after
+  local out="$T/sf-after.out" f hp rc=0
+  send1 after-m1
+  expect 2 "new mail for alice" rewake_pty "$(ev Stop ',"prompt_id":"pg0"')"
+  rm -f "$run_d/child"
+  rewake_pty "$(ev StopFailure ',"prompt_id":"pg1","error":"unknown"')" AGENT_MAILBOX_REWAKE_RETRY=4 > "$out" 2>&1 3>&- &
+  hp=$!; BG_PIDS="$BG_PIDS $hp"
+  within 20 test -s "$run_d/child"
+  f=$("$SH" "$CLI" list | sed -n 's#.*/\(.*after-m1\.md\)$#\1#p')
+  "$SH" "$CLI" consume "$f" >/dev/null
+  sleep 6
+  send1 after-m2
+  wait "$hp" || rc=$?
+  [ "$rc" -eq 2 ]
+  grep -Eq "new mail for alice \(1 new message\)" "$out"
 }
