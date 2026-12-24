@@ -627,8 +627,9 @@ time { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: 
   function viewOf(id) {
     var pane = $(id === "feed-list" ? "feed-pane" : /^thread/.test(id) ? "thread-pane" : "side-col"), shell = isShell(), sc = shell ? pane : document.scrollingElement;
     if (!sc) return null;
+    var head = pane === $("thread-pane") ? $("thread-head").offsetHeight : id === "feed-list" && !isMobile() ? $("feed-head").offsetHeight : 0;
     return { sc: sc, bottom: shell ? pane.getBoundingClientRect().bottom : window.innerHeight,
-      top: pane === $("thread-pane") ? $("thread-head").getBoundingClientRect().bottom : id === "feed-list" && !isMobile() ? $("feed-head").getBoundingClientRect().bottom : shell ? pane.getBoundingClientRect().top : state.stickyH };
+      top: (shell ? pane.getBoundingClientRect().top : state.stickyH) + head };
   }
   // Notes where a list's rows are on screen. Called after a re-render, what it returns puts the first of them that's still
   // there back in its place, also in browsers that don't do that themselves.

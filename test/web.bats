@@ -980,8 +980,10 @@ NODE
     const bandOff = () => banner.hidden ? 0 : bannerText.textContent.length > 90 ? 72.6 : 46.3;
     const rect = (top, h) => ({ top, bottom: top + h, height: h });
     feedPane.getBoundingClientRect = () => rect(60 + bandOff(), 840 - bandOff());
+    feedHead.offsetHeight = 40;
     feedHead.getBoundingClientRect = () => rect(60 + bandOff(), 40);
     threadPane.getBoundingClientRect = () => rect(60 + bandOff(), 840 - bandOff());
+    threadHead.offsetHeight = 50;
     threadHead.getBoundingClientRect = () => rect(60 + bandOff(), 50);
     sideCol.getBoundingClientRect = () => rect(60 + bandOff(), 840 - bandOff());
 
@@ -1117,9 +1119,11 @@ NODE
 
     // v.top = 128, v.bottom = 900 (view height = 772)
     feedPane.getBoundingClientRect = () => rect(60, 840);
+    feedHead.offsetHeight = 40;
     feedHead.getBoundingClientRect = () => rect(60, 40);
     sideCol.getBoundingClientRect = () => rect(60, 840);
     threadPane.getBoundingClientRect = () => rect(60, 840);
+    threadHead.offsetHeight = 68;
     threadHead.getBoundingClientRect = () => rect(60, 68);
     const wireCards = (heights) => {
       let y = 140;
@@ -1228,6 +1232,148 @@ NODE
     assert(!doc.getElementById("alert-banner").hidden, "banner should appear on seq < status.seq");
     assert(doc.activeElement !== doc.body, "focus must not drop to document.body when inRefresh guards applyData()");
     assert(doc.activeElement.getAttribute("data-msg-id") === m1.id, "expected restoreFocus to land on surviving feed row m1, got " + (doc.activeElement.id || doc.activeElement.tagName));
+    assert(ops.forbidden.length === 0, "forbidden DOM ops: " + ops.forbidden.join(", "));
+  '
+}
+
+@test "short, wide window uses sticky offset plus heading height even when heading box is negative" {
+  run_web_js '
+    const assert = (c, msg) => { if (!c) throw new Error(msg); };
+    ctx.window.innerWidth = 1000;
+    ctx.window.innerHeight = 440;
+    ctx.window.matchMedia = () => ({ matches: false });
+    const sc = { scrollTop: 0 };
+    doc.scrollingElement = sc;
+    const rect = (top, h) => ({ top, bottom: top + h, height: h });
+    const store = { address: "https://example.invalid/s.git", adapter: "git", root: "mailbox", branch: "main", title: "ShortWide", require_signatures: false, history: "full" };
+    const banner = doc.getElementById("alert-banner");
+    const feedPane = doc.getElementById("feed-pane");
+    const feedHead = doc.getElementById("feed-head");
+    const threadPane = doc.getElementById("thread-pane");
+    const threadHead = doc.getElementById("thread-head");
+    const feedList = doc.getElementById("feed-list");
+    const chainList = doc.getElementById("thread-chain-list");
+    const ctxList = doc.getElementById("thread-ctx-list");
+    const summaryOf = (card) => card.children[1].lastChild.children[0];
+    let seq = 1;
+    const mk = (i, ctxName, o) => {
+      const ts = new Date(Date.parse("2026-12-20T00:00:00Z") + i * 60000).toISOString().replace(/\.\d{3}Z$/, "Z");
+      const file = ts.replace(/[-:]/g, "") + "-al-sw-" + i + ".md";
+      return Object.assign({ state: "unread", id: "inbox/bo/" + file, file, inbox: "bo", from: "al", to: "bo", topic: "SW " + i, context: ctxName, sent: ts, in_reply_to: "none", needs: "none", status: "verified", body: "synthetic" }, o);
+    };
+    const show = (ms) => app.applyData({ format: 1, seq: seq++, days: 30, store, members: [], messages: ms, holds: [] });
+    const fresh = { format: 1, seq: 1, checked_at: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"), interval: 30, error: null };
+    const staleStatus = { format: 1, seq: 1, checked_at: new Date(Date.now() - 600000).toISOString().replace(/\.\d{3}Z$/, "Z"), interval: 30, error: null };
+
+    feedPane.getBoundingClientRect = () => rect(-4500, 5000);
+    feedHead.offsetHeight = 48;
+    feedHead.getBoundingClientRect = () => rect(-4500, 48);
+    threadPane.getBoundingClientRect = () => rect(-1050, 1400);
+    threadHead.offsetHeight = 68;
+    threadHead.getBoundingClientRect = () => rect(-1050, 68);
+    banner.offsetHeight = 46;
+
+    // Case A: open message sits above viewport (y = -960) while heading box is negative (-1050)
+    app.applyStatus(fresh, "");
+    const base = mk(1, "alpha"), rel = mk(2, "alpha");
+    show([base, rel]);
+    app.openThread(base.id, base.id, "feed", false);
+    const wireChain = () => {
+      const c = chainList.children[0];
+      if (!c._cw) { c._cw = true; Object.defineProperty(c, "isConnected", { get() { return chainList.children.includes(c); } }); }
+      c.getBoundingClientRect = () => rect(140 - sc.scrollTop, 200);
+      summaryOf(c).getBoundingClientRect = () => rect(300 - sc.scrollTop, 26);
+    };
+    const wireCtx = () => {
+      const c = ctxList.children[0];
+      if (!c._cw) { c._cw = true; Object.defineProperty(c, "isConnected", { get() { return ctxList.children.includes(c); } }); }
+      c.getBoundingClientRect = () => rect(200, 120);
+      summaryOf(c).getBoundingClientRect = () => rect(280, 26);
+    };
+    wireChain(); wireCtx();
+    sc.scrollTop = 1100;
+    summaryOf(ctxList.children[0]).focus();
+    show([base]);
+    assert(doc.activeElement === summaryOf(chainList.children[0]), "case A: focus should move to open message Details");
+    assert(sc.scrollTop === 72, "case A: should scroll up to 72 (base.top = 68), got " + sc.scrollTop);
+    assert(chainList.children[0].getBoundingClientRect().top === 68, "case A: base card should land right below 68px heading");
+
+    // Case A2: with a sticky warning band (state.stickyH = 46), top becomes 46 + 68 = 114
+    show([base, rel]);
+    wireChain(); wireCtx();
+    app.applyStatus(staleStatus, "");
+    sc.scrollTop = 1100;
+    summaryOf(ctxList.children[0]).focus();
+    show([base]);
+    assert(sc.scrollTop === 26, "case A2: with 46px sticky band should scroll up to 26 (base.top = 114), got " + sc.scrollTop);
+    assert(chainList.children[0].getBoundingClientRect().top === 114, "case A2: base card should land at 114 below band + heading");
+
+    // Case B: feed "Show more" disappears while feed heading box is negative (-4500)
+    app.applyStatus(fresh, "");
+    app.closeThread();
+    doc.getElementById("tab-members").focus();
+    sc.scrollTop = 0;
+    const many = [];
+    for (let i = 0; i < 206; i++) many.push(mk(i, "f" + i));
+    show(many);
+    const wireFeed = () => {
+      feedList.children.forEach((row) => {
+        if (!row._fw) { row._fw = true; Object.defineProperty(row, "isConnected", { get() { return feedList.children.includes(row); } }); }
+        row.getBoundingClientRect = () => rect(77 - sc.scrollTop, 80);
+      });
+    };
+    wireFeed();
+    doc.getElementById("feed-more-btn").getBoundingClientRect = () => rect(320, 32);
+    doc.getElementById("feed-more-btn").focus();
+    sc.scrollTop = 4500;
+    show(many.slice(60)); // 146 rows, feed-more hides
+    const lastRow = feedList.children[feedList.children.length - 1];
+    assert(doc.activeElement === lastRow.children[1], "case B: focus should move to new last feed row");
+    assert(sc.scrollTop === 29, "case B: should scroll up to 29 (row.top = 48), got " + sc.scrollTop);
+    assert(lastRow.getBoundingClientRect().top === 48, "case B: last row should land right below 48px heading");
+    assert(ops.forbidden.length === 0, "forbidden DOM ops: " + ops.forbidden.join(", "));
+  '
+}
+
+@test "off-screen focused row leaving moves focus without scrolling the view" {
+  run_web_js '
+    const assert = (c, msg) => { if (!c) throw new Error(msg); };
+    ctx.window.innerWidth = 1440;
+    ctx.window.innerHeight = 900;
+    ctx.window.matchMedia = () => ({ matches: true });
+    const rect = (top, h) => ({ top, bottom: top + h, height: h });
+    const store = { address: "https://example.invalid/s.git", adapter: "git", root: "mailbox", branch: "main", title: "OffScreen", require_signatures: false, history: "full" };
+    const feedPane = doc.getElementById("feed-pane");
+    const feedHead = doc.getElementById("feed-head");
+    const feedList = doc.getElementById("feed-list");
+    feedPane.getBoundingClientRect = () => rect(60, 840);
+    feedHead.offsetHeight = 40;
+    feedHead.getBoundingClientRect = () => rect(60, 40);
+    doc.getElementById("side-col").getBoundingClientRect = () => rect(60, 840);
+    doc.getElementById("thread-pane").getBoundingClientRect = () => rect(60, 840);
+    doc.getElementById("thread-head").offsetHeight = 68;
+
+    const msgs = [];
+    for (let i = 0; i < 20; i++) {
+      const ts = new Date(Date.parse("2026-12-20T00:00:00Z") + i * 60000).toISOString().replace(/\.\d{3}Z$/, "Z");
+      const file = ts.replace(/[-:]/g, "") + "-al-os-" + i + ".md";
+      msgs.push({ state: "unread", id: "inbox/bo/" + file, file, inbox: "bo", from: "al", to: "bo", topic: "OS " + i, context: "c" + i, sent: ts, in_reply_to: "none", needs: "none", status: "verified", body: "x" });
+    }
+    app.applyData({ format: 1, seq: 1, days: 30, store, members: [], messages: msgs, holds: [] });
+    feedList.children.forEach((row) => {
+      Object.defineProperty(row, "isConnected", { get() { return feedList.children.includes(row); } });
+      row.getBoundingClientRect = () => rect(100 + feedList.children.indexOf(row) * 80 - feedPane.scrollTop, 80);
+    });
+
+    feedPane.scrollTop = 100; // viewport shows rows ~0..10; row 18 sits off screen at 1440..1520
+    const row18 = feedList.children[18];
+    const row19Btn = feedList.children[19].children[1];
+    assert(row18.getBoundingClientRect().top > 900, "precondition: row 18 must start off screen below");
+    row18.children[1].focus();
+    const dropId = row18.children[1].getAttribute("data-msg-id");
+    app.applyData({ format: 1, seq: 2, days: 30, store, members: [], messages: msgs.filter(m => m.id !== dropId), holds: [] });
+    assert(doc.activeElement === row19Btn, "focus should move to surviving neighbor row 19");
+    assert(feedPane.scrollTop === 100, "off-screen focused row leaving must not scroll the view, got " + feedPane.scrollTop);
     assert(ops.forbidden.length === 0, "forbidden DOM ops: " + ops.forbidden.join(", "));
   '
 }
