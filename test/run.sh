@@ -10393,13 +10393,14 @@ if [ -n "$SSH" ]; then
     "$(cat "$W/home-hp2/.config/agent-mailbox/config")" || ok "and leaves the config without the key"
   # register --key with a config it can't write (its folder is a regular file, which stops root too): nothing is
   # registered, on either adapter, and once the config can be written, register works
-  : > "$T/afile"; ssh-keygen -q -t ed25519 -N '' -f "$T/k4"; git init -q --bare "$T/g.git"
+  : > "$T/afile"; git init -q --bare "$T/g.git"
   git --git-dir="$T/g.git" symbolic-ref HEAD refs/heads/main
   as hpg setup --store "$T/g.git" --name hpg >/dev/null; as hpg init >/dev/null
   for st in dir:"$T/store" git:"$T/g.git"; do ad=${st%%:*} sp=${st#*:}
+    ssh-keygen -q -t ed25519 -N '' -f "$T/k4-$ad"
     rk() { env HOME="$W/home-hp4" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= \
       AGENT_MAILBOX_CONFIG="$1" AGENT_MAILBOX_STORE="$sp" AGENT_MAILBOX_ADAPTER=$ad AGENT_MAILBOX_NAME=hp4 \
-      "$SH" "$CLI" register --kind t --about t --key "$T/k4.pub"; }
+      "$SH" "$CLI" register --kind t --about t --key "$T/k4-$ad.pub"; }
     expect "$ad: register --key with a config it can't write registers nothing" 1 "couldn't be updated with the key, so nothing was registered" \
       rk "$T/afile/config"
     expect "$ad: and says why it couldn't write the config" 1 "can't create .*afile" rk "$T/afile/config"
