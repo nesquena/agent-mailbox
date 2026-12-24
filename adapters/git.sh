@@ -1006,6 +1006,7 @@ ad_ro_sync() {
   u=; [ "$(ad_git rev-parse --is-shallow-repository)" = true ] && u=--unshallow
   ferr=$(ad_fetch_branch refs/agent-mailbox/export $u); case $? in (0) ;; (2) return 0 ;; (*) printf '%s\n' "$ferr" | ad_gist >&2; return 1 ;; esac
   # (made to match whatever an earlier run left: one stopped partway through writing the files leaves some behind)
+  ad_clear_locks
   tip=$(ad_git rev-parse -q --verify refs/agent-mailbox/export 2>/dev/null) &&
     ferr=$( ( ad_git symbolic-ref HEAD "refs/heads/$BRANCH" && ad_git reset -q --hard "$tip" && ad_git clean -fdqx ) 2>&1 ) ||
     { printf "can't update the export's copy of the store: %s\n" "$(printf '%s\n' "$ferr" | ad_gist)" >&2; return 1; }

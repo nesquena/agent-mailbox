@@ -75,7 +75,7 @@ ad_peek() { [ ! -L "$AD_DIR/$ROOT/store.md" ] && [ -f "$AD_DIR/$ROOT/store.md" ]
 # (a failed peek is the `! !` row, never fewer rows: holds then stops rather than read a gone store as an empty one)
 ad_ro_sync() { [ ! -L "$AD_DIR/$ROOT/store.md" ] && [ -f "$AD_DIR/$ROOT/store.md" ] || return 1
   rs_o=$(ad_peek "$ROOT/agents") && rs_hr=$(no_dots "$ROOT") && rs_in=$(AD_RO=1; AD_BLOBS=; ad_history "${rs_hr:+$rs_hr/}inbox") || return 1
-  case "$NL$rs_in$NL" in (*"$NL! !$NL"*) return 1 ;; esac
+  case "$NL$rs_in$NL" in (*"$NL! !$NL"*) printf "can't list every inbox in %s/inbox (one is a link, or can't be read):\n" "$ROOT" >&2; return 1 ;; esac
   printf '%s\n%s\n%s\n' "$ROOT/store.md" "$rs_o" "$rs_in" | while IFS= read -r rs_l; do
     rs_p=${rs_l#- }; [ -n "$rs_p" ] || continue
     [ -f "$AD_DIR/$rs_p" ] && [ ! -L "$AD_DIR/$rs_p" ] && cksum "$AD_DIR/$rs_p" 2>/dev/null || printf '%s\n' "$rs_p"

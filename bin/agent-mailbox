@@ -1327,12 +1327,16 @@ JS_ESC='function esc(s,  i) { if (s !~ /[\001-\037"\\<\377]/) return s
     if (s ~ /[\001-\037]/) for (i = 1; i < 32; i++) if (index(s, CTL[i])) gsub(CTL[i], sprintf("\\u%04x", i), s)
     return s }
   BEGIN { for (i = 1; i < 32; i++) CTL[i] = sprintf("%c", i) }'
-# jstr: stdin as a quoted string for a script
-jstr() { LC_ALL=C tr '\000' '\377' | LC_ALL=C awk "$JS_ESC"'
-  BEGIN { printf "\"" } { printf "%s%s", (NR > 1 ? "\\u000a" : ""), esc($0) } END { printf "\"" }'; }
+# js <text>: it as a quoted string for a script. 1 when it couldn't be written whole
+js() { js_o=$(printf '%s' "$1" | LC_ALL=C tr '\000' '\377' | LC_ALL=C awk "$JS_ESC"'
+  BEGIN { printf "\"" } { printf "%s%s", (NR > 1 ? "\\u000a" : ""), esc($0) } END { printf "\"" }')
+  case "$js_o" in (\"*\") printf '%s' "$js_o" ;; (*) return 1 ;; esac; }
 ex_redact() { printf '%s' "$1" | sed -E 's#([A-Za-z][A-Za-z0-9+.-]*://)[^/[:space:]]*@#\1#g; s#(^|[[:space:]'"'"'"])[^/:@[:space:]'"'"'"]+@([^/:[:space:]'"'"'"]+:)#\1\2#g'; }
 ex_put() ( umask 077; ep_f=$1 ep_t="${1%/*}/.${1##*/}.tmp.$$"; rm -f "$ep_t" 2>/dev/null; [ ! -L "$ep_f" ] && [ ! -d "$ep_f" ] || exit 1
-  ( trap '' XFSZ; set -C; cat > "$ep_t" ) 2>/dev/null && plain "$ep_t" && mv -f "$ep_t" "$ep_f" 2>/dev/null || { rm -f "$ep_t" 2>/dev/null; exit 1; } )
+  ( trap '' XFSZ; set -C; cat > "$ep_t" ) 2>/dev/null && plain "$ep_t" && [ "$(tail -c 4 "$ep_t")" = '});' ] && mv -f "$ep_t" "$ep_f" 2>/dev/null || { rm -f "$ep_t" 2>/dev/null; exit 1; } )
+# ex_whole <file>: it was written to its end. Every piece of data.js ends with its only line break (in text, a line break
+# is written \u000a), since an awk that ran out of disk space, or was killed, may have written part of one and exit 0
+ex_whole() { [ -f "$1" ] && [ "$(tail -c 1 "$1" | wc -l)" -eq 1 ]; }
 # ex_rec_json <mode:msg|mem> <file> <a1> <a2> <a3> <a4>: emit one JSON record (for msg, without leading '{"state":...,').
 # A message's body is printed as it's read; one whose header never closes has no fields and no body
 ex_rec_json() { LC_ALL=C tr '\000' '\377' < "$2" | EX_M=$1 EX_A1=$3 EX_A2=$4 EX_A3=${5:-} EX_A4=${6:-} LC_ALL=C awk "$JS_ESC"'
@@ -1351,9 +1355,9 @@ ex_rec_json() { LC_ALL=C tr '\000' '\377' < "$2" | EX_M=$1 EX_A1=$3 EX_A2=$4 EX_
   skip1 { skip1 = 0; if ($0 == "") next }
   closed && !mem { printf "%s%s", (bn++ ? "\\u000a" : ""), esc($0) }
   END { if (!closed) { for (k in h) delete h; if (!mem) msg() }
-    if (!mem) { printf "\"}"; exit }
+    if (!mem) { printf "\"}\n"; exit }
     gj = "["; if (ENVIRON["EX_A3"] != "") { ng = split(ENVIRON["EX_A3"], ga, " "); for (i = 1; i <= ng; i++) gj = gj (i > 1 ? "," : "") j(ga[i]) }; gj = gj "]"
-    printf "{\"name\":%s,\"status\":%s,\"kind\":%s,\"about\":%s,\"runs_on\":%s,\"watch\":%s,\"human\":%s,\"env\":%s,\"groups\":%s,\"key_fingerprint\":%s}",
+    printf "{\"name\":%s,\"status\":%s,\"kind\":%s,\"about\":%s,\"runs_on\":%s,\"watch\":%s,\"human\":%s,\"env\":%s,\"groups\":%s,\"key_fingerprint\":%s}\n",
       j(ENVIRON["EX_A1"]), j(h["status"]), j(h["kind"]), j(h["about"]), j(h["runs_on"]), j(h["watch"]),
       j(ENVIRON["EX_A2"]), j(ENVIRON["EX_A4"]), gj, jn(ENVIRON["EX_FP"]) }'; }
 
@@ -2456,7 +2460,7 @@ export)
   done
   [ -n "$ex_dir" ] || die "usage: export <folder> [--days <n>] [--watch <seconds>]"
   case "$days" in (''|0|0*|*[!0-9]*) die "--days must be a positive whole number" ;; esac; [ ${#days} -le 5 ] || die "--days is out of range"
-  [ -z "$wsec" ] || { case "$wsec" in (''|0|0*|*[!0-9]*) die "--watch must be whole seconds (>= 1)" ;; esac; [ ${#wsec} -le 6 ] || die "--watch is out of range"; }
+  case "$seen" in (*--watch*) case "$wsec" in (''|0|0*|*[!0-9]*) die "--watch must be whole seconds (>= 1)" ;; esac; [ ${#wsec} -le 6 ] || die "--watch is out of range" ;; esac
   case "$ex_dir" in (-*) ex_dir=./$ex_dir ;; esac
   while :; do case "$ex_dir" in (?*/) ex_dir=${ex_dir%/} ;; (*) break ;; esac; done; [ ! -L "$ex_dir" ] || die "refusing to export into symlink $ex_dir"
   if [ -e "$ex_dir" ]; then [ -d "$ex_dir" ] && plain "$ex_dir/.agent-mailbox-export" || die "$ex_dir already exists and isn't an agent-mailbox export folder"
@@ -2468,7 +2472,7 @@ export)
   ex_clean() { trap '' INT TERM HUP; [ -z "$sp" ] || { kill "$sp" 2>/dev/null && wait "$sp" 2>/dev/null || :; }; ad_unlock; rm -rf "$tmpd"; }
   # (an adapter's lock sets its own traps each time it's taken, through ad_sig_trap: keep these)
   ad_sig_trap() { trap ex_clean EXIT; trap 'exit 130' INT TERM HUP; }; ad_sig_trap
-  ex_status() { es_err="null"; [ -z "${3:-}" ] || es_err=$(printf '%s' "$3" | jstr)
+  ex_status() { es_err="null"; [ -z "${3:-}" ] || es_err=$(js "$3") || return 1
     printf 'window.__agentMailboxStatus({"format":1,"seq":%s,"checked_at":"%s","interval":%s,"error":%s});\n' \
       "$1" "$2" "${wsec:-null}" "$es_err" | ex_put "$ex_dir/status.js"; }
   ex_addr=$(ex_redact "$STORE") ex_hr=$(no_dots "$ROOT") ex_hre='^(hold|release):' good="" seq=0 last_tip="" last_ok=""
@@ -2500,8 +2504,10 @@ export)
         for r in "$M"/agents/*.md; do [ -f "$r" ] && [ ! -L "$r" ] || continue
           n=$(basename "$r" .md); matches "$NAME_RE" "$n" || continue; record_ok "$n" || continue
           rk=$(reg_key "$r" 2>/dev/null) || rk=""; fp=""; [ -z "$rk" ] || fp=$(fpnote "$rk")
-          printf '%s' "$sep"; EX_FP=$fp ex_rec_json mem "$r" "$n" "$(claim human "$r")" "$(claim groups "$r")" "$(claim env "$r")"; sep=","
-        done; printf ']'; } > "$tmpd/members.json"
+          EX_FP=$fp ex_rec_json mem "$r" "$n" "$(claim human "$r")" "$(claim groups "$r")" "$(claim env "$r")" > "$tmpd/j" && ex_whole "$tmpd/j" ||
+            die "can't write $tmpd"
+          printf '%s' "$sep" && cat "$tmpd/j" || die "can't write $tmpd"; sep=","
+        done; echo ']'; } > "$tmpd/members.json"
       cut_ep=$(( $(date +%s) - days * 86400 ))
       cut_iso=$(date -u -r "$cut_ep" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d "@$cut_ep" +%Y-%m-%dT%H:%M:%SZ)
       cut_fn=$(printf '%s' "$cut_iso" | tr -d ':-')
@@ -2514,7 +2520,7 @@ export)
         if (inb !~ /^[a-z0-9][a-z0-9.-]*$/ || length(inb) > 63 || fn !~ /^[A-Za-z0-9._-]+\.md$/) next
         if (fn ~ /^[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]T[0-9][0-9][0-9][0-9][0-9][0-9]Z-/ && substr(fn, 1, 16) < cf) next
         if (!(p in r)) o[++n] = p; r[p] = $1 "\t" $2 "\t" $3 "\t" inb "\t" fn "\t" p }
-        END { for (i = 1; i <= n; i++) print r[o[i]] }')
+        END { for (i = 1; i <= n; i++) print r[o[i]] }') || die "can't read store history"
       { printf '%s\n' "$mrows" | while IFS="$TAB" read -r ref mb sb inb fn p; do [ -n "$p" ] || continue
           case "$ref" in (=|-) st=unread ;; (*) st=consumed ;; esac
           if [ "$mb" != - ]; then ck="$inb/$fn/$mb-$sb"
@@ -2533,15 +2539,18 @@ export)
             msent=$(field sent "$tmpd/m")
             if sent_ok "$msent" && awk -v a="$msent" -v b="$cut_iso" 'BEGIN { exit !(a < b) }'; then continue; fi
             v=$(verify_file "$tmpd/m" "$inb") && [ -n "$v" ] || exit 1
+            # (asked again, as holds does: an ssh-keygen that was killed says no more than bad)
+            [ "$v" != bad ] || { v=$(verify_file "$tmpd/m" "$inb") && [ -n "$v" ]; } || exit 1
             kn=""; if [ "$v" = changed ]; then kn=$(key_note "$tmpd/m") && [ -n "$kn" ] || exit 1; fi
-            mkdir -p "$tmpd/c/${ck%/*}" || die "can't create $tmpd/c/${ck%/*}"
-            ex_rec_json msg "$tmpd/m" "$inb" "$fn" "$v" "$kn" > "$tmpd/c/$ck" || exit 1
+            ex_rec_json msg "$tmpd/m" "$inb" "$fn" "$v" "$kn" > "$tmpd/j" && ex_whole "$tmpd/j" &&
+              mkdir -p "$tmpd/c/${ck%/*}" && mv -f "$tmpd/j" "$tmpd/c/$ck" || die "can't write $tmpd"
           fi
-          printf '%s\t%s\n' "$st" "$ck"
+          printf '%s\t%s\n' "$st" "$ck" || die "can't write $tmpd"
         done; } > "$tmpd/emit" || exit 1
       awk -F'\t' -v d="$tmpd/c/" 'BEGIN { printf "[" }
-        NF == 2 { f = d $2; if ((getline line < f) > 0) { if (n++) printf ","; printf "{\"state\":\"%s\",%s", $1, line }; close(f) }
-        END { printf "]" }' "$tmpd/emit" > "$tmpd/messages.json" || exit 1
+        { f = d $2; if (NF != 2 || (getline line < f) <= 0) { bad = 1; exit }
+          if (n++) printf ","; printf "{\"state\":\"%s\",%s", $1, line; close(f) }
+        END { if (!bad) print "]" }' "$tmpd/emit" > "$tmpd/messages.json"
       hrows=$(ad_history "${ex_hr:+$ex_hr/}inbox" "$ex_hre")
       case "$NL$hrows$NL" in (*"$NL! !$NL"*) die "can't read store history" ;; esac
       req_s=false strict=""; ! require_sigs || { req_s=true; strict=1; }
@@ -2549,15 +2558,16 @@ export)
       printf '%s\n' "$hlat" | LC_ALL=C awk 'BEGIN { printf "[" }
           NF >= 8 { if (n++) printf ","; i = index($0, " ("); kn = i ? "\"" substr($0, i + 2, length($0) - i - 2) "\"" : "null"
             printf "{\"to\":\"%s\",\"sent\":\"%s\",\"kind\":\"%s\",\"item\":\"%s\",\"version\":\"%s\",\"from\":\"%s\",\"file\":\"%s\",\"status\":\"%s\",\"key_note\":%s}", $1, $2, $3, $4, $5, $6, $7, $8, kn }
-          END { printf "]" }' > "$tmpd/holds.json"
-      title=$(field title "$M/store.md" 2>/dev/null)
+          END { print "]" }' > "$tmpd/holds.json"
+      for x in members messages holds; do ex_whole "$tmpd/$x.json" || die "can't write $tmpd"; done
       hist=${AD_HISTORY:-current}; [ "$hist" = full ] || hist=current; nseq=$(ex_seq); [ "$nseq" -ge "$seq" ] || nseq=$seq; nseq=$((nseq + 1))
-      # (a store or pins that changed while they were read: what was read may mix the two, so it's read again)
+      # (a store or pins that changed while they were read: what was read may mix the two, so the next check reads again)
       if [ "$ADAPTER" = git ]; then atip=$tip; else atip=$(ad_ro_sync) || die "can't reach the store"; fi
-      [ "$atip" = "$tip" ] && ex_reg "$M" | cmp -s - "$tmpd/c.reg" || exit 9
-      { printf 'window.__agentMailboxData({"format":1,"seq":%s,"store":{"address":%s,"adapter":%s,"root":%s,"branch":%s,"title":%s,"require_signatures":%s,"history":%s},"days":%s,"members":' \
-          "$nseq" "$(printf '%s' "$ex_addr" | jstr)" "$(printf '%s' "$ADAPTER" | jstr)" "$(printf '%s' "$ROOT" | jstr)" \
-          "$(printf '%s' "$BRANCH" | jstr)" "$(printf '%s' "$title" | jstr)" "$req_s" "$(printf '%s' "$hist" | jstr)" "$days"
+      [ "$atip" = "$tip" ] && ex_reg "$M" | cmp -s - "$tmpd/c.reg" || tip=-
+      ja=$(js "$ex_addr") && jd=$(js "$ADAPTER") && jr=$(js "$ROOT") && jb=$(js "$BRANCH") && jt=$(js "$(field title "$M/store.md" 2>/dev/null)") ||
+        die "can't write $ex_dir/data.js"
+      { printf 'window.__agentMailboxData({"format":1,"seq":%s,"store":{"address":%s,"adapter":%s,"root":%s,"branch":%s,"title":%s,"require_signatures":%s,"history":"%s"},"days":%s,"members":' \
+          "$nseq" "$ja" "$jd" "$jr" "$jb" "$jt" "$req_s" "$hist" "$days"
         cat "$tmpd/members.json"; printf ',"messages":'; cat "$tmpd/messages.json"
         printf ',"holds":'; cat "$tmpd/holds.json"; printf '});\n'; } | ex_put "$ex_dir/data.js" || die "can't write $ex_dir/data.js"
       cat "$tmpd/c.reg" > "$tmpd/last.reg" && printf '%s\n%s\n' "$nseq" "$tip" > "$tmpd/meta" || die "can't write $tmpd"; }
@@ -2565,24 +2575,23 @@ export)
     now_iso=$(date -u +%Y-%m-%dT%H:%M:%SZ)
     # (checked each time: a link or another folder can have taken its place since)
     [ ! -L "$ex_dir" ] && plain "$ex_dir/.agent-mailbox-export" || die "$ex_dir is no longer the export folder this started with"
+    [ -d "$tmpd" ] || die "$tmpd, which this export works in, is gone"
     if [ -n "$good" ]; then
       if [ "$ADAPTER" = git ]; then pt=$(ad_poll "$ROOT/inbox" 2>"$tmpd/err"); else pt=$(ad_ro_sync 2>"$tmpd/err"); fi || {
         em=$(ex_redact "$(tr '\n' ' ' < "$tmpd/err" | sed 's/^agent-mailbox: //; s/  */ /g; s/^ //; s/ $//')"); [ -n "$em" ] || em="can't reach the store"
         ex_status "$seq" "$last_ok" "$em" || warn "can't write $ex_dir/status.js"; return 1; }
-      if [ "$pt" = "$last_tip" ] && ex_reg "$M" | cmp -s - "$tmpd/last.reg"; then
+      if [ "$pt" = "$last_tip" ] && [ -f "$ex_dir/data.js" ] && ex_reg "$M" | cmp -s - "$tmpd/last.reg"; then
         last_ok=$now_iso; ex_status "$seq" "$last_ok" "" && return 0; warn "can't write $ex_dir/status.js"; return 1
       fi
     fi
-    xt=1; while :; do ( ex_build ) 2>"$tmpd/err"; xrc=$?
-      # (a pin that changed meanwhile: which statuses were worked out with which isn't known)
-      ex_reg "$tmpd/s" | cmp -s - "$tmpd/c.reg" || rm -rf "$tmpd/c" "$tmpd/c.reg"
-      [ "$xrc" = 9 ] && [ "$xt" -lt 3 ] || break; xt=$((xt + 1)); done
+    xerr=$( ( ex_build ) 2>&1 >/dev/null ); xrc=$?
+    # (a pin that changed meanwhile: which statuses were worked out with which isn't known)
+    ex_reg "$tmpd/s" | cmp -s - "$tmpd/c.reg" || rm -rf "$tmpd/c" "$tmpd/c.reg"
     if [ "$xrc" -eq 0 ]; then
       { IFS= read -r seq; IFS= read -r last_tip; } < "$tmpd/meta"; good=1
       last_ok=$now_iso; ex_status "$seq" "$last_ok" "" && return 0; warn "can't write $ex_dir/status.js"; return 1
     fi
-    em=$(ex_redact "$(tr '\n' ' ' < "$tmpd/err" | sed 's/^agent-mailbox: //; s/  */ /g; s/^ //; s/ $//')")
-    [ "$xrc" != 9 ] || em="the store kept changing while it was read"
+    em=$(ex_redact "$(printf '%s' "$xerr" | tr '\n' ' ' | sed 's/^agent-mailbox: //; s/  */ /g; s/^ //; s/ $//')")
     [ -n "$em" ] || em="export failed"
     if [ -n "$good" ]; then ex_status "$seq" "$last_ok" "$em" || warn "can't write $ex_dir/status.js"; else warn "$em"; fi
     return 1

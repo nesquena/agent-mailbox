@@ -546,6 +546,73 @@ as_al() { HOME="$H" "$SH" "$CLI" "$@"; }
   [ -z "$(ls -A "$T/exp-priv")" ]
 }
 
+# cut_awk <dir> <text>: an awk in <dir> that, while <dir>/cut exists, writes only part of an output whose program holds
+# <text>, and still exits 0, as some do on a full disk
+cut_awk() {
+  mkdir -p "$1"
+  cat > "$1/awk" <<EOF
+#!/bin/sh
+real=$(command -v awk)
+case "\$*" in (*'$2'*) if [ -e "$1/cut" ]; then "\$real" "\$@" | head -c 60; exit 0; fi ;; esac
+exec "\$real" "\$@"
+EOF
+  chmod +x "$1/awk"
+}
+
+@test "a piece of the export that was only partly written never reaches data.js, then or later" {
+  dirstore cut; as_al send al m1 "$T/body.md" --hold "rel/1 v1" >/dev/null
+  local n=0 w wp
+  for w in 'key_fingerprint' 'if (!bad) print' 'kn = i ?'; do
+    n=$((n + 1)); cut_awk "$T/cut$n" "$w"; : > "$T/cut$n/cut"
+    expect 1 "can't write" env HOME="$H" PATH="$T/cut$n:$PATH" "$SH" "$CLI" export "$T/exp-cut$n"
+    [ ! -e "$T/exp-cut$n/data.js" ]
+    rm "$T/cut$n/cut"
+    expect 0 "^$" env HOME="$H" PATH="$T/cut$n:$PATH" "$SH" "$CLI" export "$T/exp-cut$n"
+  done
+  # a watch that can't write a new message in full keeps the last good data.js, and shows the message once it can
+  HOME="$H" PATH="$T/cut1:$PATH" "$SH" "$CLI" export "$T/exp-cutw" --watch 1 >/dev/null 2>&1 3>&- &
+  wp=$!; BG_PIDS="$BG_PIDS $wp"
+  within 60 test -f "$T/exp-cutw/status.js"
+  cat "$T/exp-cutw/data.js" > "$T/cut-good"
+  : > "$T/cut1/cut"
+  as_al send al m2 "$T/body.md" >/dev/null
+  within 60 grep -q "can't write" "$T/exp-cutw/status.js"
+  cmp "$T/exp-cutw/data.js" "$T/cut-good"
+  rm "$T/cut1/cut"
+  within 60 grep -q '"error":null' "$T/exp-cutw/status.js"
+  load_export "$T/exp-cutw/data.js" "$T/exp-cutw/status.js" "
+    if (!data.messages.some(m => m.topic === 'm2' && m.body)) throw new Error(JSON.stringify(data.messages));
+  "
+}
+
+@test "a dir store that changes while it's read is exported, and read again at the next check" {
+  dirstore busy; as_al send al m1 "$T/body.md" >/dev/null
+  # new mail comes each time a signature or header is read, as on a busy store
+  mkdir -p "$T/busy-bin"
+  cat > "$T/busy-bin/cksum" <<EOF
+#!/bin/sh
+[ ! -e "$T/busy-on" ] || : > "$D/mailbox/inbox/al/20990101T0000\$((\$\$ % 60 / 10))\$((\$\$ % 10))Z-al-x\$\$.md"
+exec $(command -v cksum) "\$@"
+EOF
+  chmod +x "$T/busy-bin/cksum"
+  : > "$T/busy-on"
+  expect 0 "^$" env HOME="$H" PATH="$T/busy-bin:$PATH" "$SH" "$CLI" export "$T/exp-busy"
+  rm "$T/busy-on"
+  load_export "$T/exp-busy/data.js" "$T/exp-busy/status.js" "
+    if (!data.messages.some(m => m.topic === 'm1')) throw new Error('missing m1');
+  "
+}
+
+@test "--watch needs a number, and writes data.js again when it's gone" {
+  dirstore gone2
+  expect 1 "--watch must be whole seconds" as_al export "$T/exp-g2" --watch ""
+  as_al export "$T/exp-g2" --watch 1 >/dev/null 2>&1 3>&- &
+  local wp=$!; BG_PIDS="$BG_PIDS $wp"
+  within 60 test -f "$T/exp-g2/status.js"
+  rm "$T/exp-g2/data.js"
+  within 60 test -f "$T/exp-g2/data.js"
+}
+
 @test "holds says once that a store stopped requiring signatures" {
   dirstore once
   sed 's/^require_signatures: .*/require_signatures: true/' "$D/mailbox/store.md" > "$T/once-md"; cat "$T/once-md" > "$D/mailbox/store.md"
