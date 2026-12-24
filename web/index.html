@@ -102,6 +102,7 @@ time { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: 
 
 .pane, .side-col { min-width: 0; }
 .pane-head { display: flex; align-items: baseline; gap: var(--sp-2); padding: var(--sp-4) var(--gutter) var(--sp-1); }
+.pane-days { margin-left: auto; font-size: var(--fs-sm); color: var(--muted); }
 .feed-pane > .pane-head, #feed-list > .empty-state { padding-left: calc(var(--gutter) + var(--sp-1)); }
 .pane-title { font-size: var(--fs-sm); font-weight: 650; }
 .side-note { margin: 0; padding: var(--sp-1) var(--gutter) var(--sp-3); font-size: var(--fs-sm); color: var(--muted); }
@@ -268,9 +269,8 @@ time { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: 
 
   <aside id="side-col" class="side-col" aria-label="Mailbox summary">
     <section class="side-section requests-section" aria-label="Open requests">
-      <div class="pane-head"><h2 class="pane-title">Open requests</h2><span id="req-count" class="count">0</span></div>
+      <div class="pane-head"><h2 class="pane-title">Open requests</h2><span id="req-count" class="count">0</span><span id="req-days" class="pane-days"></span></div>
       <div id="req-list"></div>
-      <p id="req-note" class="side-note" hidden></p>
     </section>
     <section class="side-section holds-section" aria-label="Holds and releases">
       <div class="pane-head"><h2 class="pane-title">Holds &amp; releases</h2><span id="hold-count" class="count">0</span></div>
@@ -785,9 +785,10 @@ time { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: 
   function renderRequests() {
     var reqs = state.reqs, list = $("req-list");
     $("req-count").textContent = str(reqs.length);
-    var days = state.data && str(state.data.days), span = days ? " in the last " + (days === "1" ? "day" : days + " days") : "";
-    $("req-note").hidden = !days; $("req-note").textContent = "Older unread mail isn't in this export.";
-    if (!reqs.length) { reqBtnMap.clear(); list.replaceChildren(el("p", "empty-state", "No open requests" + span + ".")); return; }
+    var days = state.data && str(state.data.days), span = days ? "last " + (days === "1" ? "day" : days + " days") : "";
+    // An export leaves out older mail, unread or not, so the heading says which days these are.
+    $("req-days").textContent = span;
+    if (!reqs.length) { reqBtnMap.clear(); list.replaceChildren(el("p", "empty-state", "No open requests" + (span ? " in the " + span : "") + ".")); return; }
     clearEmpty(list);
     patchList(list, reqs, reqBtnMap, function (r) { return r.id; },
       function (r) { return JSON.stringify([r.from, r.to, r.needs, r.topic, r.sent, r.status, r.key_note, when(r.sent, "short")]); },

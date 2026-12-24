@@ -493,7 +493,7 @@ NODE
     assert(tagsOf("hold-list") === "hold+bad! release conflict! malformed!", "holds: " + tagsOf("hold-list"));
     assert(tagsOf("member-list") === " retired", "members: " + tagsOf("member-list"));
     assert(doc.getElementById("tab-side-n").textContent === "4", "one request and three holds; a release is not a hold");
-    assert(doc.getElementById("req-note").hidden === false && doc.getElementById("req-note").textContent.includes("Older unread mail"), "the requests say what the export leaves out");
+    assert(doc.getElementById("req-days").textContent === "last 7 days", "the requests say which days they cover");
     const note = () => doc.getElementById("hold-list").children.map(text).filter(t => t.includes("keeps no consumed mail")).length;
     assert(note() === 0, "full history: no note");
     app.applyData({ format: 1, seq: 3, days: 7, store: { title: "S", history: "current" }, messages: [msg(1, { from: "", topic: "", sent: "", body: "", status: "bad" })], holds: [], members: [] });
