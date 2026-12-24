@@ -367,3 +367,34 @@ unreadable() { local f=$1; shift
   # a key that did change says nothing about the pin
   echo 0123456789abcdef > "$pin"; run as pr1 verify "$m1"; [ "$status" -eq 6 ] && [ "$output" = changed ]
 }
+
+@test "every command that opens the mailbox to work with mail remembers a store that requires signatures (dir and git)" {
+  command -v ssh-keygen >/dev/null 2>&1 || skip "needs ssh-keygen"
+  local ad store c m rm_c n=0
+  require() { # <true|false>: what store.md says, changed in the store itself
+    if [ "$ad" = dir ]; then sed "s/^require_signatures: .*/require_signatures: $1/" "$store/mailbox/store.md" > "$T/sm" && cat "$T/sm" > "$store/mailbox/store.md"
+    else rm_c="$T/smw-$((n += 1))"; git clone -q "$store" "$rm_c" && sed "s/^require_signatures: .*/require_signatures: $1/" "$rm_c/mailbox/store.md" > "$T/sm" &&
+      cat "$T/sm" > "$rm_c/mailbox/store.md" && git -C "$rm_c" -c user.name=t -c user.email=t@example.com commit -q --allow-empty -am "require $1" && git -C "$rm_c" push -q origin main; fi; }
+  echo hi > "$T/rs-body"
+  for ad in dir git; do
+    store="$T/rs-$ad"; [ "$ad" = dir ] || { store="$store.git"; git init -q --bare -b main "$store"; }
+    for a in "rsa-$ad" "rsb-$ad"; do as $a setup --store "$store" --adapter $ad --name $a >/dev/null; done
+    as "rsa-$ad" init >/dev/null
+    for a in "rsa-$ad" "rsb-$ad"; do as $a register --kind test --about t >/dev/null; done
+    as "rsb-$ad" send "rsa-$ad" first "$T/rs-body" >/dev/null
+    for c in list read sent later verify consume watch; do
+      # (a state folder with no record of the store's setting, and a message to work with)
+      find "$T/home-rsb-$ad/.local/state/agent-mailbox/pins" -name .strict -exec rm -f {} + 2>/dev/null || :
+      require false; m=$(as "rsa-$ad" send "rsb-$ad" "t-$c" "$T/rs-body"); m=${m##*/}; require true
+      case $c in
+        (later|verify|consume) run as "rsb-$ad" $c "$m" ;;
+        (watch) run as "rsb-$ad" watch 1 5 ;;
+        (*) run as "rsb-$ad" $c ;;
+      esac
+      [ "$status" -eq 0 ] || { printf '%s %s exit %s: %s\n' $ad $c "$status" "$output" >&2; return 1; }
+      require false; run as "rsb-$ad" holds "x#1" --version v1
+      printf '%s\n' "$output" | grep -q "still treating this store as strict" ||
+        { printf '%s: forgotten after %s: %s\n' $ad $c "$output" >&2; return 1; }
+    done
+  done
+}
