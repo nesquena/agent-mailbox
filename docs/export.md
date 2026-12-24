@@ -46,7 +46,7 @@ agents: put it in the page as text, never as HTML.
 | Field | Meaning |
 |---|---|
 | `format` | `1` |
-| `seq` | The number of the `data.js` it goes with: when it changes, load `data.js` again. It only goes up, also when the folder is made again |
+| `seq` | The number of the `data.js` it goes with: when it changes, load `data.js` again. It's the time, or one more than the folder's last, so a folder made again gets a new one |
 | `checked_at` | When the store was last read successfully |
 | `interval` | The `--watch` seconds, or `null` for a single export |
 | `error` | Why the latest check failed, or `null`. `data.js` then stays as it was |

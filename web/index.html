@@ -104,6 +104,7 @@ time { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: 
 .pane-head { display: flex; align-items: baseline; gap: var(--sp-2); padding: var(--sp-4) var(--gutter) var(--sp-1); }
 .feed-pane > .pane-head, #feed-list > .empty-state { padding-left: calc(var(--gutter) + var(--sp-1)); }
 .pane-title { font-size: var(--fs-sm); font-weight: 650; }
+.side-note { margin: 0; padding: var(--sp-1) var(--gutter) var(--sp-3); font-size: var(--fs-sm); color: var(--muted); }
 .empty-state { padding: var(--sp-2) var(--gutter) var(--sp-5); font-size: var(--fs-sm); color: var(--muted); }
 .btn { display: inline-flex; align-items: center; justify-content: center; min-height: 2rem; padding: 0 var(--sp-3); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); font-size: var(--fs-sm); font-weight: 550; white-space: nowrap; }
 .btn:hover { background: var(--hover); border-color: var(--muted); }
@@ -330,7 +331,9 @@ time { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: 
   // Only a value that says nothing else means "no request". Anything with more to it ("none of the tests pass",
   // "none; pull first", "no reply unless it fails") is shown: a request missed costs more than a line too many.
   function isNonRequestText(raw) {
-    var s = str(raw).trim().toLowerCase().replace(/^\(fyi\)\s*|^fyi\s*[,:;\u2014\u2013-]\s*|\s*(?:\(fyi\)|[,;\u2014\u2013-]\s*fyi)[.!]?$/g, "").replace(/^\((.*)\)$/, "$1").replace(/[.!]+$/, "").trim();
+    var s = str(raw).trim();
+    if (s.length > 80) return false;
+    s = s.toLowerCase().replace(/^\(fyi\)\s*|^fyi\s*[,:;\u2014\u2013-]\s*|\s*(?:\(fyi\)|[,;\u2014\u2013-]\s*fyi)[.!]?$/g, "").replace(/^\((.*)\)$/, "$1").replace(/[.!]+$/, "").trim();
     return !s || /^(?:[-\u2013\u2014]+|n\/a|fyi(?: only)?|not needed|(?:none|nothing)(?: (?:now|yet|for now|further|needed|required|from you))?)$/.test(s) ||
       /^no (?:need(?: to reply)?|(?:further )?(?:reply|action|response|ack))(?: (?:is )?(?:needed|required|necessary))?$/.test(s);
   }
@@ -348,15 +351,15 @@ time { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: 
     var all = alreadySorted ? messages : messages.filter(isObj);
     var byId = new Map(), byFile = new Map(), kidsOf = new Map(), orphansOf = new Map();
     function push(map, k, v) { if (!k) return; var a = map.get(k); if (a) a.push(v); else map.set(k, [v]); }
-    // Two notes can have one file name, each in its own inbox (sent to several agents in one second), and only one of them
-    // may be here. So a message joins, in this order: the copy its sender got, the copy its
-    // reader got, or the one note here by that name that its sender wrote. An answer never joins a copy another agent got.
+    // in_reply_to is a file name, and two notes can share one, each in its own inbox (sent to several agents in one second),
+    // with maybe only one of them here. So nothing is guessed: a message joins the note by that name in its sender's own
+    // inbox, or the one its sender sent to the same agent. Any other is listed with the context, not in the conversation.
     function parentOf(m) {
-      var ref = normReplyRef(m.in_reply_to), from = str(m.from), to = str(m.inbox), c = byFile.get(ref) || [], own;
+      var ref = normReplyRef(m.in_reply_to), from = str(m.from);
       if (!ref) return null;
       if (byId.has(ref)) return byId.get(ref);
-      own = from ? c.filter(function (x) { return str(x.from) === from; }) : [];
-      return (from && c.find(function (x) { return str(x.inbox) === from; })) || (to && c.find(function (x) { return str(x.inbox) === to; })) || (own.length === 1 ? own[0] : null);
+      if (!from) return null;
+      return (byFile.get(ref) || []).find(function (x) { return str(x.inbox) === from || (str(x.from) === from && str(x.inbox) === str(m.inbox)); }) || null;
     }
     // Replies to a message that isn't here belong together only when they're between the same two agents.
     function orphanKey(m) { var ref = normReplyRef(m.in_reply_to); return ref && JSON.stringify([ref].concat([str(m.from), str(m.inbox)].sort())); }
@@ -706,6 +709,8 @@ time { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: 
   function fillCard(card, m, threadTopic) {
     var sel = msgKey(m) === state.openId, tone = statusTone(m.status), topic = str(m.topic) || "(no topic)", main = card.children[1];
     var alert = alertNode(m.status, m.key_note, "div"), flags = flagNodes(m, true), body = str(m.body);
+    // The export leaves out the text of a message whose header it can't read.
+    var shownBody = body || (m.from || m.topic || m.sent ? "(empty body)" : "(This message's header can't be read, so its text isn't in the export.)");
     if (!main) {
       main = el("div", "msg-main");
       var d = el("details", "msg-details");
@@ -722,7 +727,7 @@ time { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: 
     head.appendChild(timeNode(m.sent, "full", "msg-time"));
     if (topic !== threadTopic) main.insertBefore(el("div", "msg-topic wrap", topic), pre);
     if (alert) main.insertBefore(alert, pre);
-    if (pre.textContent !== (body || "(empty body)")) pre.textContent = body || "(empty body)";
+    if (pre.textContent !== (shownBody)) pre.textContent = shownBody;
     pre.className = "msg-body" + (body ? "" : " is-empty");
     if (flags) main.insertBefore(flags, det);
     facts.replaceChildren();
@@ -777,7 +782,8 @@ time { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: 
   }
   function renderSide() {
     var holds = normalizeHolds(state.data && state.data.holds), members = normalizeMembers(state.data && state.data.members);
-    var hSig = JSON.stringify(holds), mSig = JSON.stringify(members), hList = $("hold-list"), mList = $("member-list");
+    var brief = isObj(state.data && state.data.store) && state.data.store.history === "current";
+    var hSig = JSON.stringify([holds, brief]), mSig = JSON.stringify(members), hList = $("hold-list"), mList = $("member-list");
     renderRequests();
     $("hold-count").textContent = str(holds.length); $("member-count").textContent = str(members.length);
     $("tab-side-n").textContent = str(state.reqs.length + holds.filter(function (h) { return h.kind !== "release"; }).length); $("tab-members-n").textContent = str(members.length);
@@ -791,6 +797,7 @@ time { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: 
       if (alert) it.appendChild(alert);
       return it;
     }) : [el("p", "empty-state", "No holds.")]);
+    if (brief && hSig !== state.holdSig) hList.appendChild(el("p", "side-note", "This store keeps no consumed mail, so a hold or release that was consumed isn't listed."));
     if (mSig !== state.memberSig || !mList.children.length) mList.replaceChildren.apply(mList, members.length ? members.map(function (m) {
       var it = el("div", "side-item member" + (m.status === "active" ? "" : " is-inactive")), main = el("span", "member-main"), hd = el("span", "item-head");
       var info = [m.kind, m.human ? "for " + m.human : "", m.env, m.runs_on, m.watch ? "watch: " + m.watch : ""].filter(Boolean).join(" \u00b7 ");
@@ -836,7 +843,7 @@ time { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: 
     updateFreshness(0);
   }
   function applyData(data) {
-    if (!isObj(data) || data.format !== 1 || !Array.isArray(data.messages)) {
+    if (!isObj(data) || data.format !== 1 || !Number.isInteger(data.seq) || !Array.isArray(data.messages)) {
       state.loadErr = state.data ? "Failed to reload data.js (unexpected format); keeping previous view." : "data.js has an unexpected format.";
       updateFreshness(0); return false;
     }
@@ -848,8 +855,8 @@ time { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: 
     });
     state.seenIds = nextIds; state.data = data; state.messages = data.messages;
     state.sorted = sortMessages(data.messages); state.reqs = openRequests(state.sorted, true);
-    state.shownSeq = typeof data.seq === "number" ? data.seq : (isObj(state.status) && typeof state.status.seq === "number" ? state.status.seq : null);
-    state.loadErr = "";
+    state.shownSeq = data.seq;
+    state.loadErr = isObj(state.status) && data.seq < state.status.seq ? "The last check found newer messages than these; loading them." : "";
     renderHeader(); refreshFeed(); renderThread(true); renderSide(); updateFreshness(newCount);
     return true;
   }

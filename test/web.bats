@@ -249,6 +249,7 @@ NODE
     ];
     for (const n of nonReqs) assert(!logic.isOpenRequest({ state: "unread", needs: n }), "should NOT be open request: " + JSON.stringify(n));
     // Anything that says more than "nothing" is shown, conditions included
+    const t0 = Date.now(); assert(!logic.isNonRequestText("none" + " ".repeat(300000) + "x") && Date.now() - t0 < 1000, "a very long needs line is quick");
     for (const n of ["nonetheless check PR", "none-based check", "nothing-left check", "review of #373", "none? please confirm",
       "none of the integration tests pass; please look today", "no response from the deploy box since 14:00; please restart it",
       "nothing works after the upgrade, please roll back", "No reply needed unless the build fails; then re-run it",
@@ -308,11 +309,12 @@ NODE
     // The sender following up on their own note to the same agent
     const fu = { id: "inbox/dave/fu.md", file: "fu.md", inbox: "dave", from: "al", sent: "2026-12-24T06:03:00Z", in_reply_to: "n.md" };
     assert(ids(two.concat(fu), fu) === "dave/n,al/rd,dave/fu", "follow-up: " + ids(two.concat(fu), fu));
-    // Somebody else brought in: the note its reader got, or the one its sender wrote to a third agent
+    assert(ids([two[0], two[3], fu], fu) === "al/rd,dave/fu", "dave answered and his copy is gone: the follow-up goes with his answer, not with the copy of carol: " + ids([two[0], two[3], fu], fu));
+    // Somebody else brought in: which note is meant is not certain, so it is listed with the context instead
     const third = { id: "inbox/dave/t.md", file: "t.md", inbox: "dave", from: "erin", sent: "2026-12-24T06:04:00Z", in_reply_to: "n.md" };
-    assert(ids([two[0], two[1], third], third) === "dave/n,dave/t", "third agent: " + ids([two[0], two[1], third], third));
+    assert(ids([two[0], two[1], third], third) === "dave/t", "third agent: " + ids([two[0], two[1], third], third));
     const fwd = { id: "inbox/erin/f.md", file: "f.md", inbox: "erin", from: "al", sent: "2026-12-24T06:05:00Z", in_reply_to: "n.md" };
-    assert(ids([two[0], fwd], fwd) === "carol/n,erin/f" && ids([two[0], two[1], fwd], fwd) === "erin/f", "passed on: joined only when it can be one note");
+    assert(ids([two[0], fwd], fwd) === "erin/f" && logic.buildThread([two[0], fwd], fwd).sameContext.length === 1, "passed on: not guessed");
     // An answer in the same second comes after its message, whatever the names
     const same = [{ id: "inbox/z/q.md", file: "q.md", inbox: "z", from: "al", sent: "2026-12-24T06:00:00Z", in_reply_to: "none" },
       { id: "inbox/al/a.md", file: "a.md", inbox: "al", from: "z", sent: "2026-12-24T06:00:00Z", in_reply_to: "q.md" }];
@@ -485,6 +487,12 @@ NODE
     assert(tagsOf("hold-list") === "hold+bad! release conflict! malformed!", "holds: " + tagsOf("hold-list"));
     assert(tagsOf("member-list") === " retired", "members: " + tagsOf("member-list"));
     assert(doc.getElementById("tab-side-n").textContent === "4", "one request and three holds; a release is not a hold");
+    const note = () => doc.getElementById("hold-list").children.map(text).filter(t => t.includes("keeps no consumed mail")).length;
+    assert(note() === 0, "full history: no note");
+    app.applyData({ format: 1, seq: 3, days: 7, store: { title: "S", history: "current" }, messages: [msg(1, { from: "", topic: "", sent: "", body: "", status: "bad" })], holds: [], members: [] });
+    assert(note() === 1, "a store without history says what the list leaves out");
+    app.openThread("inbox/a/m1.md");
+    assert(text(find(doc.getElementById("thread-chain-list").children[0], "msg-body")[0]).includes("header can"), "unreadable header is said"); app.closeThread();
     app.applyData(all);
 
     // Day headings: one per local day, on the first row of that day only
@@ -595,6 +603,9 @@ NODE
     const slow = poll(s6b); app.tick();
     assert(slow && pill().includes("every 30 s"), "status.js of messages not shown yet must not count: " + pill());
     slow.onerror();
+    const old = poll(s6b); ctx.__agentMailboxData(goodData(1, 4)); old.onload();
+    assert(/newer messages than these/.test(doc.getElementById("alert-banner-text").textContent) && !pill().startsWith("Live"), "older data than the status: " + pill());
+    const old2 = poll(s6b); assert(old2, "asked for again"); old2.onerror();
     assert(/keeping previous view/.test(pill()), "data.js failed: " + pill());
     const back = poll(s6b); ctx.__agentMailboxData(goodData(2, 4)); back.onload();
     assert(pill().includes("every 77 s"), "loaded: " + pill());
@@ -629,6 +640,10 @@ NODE
     app.openThread("inbox/a/1.md", "inbox/a/1.md", "feed", false);
     app.applyData({ format: 1, seq: 2, days: 7, store: data.store, members: [], messages: [], holds: [] });
     assert(doc.getElementById("live-announce").textContent.includes("no longer in this export"), "disappeared thread must announce");
+    // ...and focus that was elsewhere stays there
+    app.applyData(data); app.openThread("inbox/a/1.md", "inbox/a/1.md", "feed", false); doc.getElementById("tab-members").focus();
+    app.applyData({ format: 1, seq: 3, days: 7, store: data.store, members: [], messages: [], holds: [] });
+    assert(doc.activeElement.id === "tab-members", "a message leaving must not take the focus: " + doc.activeElement.id);
     assert(ops.forbidden.length === 0, "forbidden DOM ops: " + ops.forbidden.join(", "));
     assert(ops.textWrites.some(t => t.includes("<script>alert(1)</script>")), "literal script tag missing");
     assert(ops.textWrites.some(t => t.includes("https://evil.invalid/img.png")), "URL missing as plain text");
@@ -649,7 +664,7 @@ NODE
     assert(logic.openRequests(fData.messages).length >= 3, "expected >= 3 open requests");
     const target = fData.messages.find(m => m.file === "20261224T035500Z-aurora-planner-release-0.9-gate.md");
     const th = logic.buildThread(fData.messages, target);
-    assert(th.chain.length === 5 && th.sameContext.length === 3, "expected 5 chain + 3 context");
+    assert(th.chain.length === 2 && th.sameContext.length === 6, "expected 2 chain + 6 context, got " + th.chain.length + "+" + th.sameContext.length);
     app.applyStatus(fStatus, ""); app.applyData(fData); app.openThread(target.id);
     assert(ops.forbidden.length === 0, "forbidden DOM ops on fixture: " + ops.forbidden.join(", "));
   '
