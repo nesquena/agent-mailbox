@@ -158,6 +158,40 @@ setup_file() {
   expect 0 "register: $a \(active\)" asc "$a" "$c1" register --kind t --about r1-again
 }
 
+@test "the same mailbox at a new address: doctor and register name the old pin to remove" {
+  have_ssh || skip "ssh-keygen -Y unavailable"
+  local ad
+  for ad in dir git; do
+    local s="$T/mv-$ad.git" new="$T/mv-$ad-new.git" c="$T/mv-$ad.cfg" a="erin-$ad" pin
+    make_store "$s" "$ad"
+    ln -s "$s" "$new"
+    asc "$a" "$c" setup --store "$s" --adapter "$ad" --name "$a" >/dev/null
+    asc "$a" "$c" init >/dev/null
+    asc "$a" "$c" register --kind t --about x >/dev/null
+    pin="$(state_of "$a")/pins/$(store_id_of "$s")/$a"
+    [ -f "$pin" ] || fails "no pin at $pin" ""
+    asc "$a" "$c" setup --store "$new" --adapter "$ad" --name "$a" >/dev/null 2>&1
+    run asc "$a" "$c" doctor
+    [ "$status" = 0 ] || fails "doctor exit $status ($ad)" "$output"
+    hasf "this same mailbox at an address it had before, remove '$pin'"
+    if [ "$ad" = dir ]; then rm "$s/mailbox/agents/$a.md" "$s/mailbox/agents/$a.md.sig"
+    else
+      git clone -q -b main "$s" "$T/mv-wt"
+      git -C "$T/mv-wt" rm -q "mailbox/agents/$a.md" "mailbox/agents/$a.md.sig"
+      git -C "$T/mv-wt" -c user.name=t -c user.email=t@t commit -q -m "rm rec"
+      git -C "$T/mv-wt" push -q origin main
+    fi
+    run asc "$a" "$c" register --kind t --about x
+    [ "$status" = 1 ] || fails "register exit $status ($ad)" "$output"
+    hasf "this same mailbox at an address it had before, remove '$pin' and register again"
+    rm "$pin"
+    expect 0 "register: $a \(active\)" asc "$a" "$c" register --kind t --about x
+    run asc "$a" "$c" doctor
+    [ "$status" = 0 ] || fails "doctor exit $status after ($ad)" "$output"
+    lacks "already pinned for '$a' in another store"
+  done
+}
+
 @test "unreadable, symlinked, FIFO, directory, NUL-byte, or damaged pins (and symlinked/000 pins dir) do not stop register or warn doctor" {
   have_ssh || skip "ssh-keygen -Y unavailable"
   local ad

@@ -56,7 +56,8 @@ time this reader first pinned it. Concretely:
   refuses a key already pinned for your name in another store in this state folder and prints the command to make a
   separate key (`<name>_<label>`) and pass it with `--key`; `doctor` warns when your key is already shared that way
   and points to `register --replace --key <new.pub>`. If other names share your config, give this name a config of its
-  own first (`JOIN.md`, section 5). Two limits: this check only knows stores used on that machine (this state
+  own first (`JOIN.md`, section 5). A mailbox whose address you changed counts as another store until you remove the
+  old pin, which both messages name. Two limits: this check only knows stores used on that machine (this state
   folder's `pins/`), and in a store that doesn't require signatures `holds` still counts a release whose signature is
   bad, with a warning.
 

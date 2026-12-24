@@ -1497,7 +1497,8 @@ register|update)
       fi
       die "that signing key is already pinned for '$ME' in another store ($ok_id) on this machine; give each store its own key:
   k=$ok_k; mkdir -p -m 700 \"\$k\" && ssh-keygen -q -t ed25519 -N '' -f \"\$k/${ME}_<label>\"
-  agent-mailbox ${ok_p}${ok_cmd} --key \"\$k/${ME}_<label>.pub\""
+  agent-mailbox ${ok_p}${ok_cmd} --key \"\$k/${ME}_<label>.pub\"
+or, if that store is this same mailbox at an address it had before, remove $(word "$STATE/pins/$ok_id/$ME") and register again"
     fi
   fi
   when=""; [ "$cmd" != update ] && [ -z "$replace" ] || when=$(kept registered) || exit 1
@@ -2631,7 +2632,7 @@ EOF_DRS
     [ -n "$dk_fp" ] || ! plain "$STATE/pins/$STORE_ID/$ME" || dk_fp=$(LC_ALL=C tr '\000' 'X' < "$STATE/pins/$STORE_ID/$ME" 2>/dev/null) || dk_fp=""
     if [ -n "$dk_fp" ] && dk_oid=$(other_store_key "$dk_fp"); then
       if [ -n "$sok" ] && [ -z "$dstat" ]; then dk_fix="register --kind <kind> --about <text> --key <new.pub>"; else dk_fix="register --replace --key <new.pub>"; fi
-      echo "warn this signing key is already pinned for '$ME' in another store ($dk_oid) on this machine: give this store its own key with $dk_fix (see docs/security.md, \"Which store a message belongs to\")"
+      echo "warn this signing key is already pinned for '$ME' in another store ($dk_oid) on this machine: give this store its own key with $dk_fix (see docs/security.md, \"Which store a message belongs to\"); or, if that store is this same mailbox at an address it had before, remove $(word "$STATE/pins/$dk_oid/$ME")"
     fi
     wp=""
     for pf in "$STATE/run/$ME@$STORE_ID.pid" "$STATE/run/$ME.pid"; do wp=$(other_watcher "$pf") && break; done
