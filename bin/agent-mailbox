@@ -2688,6 +2688,8 @@ export)
     xerr=$( ( ex_build ) 2>&1 >/dev/null ); xrc=$?
     # (a pin that changed meanwhile: which statuses were worked out with which isn't known)
     ex_reg "$tmpd/s" | cmp -s - "$tmpd/c.reg" || rm -rf "$tmpd/c" "$tmpd/c.reg"
+    # (a build's own files are done with, whole or not: left there, they could be what keeps the disk full)
+    rm -rf "$tmpd/s" "$tmpd/m" "$tmpd/m.sig" "$tmpd/j" "$tmpd/emit" "$tmpd/data" "$tmpd"/*.json
     if [ "$xrc" -eq 0 ]; then
       { IFS= read -r seq; IFS= read -r last_tip; IFS= read -r last_sum; } < "$tmpd/meta"; good=1
       last_ok=$now_iso; ex_status "$seq" "$last_ok" "" && return 0; warn "can't write $ex_dir/status.js"; return 1
@@ -2702,6 +2704,9 @@ export)
   # a file larger than the lock's. Without $tmpd, the next step stops and says so)
   ex_room() { while [ -d "$tmpd" ] && ! dd if=/dev/zero of="$tmpd/room" bs=4096 count=1 2>/dev/null; do
       ex_failed "can't write in $STATE (is the disk full?)"; ex_sleep; done; rm -f "$tmpd/room"; }
+  # (the disk can fill while the lock waits for another command's, too. Without $tmpd, the state folder may be gone:
+  # stop)
+  ad_full() { [ -d "$tmpd" ] || die "$1"; ex_failed "$1"; ex_sleep; ex_room; }
   if [ -z "$wsec" ]; then ex_step || exit 1; exit 0; fi
   # (another export of this store can hold its copy for minutes; this one waits, and status.js shows it's behind)
   AGENT_MAILBOX_LOCK_WAIT=${AGENT_MAILBOX_LOCK_WAIT:-99999}
