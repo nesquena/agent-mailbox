@@ -1331,7 +1331,7 @@ JS_ESC='function esc(s,  i) { if (s !~ /[\001-\037"\\<\377]/) return s
 jstr() { LC_ALL=C tr '\000' '\377' | LC_ALL=C awk "$JS_ESC"'
   BEGIN { printf "\"" } { printf "%s%s", (NR > 1 ? "\\u000a" : ""), esc($0) } END { printf "\"" }'; }
 ex_redact() { printf '%s' "$1" | sed -E 's#([A-Za-z][A-Za-z0-9+.-]*://)[^/[:space:]]*@#\1#g; s#(^|[[:space:]'"'"'"])[^/:@[:space:]'"'"'"]+@([^/:[:space:]'"'"'"]+:)#\1\2#g'; }
-ex_put() ( umask 077; ep_f=$1 ep_t="${1%/*}/.${1##*/}.tmp.$$"; rm -f "$ep_t" 2>/dev/null; [ ! -L "$ep_f" ] || exit 1
+ex_put() ( umask 077; ep_f=$1 ep_t="${1%/*}/.${1##*/}.tmp.$$"; rm -f "$ep_t" 2>/dev/null; [ ! -L "$ep_f" ] && [ ! -d "$ep_f" ] || exit 1
   ( trap '' XFSZ; set -C; cat > "$ep_t" ) 2>/dev/null && plain "$ep_t" && mv -f "$ep_t" "$ep_f" 2>/dev/null || { rm -f "$ep_t" 2>/dev/null; exit 1; } )
 # ex_rec_json <mode:msg|mem> <file> <a1> <a2> <a3> <a4>: emit one JSON record (for msg, without leading '{"state":...,').
 # A message's body is printed as it's read; one whose header never closes has no fields and no body
@@ -2471,23 +2471,31 @@ export)
   ex_status() { es_err="null"; [ -z "${3:-}" ] || es_err=$(printf '%s' "$3" | jstr)
     printf 'window.__agentMailboxStatus({"format":1,"seq":%s,"checked_at":"%s","interval":%s,"error":%s});\n' \
       "$1" "$2" "${wsec:-null}" "$es_err" | ex_put "$ex_dir/status.js"; }
-  ex_pins_fp() { ep_d="$STATE/pins/$STORE_ID"
-    { [ ! -d "$ep_d" ] || for ep_f in "$ep_d"/* "$ep_d"/.strict; do [ -e "$ep_f" ] || [ -L "$ep_f" ] || continue
-      printf '%s\t' "${ep_f##*/}"; if plain "$ep_f"; then cat -- "$ep_f" 2>/dev/null || printf '!u'; else printf '!n'; fi; printf '\n'; done; } | cksum | cut -d' ' -f1-2; }
-  ex_addr=$(ex_redact "$STORE") ex_hr=$(no_dots "$ROOT") ex_hre='^(hold|release):' good="" last_tip="" last_reg="" last_pfp="" last_ok=""
-  # (seq goes on from the folder's last export, so a page that's open sees it go up)
-  seq=$(sed -n '1s/^window.__agentMailboxStatus({"format":1,"seq":\([0-9][0-9]*\),.*/\1/p' "$ex_dir/status.js" 2>/dev/null)
-  case "$seq" in (''|0*|*[!0-9]*) seq=0 ;; esac; [ ${#seq} -le 9 ] || seq=0
+  ex_addr=$(ex_redact "$STORE") ex_hr=$(no_dots "$ROOT") ex_hre='^(hold|release):' good="" seq=0 last_tip="" last_ok=""
+  # (seq goes on from the data.js in the folder, whichever export wrote it, so a page that's open sees it go up)
+  ex_seq() { [ -L "$ex_dir/data.js" ] || [ ! -f "$ex_dir/data.js" ] || xs=$(dd if="$ex_dir/data.js" bs=100 count=1 2>/dev/null | LC_ALL=C tr '\n' ' ' |
+      LC_ALL=C sed -n 's/^window.__agentMailboxData({"format":1,"seq":\([1-9][0-9]*\),.*/\1/p')
+    case "${xs:-}" in (''|*[!0-9]*) xs=0 ;; esac; [ ${#xs} -le 9 ] || xs=0; printf '%s\n' "$xs"; }
+  # ex_reg <folder>: what a message's status depends on besides the message: every record there, its store.md, the pins
+  ex_reg() { for er_f in "$1"/agents/*.md; do [ -f "$er_f" ] && [ ! -L "$er_f" ] || continue
+      er_n=$(basename "$er_f" .md); matches "$NAME_RE" "$er_n" || continue
+      printf '%s\n' "$er_n"; cat -- "$er_f" 2>/dev/null; done
+    printf 'S:'; cat -- "$1/store.md" 2>/dev/null; er_d="$STATE/pins/$STORE_ID"
+    [ ! -d "$er_d" ] || for er_f in "$er_d"/* "$er_d"/.strict; do [ -e "$er_f" ] || [ -L "$er_f" ] || continue
+      printf 'P:%s\t' "${er_f##*/}"; if plain "$er_f"; then cat -- "$er_f" 2>/dev/null || printf '!u'; else printf '!n'; fi; printf '\n'; done; }
+  # a build reads the records and store.md once, into s/, and works everything out from that copy. Each message's status
+  # is kept in c/ from one build to the next, for the ex_reg in c.reg: all of them go when that's another. Holds are
+  # worked out every time
   ex_build() {
       tip=$(ad_ro_sync) || die "can't reach the store"; AD_EXPORT_TIP=$tip
       need_store; no_link "$M/agents" read; listable "$M/agents"
+      rm -rf "$tmpd/s"; mkdir -p "$tmpd/s/agents" && cat -- "$M/store.md" > "$tmpd/s/store.md" || die "can't copy $(rel "$M/store.md")"
       for r in "$M"/agents/*.md; do { [ -e "$r" ] || [ -L "$r" ]; } || continue
-        n=$(basename "$r" .md); ! matches "$NAME_RE" "$n" || { [ -e "$r" ] && [ ! -f "$r" ]; } || record_ok "$n" || :; done
-      pfp=$(ex_pins_fp)
-      rfp=$({ for r in "$M"/agents/*.md; do [ -f "$r" ] && [ ! -L "$r" ] || continue
-          n=$(basename "$r" .md); matches "$NAME_RE" "$n" || continue
-          printf '%s\n' "$n"; cat -- "$r" 2>/dev/null; done; printf 'P:%s\n' "$pfp"; } | cksum | cut -d' ' -f1-2)
-      [ "$rfp" = "$last_reg" ] || { rm -rf "$tmpd/c" "$tmpd/holds.rows" "$tmpd/holds.json"; mkdir -p "$tmpd/c"; }
+        n=$(basename "$r" .md); matches "$NAME_RE" "$n" || continue
+        if [ -e "$r" ] && [ ! -f "$r" ]; then mkdir "$tmpd/s/agents/$n.md" || die "can't write $tmpd"; continue; fi
+        ! record_ok "$n" || cat -- "$r" > "$tmpd/s/agents/$n.md" || die "can't copy $(rel "$r")"; done
+      M="$tmpd/s"; ex_reg "$M" > "$tmpd/c.new" || die "can't write $tmpd"
+      cmp -s "$tmpd/c.new" "$tmpd/c.reg" || { rm -rf "$tmpd/c"; mkdir -p "$tmpd/c" && mv "$tmpd/c.new" "$tmpd/c.reg"; } || die "can't write $tmpd"
       { printf '['; sep=""
         for r in "$M"/agents/*.md; do [ -f "$r" ] && [ ! -L "$r" ] || continue
           n=$(basename "$r" .md); matches "$NAME_RE" "$n" || continue; record_ok "$n" || continue
@@ -2536,24 +2544,23 @@ export)
         END { printf "]" }' "$tmpd/emit" > "$tmpd/messages.json" || exit 1
       hrows=$(ad_history "${ex_hr:+$ex_hr/}inbox" "$ex_hre")
       case "$NL$hrows$NL" in (*"$NL! !$NL"*) die "can't read store history" ;; esac
-      # (rows without a version, as from an adapter with no history, don't show a file that changed in place)
-      hkey=$hrows; [ "${AD_HISTORY:-}" = full ] || hkey="$tip$NL$hrows"
-      if [ ! -f "$tmpd/holds.json" ] || [ ! -f "$tmpd/holds.rows" ] || [ "$hkey" != "$(cat "$tmpd/holds.rows")" ]; then
-        hlat=$(AD_HOLDS_ROWS=$hrows; strict=""; require_sigs && strict=1; eval_holds "") || exit 1
-        printf '%s' "$hkey" > "$tmpd/holds.rows"
-        printf '%s\n' "$hlat" | LC_ALL=C awk 'BEGIN { printf "[" }
+      req_s=false strict=""; ! require_sigs || { req_s=true; strict=1; }
+      hlat=$(AD_HOLDS_ROWS=$hrows; eval_holds "") || exit 1
+      printf '%s\n' "$hlat" | LC_ALL=C awk 'BEGIN { printf "[" }
           NF >= 8 { if (n++) printf ","; i = index($0, " ("); kn = i ? "\"" substr($0, i + 2, length($0) - i - 2) "\"" : "null"
             printf "{\"to\":\"%s\",\"sent\":\"%s\",\"kind\":\"%s\",\"item\":\"%s\",\"version\":\"%s\",\"from\":\"%s\",\"file\":\"%s\",\"status\":\"%s\",\"key_note\":%s}", $1, $2, $3, $4, $5, $6, $7, $8, kn }
           END { printf "]" }' > "$tmpd/holds.json"
-      fi
-      req_s=false; require_sigs && req_s=true; title=$(field title "$M/store.md" 2>/dev/null)
-      hist=${AD_HISTORY:-current}; [ "$hist" = full ] || hist=current; nseq=$((seq + 1))
+      title=$(field title "$M/store.md" 2>/dev/null)
+      hist=${AD_HISTORY:-current}; [ "$hist" = full ] || hist=current; nseq=$(ex_seq); [ "$nseq" -ge "$seq" ] || nseq=$seq; nseq=$((nseq + 1))
+      # (a store or pins that changed while they were read: what was read may mix the two, so it's read again)
+      if [ "$ADAPTER" = git ]; then atip=$tip; else atip=$(ad_ro_sync) || die "can't reach the store"; fi
+      [ "$atip" = "$tip" ] && ex_reg "$M" | cmp -s - "$tmpd/c.reg" || exit 9
       { printf 'window.__agentMailboxData({"format":1,"seq":%s,"store":{"address":%s,"adapter":%s,"root":%s,"branch":%s,"title":%s,"require_signatures":%s,"history":%s},"days":%s,"members":' \
           "$nseq" "$(printf '%s' "$ex_addr" | jstr)" "$(printf '%s' "$ADAPTER" | jstr)" "$(printf '%s' "$ROOT" | jstr)" \
           "$(printf '%s' "$BRANCH" | jstr)" "$(printf '%s' "$title" | jstr)" "$req_s" "$(printf '%s' "$hist" | jstr)" "$days"
         cat "$tmpd/members.json"; printf ',"messages":'; cat "$tmpd/messages.json"
         printf ',"holds":'; cat "$tmpd/holds.json"; printf '});\n'; } | ex_put "$ex_dir/data.js" || die "can't write $ex_dir/data.js"
-      printf '%s\n%s\n%s\n%s\n' "$nseq" "$tip" "$rfp" "$pfp" > "$tmpd/meta"; }
+      cat "$tmpd/c.reg" > "$tmpd/last.reg" && printf '%s\n%s\n' "$nseq" "$tip" > "$tmpd/meta" || die "can't write $tmpd"; }
   ex_step() {
     now_iso=$(date -u +%Y-%m-%dT%H:%M:%SZ)
     # (checked each time: a link or another folder can have taken its place since)
@@ -2562,22 +2569,27 @@ export)
       if [ "$ADAPTER" = git ]; then pt=$(ad_poll "$ROOT/inbox" 2>"$tmpd/err"); else pt=$(ad_ro_sync 2>"$tmpd/err"); fi || {
         em=$(ex_redact "$(tr '\n' ' ' < "$tmpd/err" | sed 's/^agent-mailbox: //; s/  */ /g; s/^ //; s/ $//')"); [ -n "$em" ] || em="can't reach the store"
         ex_status "$seq" "$last_ok" "$em" || warn "can't write $ex_dir/status.js"; return 1; }
-      pfp=$(ex_pins_fp)
-      if [ "$pt" = "$last_tip" ] && [ "$pfp" = "$last_pfp" ]; then
-        last_ok=$now_iso; ex_status "$seq" "$last_ok" "" || die "can't write $ex_dir/status.js"; return 0
+      if [ "$pt" = "$last_tip" ] && ex_reg "$M" | cmp -s - "$tmpd/last.reg"; then
+        last_ok=$now_iso; ex_status "$seq" "$last_ok" "" && return 0; warn "can't write $ex_dir/status.js"; return 1
       fi
     fi
-    ( ex_build ) 2>"$tmpd/err"
-    if [ $? -eq 0 ]; then
-      { IFS= read -r seq; IFS= read -r last_tip; IFS= read -r last_reg; IFS= read -r last_pfp; } < "$tmpd/meta"; good=1
-      last_ok=$now_iso; ex_status "$seq" "$last_ok" "" || die "can't write $ex_dir/status.js"; return 0
+    xt=1; while :; do ( ex_build ) 2>"$tmpd/err"; xrc=$?
+      # (a pin that changed meanwhile: which statuses were worked out with which isn't known)
+      ex_reg "$tmpd/s" | cmp -s - "$tmpd/c.reg" || rm -rf "$tmpd/c" "$tmpd/c.reg"
+      [ "$xrc" = 9 ] && [ "$xt" -lt 3 ] || break; xt=$((xt + 1)); done
+    if [ "$xrc" -eq 0 ]; then
+      { IFS= read -r seq; IFS= read -r last_tip; } < "$tmpd/meta"; good=1
+      last_ok=$now_iso; ex_status "$seq" "$last_ok" "" && return 0; warn "can't write $ex_dir/status.js"; return 1
     fi
     em=$(ex_redact "$(tr '\n' ' ' < "$tmpd/err" | sed 's/^agent-mailbox: //; s/  */ /g; s/^ //; s/ $//')")
+    [ "$xrc" != 9 ] || em="the store kept changing while it was read"
     [ -n "$em" ] || em="export failed"
     if [ -n "$good" ]; then ex_status "$seq" "$last_ok" "$em" || warn "can't write $ex_dir/status.js"; else warn "$em"; fi
     return 1
   }
   if [ -z "$wsec" ]; then ex_step || exit 1; exit 0; fi
+  # (another export of this store can hold its copy for minutes; this one waits, and status.js shows it's behind)
+  AGENT_MAILBOX_LOCK_WAIT=${AGENT_MAILBOX_LOCK_WAIT:-99999}
   while :; do ex_step || :; ad_unlock; sleep "$wsec" </dev/null >/dev/null 2>&1 & sp=$!; wait "$sp" 2>/dev/null; sp=""; ad_lock; done ;;
 whoami)
   [ $# -eq 0 ] || unknown "$1"

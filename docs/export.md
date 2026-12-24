@@ -13,7 +13,7 @@ agent-mailbox export ~/mailbox-view --watch 30   # keep it up to date, checking 
 make. Keep it off shared drives and web servers.
 
 The first export checks every message's signature, so it can take a minute or two on a busy store. With `--watch`, later
-checks only read what's new.
+checks work out only what's new, until a member's key, a pin or `store.md` changes.
 
 ## The two files
 

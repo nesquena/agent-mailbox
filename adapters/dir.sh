@@ -87,6 +87,9 @@ ad_history() {
   if [ "${AD_RO:-}" = 1 ] && case "$1" in (inbox|*/inbox) true ;; (*) false ;; esac; then
     [ ! -L "$AD_DIR/$1" ] || { echo '! !'; return 0; }
     if [ -d "$AD_DIR/$1" ]; then
+      # (an inbox that is a link, or an agent's that is a file, can't be read as one: list and holds refuse it too)
+      for ah_e in "$AD_DIR/$1"/*; do matches "$NAME_RE" "${ah_e##*/}" || continue
+        [ ! -L "$ah_e" ] && { [ -d "$ah_e" ] || [ ! -e "$ah_e" ] || [ ! -f "$AD_DIR/$ROOT/agents/${ah_e##*/}.md" ]; } || { echo '! !'; return 0; }; done
       ah_ds=$(CDPATH= cd -P -- "$AD_DIR" 2>/dev/null && find "$1" -mindepth 1 -maxdepth 1 -type d ! -name "*${NL:-
 }*" 2>/dev/null) && ah_ds=$(printf '%s\n' "$ah_ds" | LC_ALL=C sort) || { echo '! !'; return 0; }
       printf '%s\n' "$ah_ds" | while IFS= read -r ah_d; do [ -n "$ah_d" ] || continue; ah_list "$ah_d" || exit 0; done

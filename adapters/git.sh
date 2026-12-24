@@ -1005,7 +1005,10 @@ ad_peek() {
 ad_ro_sync() {
   u=; [ "$(ad_git rev-parse --is-shallow-repository)" = true ] && u=--unshallow
   ferr=$(ad_fetch_branch refs/agent-mailbox/export $u); case $? in (0) ;; (2) return 0 ;; (*) printf '%s\n' "$ferr" | ad_gist >&2; return 1 ;; esac
-  tip=$(ad_git rev-parse -q --verify refs/agent-mailbox/export 2>/dev/null) && ad_git checkout -q -B "$BRANCH" "$tip" >/dev/null 2>&1 || return 1
+  # (made to match whatever an earlier run left: one stopped partway through writing the files leaves some behind)
+  tip=$(ad_git rev-parse -q --verify refs/agent-mailbox/export 2>/dev/null) &&
+    ferr=$( ( ad_git symbolic-ref HEAD "refs/heads/$BRANCH" && ad_git reset -q --hard "$tip" && ad_git clean -fdqx ) 2>&1 ) ||
+    { printf "can't update the export's copy of the store: %s\n" "$(printf '%s\n' "$ferr" | ad_gist)" >&2; return 1; }
   printf '%s\n' "$tip"; }
 # ad_history <dir> [<ERE>]: "<ref> <path>" (or "<ref> <msg_blob> <sig_blob> <path>" when AD_BLOBS=1, with a version
 # listed again when it comes back, then the files there now, their ref =)
@@ -1036,7 +1039,7 @@ ad_history() {
       --format='C %H' --text --no-textconv "-G$2" "$tip" -- "$1/" 2>/dev/null || echo '!'; fi | sed 's/^/G /'
     ad_git -c log.diffMerges=separate log --reverse --full-history -m --no-renames --diff-filter=AMT --raw --no-abbrev \
       --format='C %H' "$tip" -- "$1/" 2>/dev/null || echo '!'; } |
-    awk -v g="${2:+1}" '
+    awk -v g="${2:+1}" -v bl="${AD_BLOBS:-}" '
       function flush(  j, b, k) {
         for (j = 1; j <= ns; j++) { b = sigp[j]; if (!(b in ct) && !seen[c " " b]++) print c "\t" b "\t?" }
         ns = 0; for (k in ct) delete ct[k]
@@ -1047,6 +1050,7 @@ ad_history() {
       /^:/ { i = index($0, "\t"); p = substr($0, i + 1); split(substr($0, 1, i - 1), f, " ")
              if (f[2] == "160000") next
              ct[p] = 1
+             if (bl && f[2] !~ /^100/) next
              if (p ~ /\.md\.sig$/) { sigp[++ns] = substr(p, 1, length(p) - 4); next }
              if (g && f[5] == "A" && !((c " " p) in m)) next
              if (!seen[c " " p]++) print c "\t" p "\t" f[4] }

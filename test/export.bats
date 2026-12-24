@@ -439,6 +439,113 @@ as_al() { HOME="$H" "$SH" "$CLI" "$@"; }
   [ -z "$(ls -d "$HOME_V/.local/state/agent-mailbox"/tmp.export.* 2>/dev/null)" ]
 }
 
+@test "a status worked out while a check failed isn't kept once the member's record is back as it was" {
+  [ "$(id -u)" -ne 0 ] || skip "root can read anything"
+  command -v ssh-keygen >/dev/null 2>&1 && ssh-keygen -Y 2>&1 | grep -q 'ssh-keygen -Y verify' || skip "needs ssh-keygen -Y"
+  dirstore kept
+  local r="$D/mailbox/agents/al.md" i="$D/mailbox/inbox/al" n="20990101T000000Z-al-other.md"
+  as_al export "$T/exp-kept" --watch 1 >/dev/null 2>&1 3>&- &
+  local wp=$!; BG_PIDS="$BG_PIDS $wp"
+  within 60 test -f "$T/exp-kept/status.js"
+  # a message signed with another key, a record that names that key for a while, and a file that stops the check
+  ssh-keygen -q -t ed25519 -N '' -f "$T/kept-k"
+  printf -- '---\nfrom: al\nto: al\ntopic: other\nsent: 2099-01-01T00:00:00Z\n---\n\nx\n' > "$T/$n"
+  ssh-keygen -q -Y sign -f "$T/kept-k" -n agent-mailbox "$T/$n" 2>/dev/null
+  cat "$r" > "$T/kept-rec"
+  sed "s|^key: .*|key: $(cut -d' ' -f1,2 "$T/kept-k.pub")|" "$T/kept-rec" > "$T/kept-rec2"
+  : > "$i/20990102T000000Z-al-shut.md"; chmod 000 "$i/20990102T000000Z-al-shut.md"
+  cat "$T/kept-rec2" > "$r"
+  cp "$T/$n.sig" "$i/$n.sig"; cp "$T/$n" "$i/$n"
+  within 60 grep -q "can't read" "$T/exp-kept/status.js"
+  sleep 3
+  cat "$T/kept-rec" > "$r"; rm -f "$i/20990102T000000Z-al-shut.md"
+  within 60 grep -q '"error":null' "$T/exp-kept/status.js"
+  within 60 grep -q '"topic":"other"' "$T/exp-kept/data.js"
+  load_export "$T/exp-kept/data.js" "$T/exp-kept/status.js" "
+    const m = data.messages.find(m => m.topic === 'other');
+    if (m.status === 'verified') throw new Error(JSON.stringify(m));
+  "
+}
+
+@test "--watch lists holds again when the store starts requiring signatures" {
+  local h="$T/home-req"; mkdir -p "$h"
+  git init -q --bare -b main "$T/req.git"
+  HOME="$h" "$SH" "$CLI" setup --store "$T/req.git" --adapter git --name re >/dev/null
+  HOME="$h" "$SH" "$CLI" init >/dev/null
+  HOME="$h" "$SH" "$CLI" register --kind t --about x --no-key >/dev/null
+  HOME="$h" "$SH" "$CLI" send re h1 "$T/body.md" --hold "rel/1 v1" >/dev/null
+  HOME="$h" "$SH" "$CLI" export "$T/exp-req" --watch 1 >/dev/null 2>&1 3>&- &
+  local wp=$!; BG_PIDS="$BG_PIDS $wp"
+  within 60 test -f "$T/exp-req/status.js"
+  grep -q '"kind":"hold","item":"rel/1"' "$T/exp-req/data.js"
+  git clone -q "$T/req.git" "$T/req-wt"
+  sed 's/^require_signatures: .*/require_signatures: true/' "$T/req-wt/mailbox/store.md" > "$T/req-md"
+  cat "$T/req-md" > "$T/req-wt/mailbox/store.md"
+  git -C "$T/req-wt" -c user.name=t -c user.email=t@example.com commit -q -a -m strict
+  git -C "$T/req-wt" push -q origin main
+  within 60 grep -q '"require_signatures":true' "$T/exp-req/data.js"
+  grep -q '"holds":\[\]' "$T/exp-req/data.js"
+  # and it only reads: the store's requirement isn't recorded here
+  [ -z "$(find "$h/.local/state/agent-mailbox/pins" -name .strict 2>/dev/null)" ]
+}
+
+@test "an export's copy of a git store that was left half written is put right" {
+  local c n
+  HOME="$HOME_V" "$SH" "$CLI" export "$T/exp-half" >/dev/null
+  c=$(ls -d "$HOME_V/.local/state/agent-mailbox/checkouts"/*.export)
+  HOME="$HOME_A" "$SH" "$CLI" send bob half "$T/body.md" >/dev/null
+  n=$(git -C "$T/bare.git" ls-tree -r --name-only main | grep -- '-half\.md$')
+  # as when it was stopped while writing the files: one there already, a record changed, and one no commit has
+  printf 'part' > "$c/$n"
+  sed 's/^about: .*/about: stale/' "$c/mailbox/agents/alice.md" > "$T/half-md"; cat "$T/half-md" > "$c/mailbox/agents/alice.md"
+  sed 's/^name: .*/name: ghost/' "$T/half-md" > "$c/mailbox/agents/ghost.md"
+  expect 0 "^$" env HOME="$HOME_V" "$SH" "$CLI" export "$T/exp-half"
+  load_export "$T/exp-half/data.js" "$T/exp-half/status.js" "
+    if (data.members.some(m => m.name === 'ghost' || m.about === 'stale')) throw new Error(JSON.stringify(data.members));
+    if (!data.messages.some(m => m.topic === 'half' && m.state === 'unread')) throw new Error('missing message');
+  "
+}
+
+@test "an agent's inbox that is a link or a file stops the export" {
+  dirstore link; as_al send al m1 "$T/body.md" >/dev/null
+  expect 0 "^$" as_al export "$T/exp-inb"
+  mv "$D/mailbox/inbox/al" "$T/link-al"; ln -s "$T/link-al" "$D/mailbox/inbox/al"
+  expect 1 "can't r" as_al export "$T/exp-inb"
+  rm "$D/mailbox/inbox/al"; : > "$D/mailbox/inbox/al"
+  expect 1 "can't r" as_al export "$T/exp-inb"
+  rm "$D/mailbox/inbox/al"; mv "$T/link-al" "$D/mailbox/inbox/al"
+  : > "$D/mailbox/inbox/notes"
+  expect 0 "^$" as_al export "$T/exp-inb"
+  grep -q '"topic":"m1"' "$T/exp-inb/data.js"
+}
+
+@test "a second export into a folder that --watch keeps up to date doesn't take a seq the watch then uses again" {
+  dirstore two
+  as_al export "$T/exp-two" --watch 2 >/dev/null 2>&1 3>&- &
+  local wp=$! s; BG_PIDS="$BG_PIDS $wp"
+  within 60 test -f "$T/exp-two/status.js"
+  expect 0 "^$" as_al export "$T/exp-two"
+  s=$(head -c 60 "$T/exp-two/data.js" | sed 's/.*"seq":\([0-9]*\),.*/\1/')
+  as_al send al later-mail "$T/body.md" >/dev/null
+  within 60 grep -q '"topic":"later-mail"' "$T/exp-two/data.js"
+  [ "$(head -c 60 "$T/exp-two/data.js" | sed 's/.*"seq":\([0-9]*\),.*/\1/')" -gt "$s" ]
+}
+
+@test "the folder is made private again, and one swapped for another stops --watch" {
+  dirstore priv
+  expect 0 "^$" as_al export "$T/exp-priv"
+  chmod 755 "$T/exp-priv"
+  as_al export "$T/exp-priv" --watch 1 > "$T/priv.out" 2>&1 3>&- &
+  local wp=$! rc=0; BG_PIDS="$BG_PIDS $wp"
+  within 60 grep -q '"interval":1' "$T/exp-priv/status.js"
+  [ -z "$(find "$T/exp-priv" -prune -perm -004)" ]
+  mv "$T/exp-priv" "$T/exp-priv2"; mkdir "$T/exp-priv"
+  wait "$wp" || rc=$?
+  [ "$rc" -eq 1 ]
+  grep -q 'no longer the export folder' "$T/priv.out"
+  [ -z "$(ls -A "$T/exp-priv")" ]
+}
+
 @test "holds says once that a store stopped requiring signatures" {
   dirstore once
   sed 's/^require_signatures: .*/require_signatures: true/' "$D/mailbox/store.md" > "$T/once-md"; cat "$T/once-md" > "$D/mailbox/store.md"
