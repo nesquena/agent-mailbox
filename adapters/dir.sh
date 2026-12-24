@@ -73,8 +73,28 @@ ad_peek() { [ ! -L "$AD_DIR/$ROOT/store.md" ] && [ -f "$AD_DIR/$ROOT/store.md" ]
   [ ! -L "$AD_DIR/$ROOT/store.md" ] && [ -f "$AD_DIR/$ROOT/store.md" ] || return 1
   [ -z "$pl" ] || printf '%s\n' "$pl" | LC_ALL=C sort; }
 # (a failed peek is the `! !` row, never fewer rows: holds then stops rather than read a gone store as an empty one)
-ad_history() { p=$(ad_peek "$1") || { echo '! !'; return 0; }
-  [ -z "$p" ] || printf '%s\n' "$p" | while IFS= read -r l; do printf '%s %s\n' - "$l"; done; }
+ad_ro_sync() { [ ! -L "$AD_DIR/$ROOT/store.md" ] && [ -f "$AD_DIR/$ROOT/store.md" ] || return 1
+  rs_o=$(ad_peek "$ROOT/agents") && rs_hr=$(no_dots "$ROOT") && rs_in=$(AD_RO=1; AD_BLOBS=; ad_history "${rs_hr:+$rs_hr/}inbox") || return 1
+  case "$NL$rs_in$NL" in (*"$NL! !$NL"*) printf "can't list every inbox in %s/inbox (one is a link, or can't be read):\n" "$ROOT" >&2; return 1 ;; esac
+  printf '%s\n%s\n%s\n' "$ROOT/store.md" "$rs_o" "$rs_in" | while IFS= read -r rs_l; do
+    rs_p=${rs_l#- }; [ -n "$rs_p" ] || continue
+    [ -f "$AD_DIR/$rs_p" ] && [ ! -L "$AD_DIR/$rs_p" ] && cksum "$AD_DIR/$rs_p" 2>/dev/null || printf '%s\n' "$rs_p"
+  done | cksum | cut -d' ' -f1-2 | tr ' ' '-'; }
+ad_history() {
+  ah_list() { p=$(ad_peek "$1") || { echo '! !'; return 1; }
+    [ -z "$p" ] || printf '%s\n' "$p" | while IFS= read -r l; do
+      [ -n "${AD_BLOBS:-}" ] && printf '%s %s %s %s\n' - - - "$l" || printf '%s %s\n' - "$l"; done; }
+  if [ "${AD_RO:-}" = 1 ] && case "$1" in (inbox|*/inbox) true ;; (*) false ;; esac; then
+    [ ! -L "$AD_DIR/$1" ] || { echo '! !'; return 0; }
+    if [ -d "$AD_DIR/$1" ]; then
+      # (an inbox that is a link, or an agent's that is a file, can't be read as one: list and holds refuse it too)
+      for ah_e in "$AD_DIR/$1"/*; do matches "$NAME_RE" "${ah_e##*/}" || continue
+        [ ! -L "$ah_e" ] && { [ -d "$ah_e" ] || [ ! -e "$ah_e" ] || [ ! -f "$AD_DIR/$ROOT/agents/${ah_e##*/}.md" ]; } || { echo '! !'; return 0; }; done
+      ah_ds=$(CDPATH= cd -P -- "$AD_DIR" 2>/dev/null && find "$1" -mindepth 1 -maxdepth 1 -type d ! -name "*${NL:-
+}*" 2>/dev/null) && ah_ds=$(printf '%s\n' "$ah_ds" | LC_ALL=C sort) || { echo '! !'; return 0; }
+      printf '%s\n' "$ah_ds" | while IFS= read -r ah_d; do [ -n "$ah_d" ] || continue; ah_list "$ah_d" || exit 0; done
+    elif ! ad_known_absent "$AD_DIR/$1"; then echo '! !'; fi; return 0
+  fi; ah_list "$1" || :; }
 # (a plain file only: a link is no file of the store's, as read and verify also hold. 1: no such file, or not a plain
 # file; 2: it's there and can't be read, or its folder can't be searched to tell whether it's there)
 ad_show() {
