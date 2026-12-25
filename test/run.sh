@@ -10819,7 +10819,7 @@ if [ -n "$SSH" ]; then
     "not active \(status: paused\): if the record's last change was yours, run 'update --status active' to come back; if not, ask your human first" as fs3 doctor
   ssh-keygen -q -t ed25519 -N secret -f "$T/ppkey" >/dev/null 2>&1 && rm -f "$T/ppkey.pub"
   expect "doctor with unknown status and passphrase key missing .pub tells owner to restore .pub" 1 \
-    "not active \(status: paused\): if it's yours, restore your key's .pub with: ssh-keygen -y -f '.*ppkey' > '.*ppkey\.pub' \(then run update --status active\); if not" \
+    "not active \(status: paused\): if it's yours, restore your key's .pub with: ssh-keygen -y -f '.*ppkey' > '.*ppkey\.pub' \(then if the record's last change was yours, run 'update --status active' to come back; if not, ask your human first\); if not" \
     env HOME="$W/home-fs3" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
       AGENT_MAILBOX_KEY="$T/ppkey" "$SH" "$CLI" doctor
   expect "and so does update" 1 \
@@ -10828,7 +10828,7 @@ if [ -n "$SSH" ]; then
       AGENT_MAILBOX_KEY="$T/ppkey" "$SH" "$CLI" update --about x
   sed 's/^status: paused$/status: retired/' "$T/store/mailbox/agents/fs3.md" > "$T/fs3.p" && mv "$T/fs3.p" "$T/store/mailbox/agents/fs3.md"
   expect "and doctor for a retired agent" 1 \
-    "it's retired here: if it's yours, restore your key's .pub with: ssh-keygen -y -f '.*ppkey' > '.*ppkey\.pub' \(then run update --status active\); if not" \
+    "it's retired here: if it's yours, restore your key's .pub with: ssh-keygen -y -f '.*ppkey' > '.*ppkey\.pub' \(then if the record's last change was yours, run 'update --status active' to come back; if not, ask your human first\); if not" \
     env HOME="$W/home-fs3" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_SESSION= CLAUDE_CODE_SESSION_ID= AGENT_MAILBOX_NAME= \
       AGENT_MAILBOX_KEY="$T/ppkey" "$SH" "$CLI" doctor
   : > "$T/ppkey.pub"; chmod 000 "$T/ppkey.pub"

@@ -2753,8 +2753,15 @@ doctor)
   sok=""
   if [ -n "$STORE" ]; then
     # (another command working in this name's copy of the store is waited for a few seconds, then said to be busy)
-    if derr=$( ( AGENT_MAILBOX_LOCK_WAIT=5; export AGENT_MAILBOX_LOCK_WAIT; NO_PIN=1; load_adapter && ad_sync && need_store ) 2>&1 >/dev/null )
+    if derr=$( ( AGENT_MAILBOX_LOCK_WAIT=5; export AGENT_MAILBOX_LOCK_WAIT; NO_PIN=1; load_adapter && ad_sync && need_store || exit 1
+        if says_strict && [ ! -f "$STATE/pins/$STORE_ID/.strict" ]; then
+          dp="$STATE/pins/$STORE_ID/.strict" dd="$STATE/pins/$STORE_ID"
+          while [ ! -e "$dd" ] && [ ! -L "$dd" ]; do case "$dd" in (*/*) dp2=${dd%/*}; dd=${dp2:-/} ;; (*) dd=.; break ;; esac; done
+          ! there "$dp" && [ -d "$dd" ] && [ -w "$dd" ] && [ -x "$dd" ] || printf 'STRICT_FAIL:%s\n' "$dp" >&2
+        fi ) 2>&1 >/dev/null )
     then echo "ok   the store is reachable and initialized"; sok=1
+      dsf=$(printf '%s\n' "$derr" | LC_ALL=C sed -n 's/^STRICT_FAIL://p' | head -n 1)
+      [ -z "$dsf" ] || { printf "FAIL can't record that this store requires signatures (%s): check that the state folder can be written and searched\n" "$dsf"; ok=1; }
       # what the sync said on the way (a lost init dropped, earlier commits published) is shown, not swallowed
       [ -z "$derr" ] || printf '%s\n' "$derr" | LC_ALL=C sed -n 's/^agent-mailbox: /warn /p'
     # (only the lock's own failure is busy: the last line, starting with the lock's words; earlier lines, and the
@@ -2796,12 +2803,12 @@ doctor)
     (badname:*) printf 'FAIL %s is registered and active: %s\n' "$ME" "${dstat#badname:}"; ok=1 ;;
     (status:mine:*) printf 'FAIL %s is registered and active: not active (status: %s): %s\n' "$ME" "${dstat#status:mine:}" "$(back_hint)"; ok=1 ;;
     (status:other:*) printf "FAIL %s is registered and active: not active (status: %s), and its key isn't the one at %s; %s\n" "$ME" "${dstat#status:other:}" "$KEY" "$(rekey_hint)"; ok=1 ;;
-    (status:nopub:*) printf "FAIL %s is registered and active: not active (status: %s): if it's yours, %s; if not, pick another name\n" "$ME" "${dstat#status:nopub:}" "$(pub_fix "run update --status active")"; ok=1 ;;
+    (status:nopub:*) printf "FAIL %s is registered and active: not active (status: %s): if it's yours, %s; if not, pick another name\n" "$ME" "${dstat#status:nopub:}" "$(pub_fix "$(back_hint)")"; ok=1 ;;
     (status:*) printf "FAIL %s is registered and active: not active (status: %s): if it's yours, run update --status active to come back; if not, pick another name\n" "$ME" "${dstat#status:retired:}"; ok=1 ;;
     (mine) echo "FAIL $ME is registered and active: it's retired here: $(back_hint)"; ok=1 ;;
     (other) printf "FAIL %s is registered and active: it's retired here, and its key isn't the one at %s; %s\n" "$ME" "$KEY" "$(rekey_hint)"; ok=1 ;;
     (retired) echo "FAIL $ME is registered and active: it's retired here: if it's yours, run update --status active to come back; if not, pick another name"; ok=1 ;;
-    (nopub) printf "FAIL %s is registered and active: it's retired here: if it's yours, %s; if not, pick another name\n" "$ME" "$(pub_fix "run update --status active")"; ok=1 ;;
+    (nopub) printf "FAIL %s is registered and active: it's retired here: if it's yours, %s; if not, pick another name\n" "$ME" "$(pub_fix "$(back_hint)")"; ok=1 ;;
     (*) echo "FAIL $ME is registered and active: run register"; ok=1 ;;
   esac; }
   # (with its fingerprint, read from this machine: the side an agent's human compares with what others see)
