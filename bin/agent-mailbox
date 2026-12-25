@@ -2752,7 +2752,7 @@ doctor)
     if derr=$( ( AGENT_MAILBOX_LOCK_WAIT=5; export AGENT_MAILBOX_LOCK_WAIT; NO_PIN=1; load_adapter && ad_sync && need_store || exit 1
         if says_strict && [ ! -f "$STATE/pins/$STORE_ID/.strict" ]; then
           dp="$STATE/pins/$STORE_ID/.strict" dd="$STATE/pins/$STORE_ID"
-          while [ ! -e "$dd" ] && [ ! -L "$dd" ]; do case "$dd" in (*/*) dp2=${dd%/*}; dd=${dp2:-/} ;; (*) dd=. ;; esac; done
+          while [ ! -e "$dd" ] && [ ! -L "$dd" ]; do case "$dd" in (*/*) dp2=${dd%/*}; dd=${dp2:-/} ;; (*) dd=.; break ;; esac; done
           ! there "$dp" && [ -d "$dd" ] && [ -w "$dd" ] && [ -x "$dd" ] || printf 'STRICT_FAIL:%s\n' "$dp" >&2
         fi ) 2>&1 >/dev/null )
     then echo "ok   the store is reachable and initialized"; sok=1

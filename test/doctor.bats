@@ -1108,15 +1108,17 @@ EOF
 }
 
 @test "doctor fails when a strict store's .strict pin can't be written, and still records nothing itself" {
+  have_ssh || skip "this ssh-keygen has no -Y"
   local st="$T/strict-doc" shome="$T/strict-doc-home"
   mkdir -p "$st" "$shome"
   HOME="$shome" "$SH" "$CLI" setup --store "$st" --adapter dir --name alice >/dev/null
   HOME="$shome" "$SH" "$CLI" init --require-signatures >/dev/null
-  HOME="$shome" "$SH" "$CLI" register --kind t --about a --no-key >/dev/null 2>&1 || true
+  HOME="$shome" "$SH" "$CLI" register --kind t --about a >/dev/null
   local pins="$shome/.local/state/agent-mailbox/pins"
   rm -rf "$pins"
   # writable state folder: doctor does not fail on recording .strict, and creates no .strict itself
   run env HOME="$shome" "$SH" "$CLI" doctor
+  [ "$status" -eq 0 ] || { printf 'exit %s\n%s\n' "$status" "$output" >&2; return 1; }
   lacks "can't record that this store requires signatures"
   [ ! -e "$pins" ]
   # pins path occupied by a regular file (works as root too): doctor reports the failure
@@ -1134,5 +1136,12 @@ EOF
     chmod 700 "$pins"
     [ "$status" -eq 1 ]
     has "^FAIL can't record that this store requires signatures \(.*/pins/[^/]+/\.strict\): check that the state folder can be written and searched$"
+    # and a relative state folder, from a folder that can't be searched, doesn't keep doctor looking for ever
+    # (a limit on processor time ends it if it does)
+    mkdir "$T/strict-doc-cwd"
+    run env HOME="$shome" AGENT_MAILBOX_STATE=rel sh -c 'cd "$1" && chmod 000 . && ulimit -t 20 && exec "$2" "$3" doctor' - "$T/strict-doc-cwd" "$(command -v "$SH")" "$CLI"
+    chmod 700 "$T/strict-doc-cwd"
+    [ "$status" -eq 1 ]
+    has "^FAIL can't record that this store requires signatures \(rel/pins/[^/]+/\.strict\): check that"
   fi
 }
