@@ -15,6 +15,9 @@ within() {
   while ! "$@"; do [ "$n" -gt 0 ] || return 1; n=$((n - 1)); sleep 0.1; done
 }
 
+# own_sleep: $SH runs a sleep of its own (busybox ash does), so one put on PATH is never run
+own_sleep() { [ "$("$SH" -c 'command -v sleep')" = sleep ]; }
+
 # load_export <data.js> <status.js> <js-expr>: run JS in node (reads files as UTF-8, as browsers do)
 seq_in() { head -c 80 "$1" | sed 's/.*"seq":\([0-9]*\),.*/\1/'; }
 load_export() {
@@ -684,7 +687,7 @@ EOF
   rm -f "$T/wait-seen"
   within 30 sh -c 'set -C; echo "1 1 elsewhere x" > "$1/lock"' sh "$l"
   within 30 test -e "$T/wait-seen"
-  rm "$l/lock"; rmdir "$l"
+  mv "$l" "$l.out" # (in one step: a lock could be taken between an rm and an rmdir)
   as_al send al m3 "$T/body.md" >/dev/null
   within 60 grep -q '"topic":"m3"' "$T/exp-wait/data.js"
   # a state folder that's gone meanwhile still ends it
@@ -827,4 +830,181 @@ EOF
   sed 's/^require_signatures: .*/require_signatures: false/' "$D/mailbox/store.md" > "$T/once-md"; cat "$T/once-md" > "$D/mailbox/store.md"
   run as_al holds
   [ "$(printf '%s\n' "$output" | grep -c 'no longer requires signatures')" -eq 1 ]
+}
+
+@test "a check that fails while copying store files into s/ keeps what earlier ones worked out" {
+  gitstore copy; as_al send al m1 "$T/body.md" >/dev/null; as_al send al m2 "$T/body.md" >/dev/null
+  mkdir "$T/copy-bin"
+  cat > "$T/copy-bin/cat" <<EOF
+#!/bin/sh
+if [ -e "$T/copy-fail-store" ]; then
+  for a; do case "\$a" in (*/mailbox/store.md) exit 1 ;; esac; done
+fi
+# (each check reads the member record once before it copies it, and store.md before either)
+if [ -e "$T/copy-fail-agent" ]; then
+  for a; do case "\$a" in (*/mailbox/store.md) rm -f "$T/copy-seen-ro" ;; esac; done
+  for a; do case "\$a" in (*/mailbox/agents/*.md)
+    if [ -e "$T/copy-seen-ro" ]; then exit 1; else : > "$T/copy-seen-ro"; fi ;; esac; done
+fi
+exec $(command -v cat) "\$@"
+EOF
+  chmod +x "$T/copy-bin/cat"
+  HOME="$H" PATH="$T/copy-bin:$PATH" "$SH" "$CLI" export "$T/exp-copy" --watch 1 >/dev/null 2>&1 3>&- &
+  local wp=$! w s="$T/exp-copy/status.js"; BG_PIDS="$BG_PIDS $wp"
+  within 60 test -f "$s"
+  w=$(find "$H/.local/state/agent-mailbox" -maxdepth 1 -name "tmp.export.*")
+  [ -f "$w/c.reg" ]
+  : > "$w/c/.kept"
+  # fail while copying store.md into s/
+  : > "$T/copy-fail-store"
+  as_al send al m3 "$T/body.md" >/dev/null
+  within 30 grep -q "can't copy" "$s"
+  rm "$T/copy-fail-store"
+  within 60 grep -q '"topic":"m3"' "$T/exp-copy/data.js"
+  [ -f "$w/c/.kept" ]
+  # fail while copying a member record into s/agents/
+  : > "$T/copy-fail-agent"
+  as_al send al m4 "$T/body.md" >/dev/null
+  within 30 grep -q "can't copy" "$s"
+  rm "$T/copy-fail-agent"
+  within 60 grep -q '"topic":"m4"' "$T/exp-copy/data.js"
+  [ -f "$w/c/.kept" ]
+}
+
+@test "a state folder that disappears during the wait for room leaves no empty locks folder behind" {
+  gitstore roomgone; as_al send al m1 "$T/body.md" >/dev/null
+  mkdir "$T/rg-bin"
+  cat > "$T/rg-bin/uname" <<EOF
+#!/bin/sh
+for f in "$H/.local/state/agent-mailbox/locks"/*.export/lock; do [ ! -e "\$f" ] || : > "$T/rg-seen"; done
+exec $(command -v uname) "\$@"
+EOF
+  chmod +x "$T/rg-bin/uname"
+  HOME="$H" PATH="$T/rg-bin:$PATH" "$SH" "$CLI" export "$T/exp-rg" --watch 1 >/dev/null 2>&1 3>&- &
+  local wp=$! w l s="$T/exp-rg/status.js"; BG_PIDS="$BG_PIDS $wp"
+  within 60 test -f "$s"
+  w=$(find "$H/.local/state/agent-mailbox" -maxdepth 1 -name "tmp.export.*")
+  l=$(ls -d "$H/.local/state/agent-mailbox/locks"/*.export)
+  within 30 sh -c 'set -C; echo "1 1 elsewhere x" > "$1/lock"' sh "$l"
+  within 30 test -e "$T/rg-seen"
+  mkdir "$w/room"; mv "$l" "$l.gone"
+  within 30 grep -q '"error":"can.t write in .*(is the disk full?)"' "$s"
+  mv "$H/.local/state/agent-mailbox" "$T/rg-state"
+  local rc=0; wait "$wp" || rc=$?
+  [ "$rc" -eq 1 ]
+  [ ! -e "$H/.local/state/agent-mailbox" ]
+  # the same in the wait between checks, with no other command's lock
+  mv "$T/rg-state" "$H/.local/state/agent-mailbox"; rm -rf "$H/.local/state/agent-mailbox"/tmp.export.*
+  as_al export "$T/exp-rg2" --watch 1 >/dev/null 2>&1 3>&- &
+  wp=$!; BG_PIDS="$BG_PIDS $wp"; s="$T/exp-rg2/status.js"
+  within 60 test -f "$s"
+  w=$(find "$H/.local/state/agent-mailbox" -maxdepth 1 -name "tmp.export.*")
+  mkdir "$w/room"
+  within 30 grep -q '"error":"can.t write in .*(is the disk full?)"' "$s"
+  mv "$H/.local/state/agent-mailbox" "$T/rg-state2"
+  rc=0; wait "$wp" || rc=$?
+  [ "$rc" -eq 1 ]
+  [ ! -e "$H/.local/state/agent-mailbox" ]
+}
+
+@test "the lock wait starts over after waiting for room" {
+  ! own_sleep || skip "$SH runs its own sleep, not the one on PATH"
+  gitstore reset; as_al send al m1 "$T/body.md" >/dev/null
+  mkdir "$T/reset-bin"
+  cat > "$T/reset-bin/uname" <<EOF
+#!/bin/sh
+for f in "$H/.local/state/agent-mailbox/locks"/*.export/lock; do [ ! -e "\$f" ] || : > "$T/reset-seen"; done
+exec $(command -v uname) "\$@"
+EOF
+  cat > "$T/reset-bin/sleep" <<EOF
+#!/bin/sh
+if [ "\$1" = 1 ] && [ -e "$T/reset-armed" ]; then
+  rm -f "$H/.local/state/agent-mailbox/locks"/*.export/lock
+  : > "$T/reset-slept"
+fi
+exec $(command -v sleep) "\$@"
+EOF
+  chmod +x "$T/reset-bin/uname" "$T/reset-bin/sleep"
+  HOME="$H" AGENT_MAILBOX_LOCK_WAIT=4 PATH="$T/reset-bin:$PATH" "$SH" "$CLI" export "$T/exp-reset" --watch 2 >/dev/null 2>&1 3>&- &
+  local wp=$! w l s="$T/exp-reset/status.js" t0; BG_PIDS="$BG_PIDS $wp"
+  within 60 test -f "$s"
+  w=$(find "$H/.local/state/agent-mailbox" -maxdepth 1 -name "tmp.export.*")
+  l=$(ls -d "$H/.local/state/agent-mailbox/locks"/*.export)
+  within 30 sh -c 'set -C; echo "1 1 elsewhere x" > "$1/lock"' sh "$l"
+  within 30 test -e "$T/reset-seen"
+  t0=$(date +%s)
+  mkdir "$w/room"; mv "$l" "$l.gone"
+  within 30 grep -q '"error":"can.t write in .*(is the disk full?)"' "$s"
+  while [ $(( $(date +%s) - t0 )) -lt 5 ]; do sleep 0.2; done
+  mv "$l.gone" "$l"
+  : > "$T/reset-armed"
+  rmdir "$w/room"
+  as_al send al m2 "$T/body.md" >/dev/null
+  within 60 grep -q '"topic":"m2"' "$T/exp-reset/data.js"
+  [ -e "$T/reset-slept" ]
+  kill -0 "$wp"
+}
+
+@test "--watch pauses between tries when the lock can't be made" {
+  ! own_sleep || skip "$SH runs its own sleep, not the one on PATH"
+  gitstore pause; as_al send al m1 "$T/body.md" >/dev/null
+  mkdir "$T/pause-bin"
+  cat > "$T/pause-bin/uname" <<EOF
+#!/bin/sh
+for f in "$H/.local/state/agent-mailbox/locks"/*.export/lock; do [ ! -e "\$f" ] || : > "$T/pause-seen"; done
+exec $(command -v uname) "\$@"
+EOF
+  cat > "$T/pause-bin/sleep" <<EOF
+#!/bin/sh
+[ "\$1" != 2 ] || [ ! -e "$T/pause-armed" ] || printf 's\n' >> "$T/pause-sleeps"
+exec $(command -v sleep) "\$@"
+EOF
+  chmod +x "$T/pause-bin/uname" "$T/pause-bin/sleep"
+  HOME="$H" PATH="$T/pause-bin:$PATH" "$SH" "$CLI" export "$T/exp-pause" --watch 2 >/dev/null 2>&1 3>&- &
+  local wp=$! l s="$T/exp-pause/status.js"; BG_PIDS="$BG_PIDS $wp"
+  within 60 test -f "$s"
+  l=$(ls -d "$H/.local/state/agent-mailbox/locks"/*.export)
+  within 30 sh -c 'set -C; echo "1 1 elsewhere x" > "$1/lock"' sh "$l"
+  within 30 test -e "$T/pause-seen"
+  : > "$T/pause-armed"
+  mv "$l" "$l.gone"; : > "$l"
+  within 30 grep -q '"error":"can.t create the lock' "$s"
+  within 30 test -s "$T/pause-sleeps"
+  rm "$l"
+  as_al send al m2 "$T/body.md" >/dev/null
+  within 60 grep -q '"topic":"m2"' "$T/exp-pause/data.js"
+  within 30 grep -q '"error":null' "$s"
+}
+
+@test "--watch ends when its work folder is gone" {
+  gitstore wgone; as_al send al m1 "$T/body.md" >/dev/null
+  # gone while idle between checks
+  as_al export "$T/exp-wg1" --watch 1 >/dev/null 2>"$T/wg1.err" 3>&- &
+  local wp=$! w l rc=0; BG_PIDS="$BG_PIDS $wp"
+  within 60 test -f "$T/exp-wg1/status.js"
+  w=$(find "$H/.local/state/agent-mailbox" -maxdepth 1 -name "tmp.export.*")
+  rm -rf "$w"
+  wait "$wp" || rc=$?
+  [ "$rc" -eq 1 ]
+  grep -q 'is gone' "$T/wg1.err"
+  # gone while ad_lock hits ad_full (state folder still there)
+  mkdir "$T/wg-bin"
+  cat > "$T/wg-bin/uname" <<EOF
+#!/bin/sh
+for f in "$H/.local/state/agent-mailbox/locks"/*.export/lock; do [ ! -e "\$f" ] || : > "$T/wg-seen"; done
+exec $(command -v uname) "\$@"
+EOF
+  chmod +x "$T/wg-bin/uname"
+  HOME="$H" PATH="$T/wg-bin:$PATH" "$SH" "$CLI" export "$T/exp-wg2" --watch 1 >/dev/null 2>"$T/wg2.err" 3>&- &
+  wp=$!; BG_PIDS="$BG_PIDS $wp"
+  within 60 test -f "$T/exp-wg2/status.js"
+  w=$(find "$H/.local/state/agent-mailbox" -maxdepth 1 -name "tmp.export.*")
+  l=$(ls -d "$H/.local/state/agent-mailbox/locks"/*.export)
+  within 30 sh -c 'set -C; echo "1 1 elsewhere x" > "$1/lock"' sh "$l"
+  within 30 test -e "$T/wg-seen"
+  rm -rf "$w"; mv "$l" "$l.gone"; : > "$l"
+  rc=0; wait "$wp" || rc=$?
+  rm -f "$l"
+  [ "$rc" -eq 1 ]
+  grep -q "can't create the lock" "$T/wg2.err"
 }
