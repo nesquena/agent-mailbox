@@ -655,8 +655,9 @@ ad_sig_trap() { trap 'exit 130' INT TERM HUP; }
 # ad_full <message>: the clone lock can't be written or made: stop (export --watch waits instead, and the lock is tried
 # again when this returns)
 ad_full() { die "$1"; }
-# (then its folder may have to be made again, and the wait for another command's lock starts over)
-ad_again() { ad_full "$1"; mkdir -p "$ld" 2>/dev/null || :; t0=$(date +%s); }
+# (then its folder may have to be made again, if the state folder is still there, and the wait for another command's lock
+# starts over)
+ad_again() { ad_full "$1"; [ ! -d "$STATE" ] || mkdir -p "$ld" 2>/dev/null || :; t0=$(date +%s); }
 
 ad_push() {
   # once a commit is saved locally, a stop signal during push must not exit 130 silently: catch it so a push that
@@ -806,7 +807,8 @@ ad_can_make() { ( : > "$ld/probe.$$" ) 2>/dev/null && rm -f "$ld/probe.$$"; }
 # ad_take: make the lock (noclobber, so only one taker does) and write its holder line, in one process, which leaves
 # only the moment between the open and the write for a kill to leave an empty lock behind (two processes left far
 # more; a stale empty lock is broken once it's a minute old). A write that fails (a disk whose blocks are full makes an empty
-# file but no more) removes the lock that same process made, and stops the command, rather than leaving an empty lock
+# file but no more) removes the lock that same process made, and stops the command (or waits and tries again, for
+# export --watch), rather than leaving an empty lock
 # that later takers wait out and blame on an unknown holder. (`|| exit 1` after the exec: a non-POSIX bash goes on
 # after a failed `exec 3>`, and would remove another taker's lock; XFSZ ignored, so a size limit fails the write
 # rather than killing the shell)

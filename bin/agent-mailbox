@@ -2603,11 +2603,12 @@ export)
   ex_build() {
       tip=$(ad_ro_sync) || die "can't reach the store"; AD_EXPORT_TIP=$tip
       need_store; no_link "$M/agents" read; listable "$M/agents"
-      rm -rf "$tmpd/s"; mkdir -p "$tmpd/s/agents" && cat -- "$M/store.md" > "$tmpd/s/store.md" || die "can't copy $(rel "$M/store.md")"
+      rm -rf "$tmpd/s" "$tmpd/s.new"; mkdir -p "$tmpd/s.new/agents" && cat -- "$M/store.md" > "$tmpd/s.new/store.md" || die "can't copy $(rel "$M/store.md")"
       for r in "$M"/agents/*.md; do { [ -e "$r" ] || [ -L "$r" ]; } || continue
         n=$(basename "$r" .md); matches "$NAME_RE" "$n" || continue
-        if [ -e "$r" ] && [ ! -f "$r" ]; then mkdir "$tmpd/s/agents/$n.md" || die "can't write $tmpd"; continue; fi
-        ! record_ok "$n" || cat -- "$r" > "$tmpd/s/agents/$n.md" || die "can't copy $(rel "$r")"; done
+        if [ -e "$r" ] && [ ! -f "$r" ]; then mkdir "$tmpd/s.new/agents/$n.md" || die "can't write $tmpd"; continue; fi
+        ! record_ok "$n" || cat -- "$r" > "$tmpd/s.new/agents/$n.md" || die "can't copy $(rel "$r")"; done
+      mv "$tmpd/s.new" "$tmpd/s" || die "can't write $tmpd"
       M="$tmpd/s"; ex_reg "$M" > "$tmpd/c.new" || die "can't write $tmpd"
       cmp -s "$tmpd/c.new" "$tmpd/c.reg" || { rm -rf "$tmpd/c"; mkdir -p "$tmpd/c" && mv "$tmpd/c.new" "$tmpd/c.reg"; } || die "can't write $tmpd"
       { printf '['; sep=""
@@ -2698,11 +2699,11 @@ export)
       fi
     fi
     xerr=$( ( ex_build ) 2>&1 >/dev/null ); xrc=$?
-    # (a pin that changed meanwhile: which statuses were worked out with which isn't known. With no s/, as when the store
-    # can't be reached, none were)
+    # (a pin that changed meanwhile: which statuses were worked out with which isn't known. With no completed s/, as
+    # when the store can't be reached or the disk filled while copying into s.new/, none were)
     [ ! -d "$tmpd/s" ] || ex_reg "$tmpd/s" | cmp -s - "$tmpd/c.reg" || rm -rf "$tmpd/c" "$tmpd/c.reg"
     # (a build's own files are done with, whole or not: left there, they could be what keeps the disk full)
-    rm -rf "$tmpd/s" "$tmpd/m" "$tmpd/m.sig" "$tmpd/j" "$tmpd/emit" "$tmpd/data" "$tmpd/c.new" "$tmpd"/*.json
+    rm -rf "$tmpd/s" "$tmpd/s.new" "$tmpd/m" "$tmpd/m.sig" "$tmpd/j" "$tmpd/emit" "$tmpd/data" "$tmpd/c.new" "$tmpd"/*.json
     if [ "$xrc" -eq 0 ]; then
       { IFS= read -r seq; IFS= read -r last_tip; IFS= read -r last_sum; } < "$tmpd/meta"; good=1
       last_ok=$now_iso; ex_status "$seq" "$last_ok" "" && return 0; warn "can't write $ex_dir/status.js"; return 1
