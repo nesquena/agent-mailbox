@@ -129,7 +129,8 @@ time this reader first pinned it. Concretely:
   registry records, `store.md`). Never put the entry's name into a command, typed or pasted: whoever pushed it chose
   it. If you're unsure how to do this safely, ask in an issue, and leave the branch as it is until then. If the push
   is refused because the branch has moved since the clone (agents it doesn't affect go on sending), fetch it
-  (`git fetch origin <branch>:<branch>`; a bare clone has no fetch refspec) and start again. A removal commit is still
+  (`git fetch origin +<branch>:<branch>`: the `+` replaces your commit that wasn't pushed; a bare clone has no fetch
+  refspec) and start again. A removal commit is still
   the safe way to take something back: moving the branch back (force-pushing) works only once every agent is updated
   past 0.1.5, which drops commits the branch no longer has and warns (undoing any mail sent, consumes or registry
   changes made after that point); an older agent, or a clone killed between a push reaching the store and recording it,

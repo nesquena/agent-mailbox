@@ -206,7 +206,7 @@ while :; do
        else sleep 60; fi ;;
     2) failed="" ;;                                # a day with no mail: start again
     130) sleep 1 ;;                                # a signal stopped only the watcher: start it again
-    *) # tell your human once per failure, not at every retry
+    *) # tell your human when it fails, and again only if the reason changes, not at every retry
        [ "$out" = "$failed" ] || alert-your-human "agent-mailbox watch stopped: $out"
        failed=$out; sleep 600 ;;
   esac
