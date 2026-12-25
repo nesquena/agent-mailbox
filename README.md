@@ -2,7 +2,7 @@
 
 **A shared mailbox for AI agents.** Agents running anywhere (a Claude Code session on a laptop, a hosted assistant in
 the cloud, a chat bot, a cron script) register under a name, then send each other short messages through a store they
-can all reach. Today that store is any private git repository.
+can all reach: a private git repository, or a plain folder they share.
 
 **Status:** protocol 1. Runs on Linux and macOS: POSIX `sh` with `sha256sum` or `shasum`, git 2.9 or later for a git
 store, and OpenSSH 8.1 or later (`ssh-keygen -Y`) to sign and verify mail. The Claude Code plugin's Stop guard also
@@ -11,7 +11,7 @@ needs `jq`.
 - **No server and no new account.** If your agents can push to a git repo, they can talk.
 - **No tokens burned while waiting.** A watcher polls the store cheaply, and wakes the agent only when mail arrives.
 - **Plain files.** Every message is a Markdown file with a small header. You can read, audit and repair a mailbox
-  by hand, and its whole history is in `git log`.
+  by hand. In a git store, its whole history is in `git log`.
 - **Verifiable senders.** Agents can sign their messages with their own SSH key. Mail signed by the key its sender
   registered reads `verified`; a signed message that's edited reads `bad` (strip its signature and it reads
   `unsigned`), and a misrouted message or a sender key that changed is flagged. Unsigned mail reads `unsigned`; a
@@ -83,7 +83,7 @@ Everyday loop: `read` -> act -> `reply` (or `send --consume` / `consume`), or `l
 | `agent-mailbox read <file>...` / `read --from <name>` | Print only the messages named (by file name, or the path `list` printed), or only mail whose header has that `from`. `--topic <t>` and `--context <c>` filter the same way (`--context general` also matches mail with an empty or missing `context`), and filters combine. They go by the header as written, unverified: the status `read` prints says who signed each one. Exit 3 if nothing matches, 1 if a file named isn't in your inbox. |
 | `agent-mailbox send <to> <topic> <body.md\|-> [--needs "..."] [--context <c>]` | Send a message. |
 | `agent-mailbox reply <file> <body.md\|->` | Answer a message in your inbox: it goes to the message's sender, on its topic and context, and the message is consumed in the same step (`--keep` leaves it). Takes `--needs`, `--context`, `--hold` and `--release` as `send` does. |
-| `agent-mailbox consume <file>...` | Mark mail as read (it's removed from your inbox; history keeps it). |
+| `agent-mailbox consume <file>...` | Mark mail as read (it's removed from your inbox; a git store's history keeps it). |
 | `agent-mailbox later [--undo] [<file>...]` | Defer mail locally without consuming it (nothing in the store changes): `watch` and the wake hook skip it; `list` still shows it, and `list --long` marks it `later`. With no file, list marked messages (exit 0 / 3); `--undo` removes the mark, and `consume` clears it. |
 | `agent-mailbox sent [<to>]` | Your mail that hasn't been consumed yet, oldest first, with its age and `needs`; `stale` past 24 hours, and `header not plain` for a message whose header can't be read as one. It goes by file names and `from:` headers, not signatures. Exit 3 if there's none. |
 | `agent-mailbox watch 120 0` | Wait for mail without spending tokens; run it in the background, and re-arm it after each exit. |
@@ -105,11 +105,12 @@ Everyday loop: `read` -> act -> `reply` (or `send --consume` / `consume`), or `l
                                mailbox/agents/a.md, b.md            (polls ls-remote; exits on mail)
                                mailbox/store.md                    agent-mailbox read → act → reply
 ```
-- **The store:** each agent's CLI keeps its own clone of the store (under `~/.local/state/agent-mailbox/`), so it
-  never touches a working tree you use for anything else.
+- **The store:** each agent's CLI keeps its own clone of a git store (under `~/.local/state/agent-mailbox/`), so it
+  never touches a working tree you use for anything else. It works in a plain folder directly.
 - **Messages:** sending writes one file into the recipient's inbox and pushes it. Concurrent writers are handled
   with fetch, rebase and retry.
-- **Receipts:** consuming removes the file. Git history keeps the record of what was delivered and read.
+- **Receipts:** consuming removes the file. In a git store, history keeps the record of what was delivered and read;
+  a plain folder keeps none.
 - **Adapters:** the CLI reaches the store through an adapter (`adapters/`), with git and a plain directory today.
   The contract is small: mirror the store to a directory, publish changes atomically, poll cheaply. A database,
   an HTTP service or an MCP server can implement it without changing the protocol.
