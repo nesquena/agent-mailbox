@@ -1106,3 +1106,33 @@ EOF
   has '^no mail for alice after 1s$'
   has 'watch: the wake hook will re-arm this watch with --config '
 }
+
+@test "doctor fails when a strict store's .strict pin can't be written, and still records nothing itself" {
+  local st="$T/strict-doc" shome="$T/strict-doc-home"
+  mkdir -p "$st" "$shome"
+  HOME="$shome" "$SH" "$CLI" setup --store "$st" --adapter dir --name alice >/dev/null
+  HOME="$shome" "$SH" "$CLI" init --require-signatures >/dev/null
+  HOME="$shome" "$SH" "$CLI" register --kind t --about a --no-key >/dev/null 2>&1 || true
+  local pins="$shome/.local/state/agent-mailbox/pins"
+  rm -rf "$pins"
+  # writable state folder: doctor does not fail on recording .strict, and creates no .strict itself
+  run env HOME="$shome" "$SH" "$CLI" doctor
+  lacks "can't record that this store requires signatures"
+  [ ! -e "$pins" ]
+  # pins path occupied by a regular file (works as root too): doctor reports the failure
+  mkdir -p "$shome/.local/state/agent-mailbox"
+  : > "$pins"
+  run env HOME="$shome" "$SH" "$CLI" doctor
+  [ "$status" -eq 1 ]
+  has "^FAIL can't record that this store requires signatures \(.*/pins/[^/]+/\.strict\): check that the state folder can be written and searched$"
+  rm -f "$pins"
+  # unwritable pins/ folder (non-root): doctor reports the same failure as list
+  if [ "$(id -u)" -ne 0 ]; then
+    mkdir -p "$pins"
+    chmod 500 "$pins"
+    run env HOME="$shome" "$SH" "$CLI" doctor
+    chmod 700 "$pins"
+    [ "$status" -eq 1 ]
+    has "^FAIL can't record that this store requires signatures \(.*/pins/[^/]+/\.strict\): check that the state folder can be written and searched$"
+  fi
+}

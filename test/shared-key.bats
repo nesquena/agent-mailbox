@@ -325,6 +325,16 @@ setup_file() {
     [ "$status" = 0 ] || fails "exit $status with the same key again ($ad)" "$output"
     hasf "$ce names no store"
     lacks "instead of"
+    # a missing old key or a named pipe in key = doesn't block or fail, and still names what was replaced
+    local fifo="$T/oc-$ad-fifo" missing="$kd/no-such-$ad"
+    mkfifo "$fifo"
+    for okp in "$fifo" "$missing"; do
+      printf 'name = %s\nkey = %s\n' "$a" "$okp" > "$ce"
+      run env HOME="$T/home-$a" AGENT_MAILBOX_STORE="$sb" AGENT_MAILBOX_ADAPTER="$ad" "$SH" "$CLI" --config "$ce" register --replace --key "$kd/${a}_e.pub"
+      [ "$status" = 0 ] || fails "exit $status with old key $okp ($ad)" "$output"
+      hasf "$ce names no store"
+      hasf "it now names this store's key, instead of $okp"
+    done
     # neither warning comes when no key goes into the config
     set -- env HOME="$T/home-$a" AGENT_MAILBOX_STORE="$sc" AGENT_MAILBOX_ADAPTER="$ad" AGENT_MAILBOX_KEY="$kd/$a" "$SH" "$CLI" --config "$ce"
     "$@" init >/dev/null

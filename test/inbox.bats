@@ -369,7 +369,7 @@ unreadable() { local f=$1; shift
 }
 
 @test "every command that opens the mailbox to work with mail remembers a store that requires signatures (dir and git)" {
-  command -v ssh-keygen >/dev/null 2>&1 || skip "needs ssh-keygen"
+  ssh-keygen -Y 2>&1 | grep -Eq 'ssh-keygen -Y (sign|verify)' || skip "ssh-keygen -Y is required (OpenSSH 8.1+)"
   local ad store c m rm_c n=0
   require() { # <true|false>: what store.md says, changed in the store itself
     if [ "$ad" = dir ]; then sed "s/^require_signatures: .*/require_signatures: $1/" "$store/mailbox/store.md" > "$T/sm" && cat "$T/sm" > "$store/mailbox/store.md"
