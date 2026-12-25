@@ -78,3 +78,18 @@ protocol() {
   expect 0 "publishing 1 commit\(s\) left from an earlier command" as al agents
   expect 0 "-al-held\.md to bo" as al sent
 }
+
+@test "send doesn't call a saved message it has just published unread mail, but the next send does" {
+  # al's saved message says it was sent long ago: the commit is made again with that time, as if al had waited since
+  local c f n; c=$(find "$T/h-al" -type d -path '*/mailbox/inbox/bo' | head -n 1); [ -n "$c" ]
+  f=$(ls "$c" | grep -- '-al-held\.md$'); n=20260101T000000Z-al-held.md
+  sed 's/^sent: .*/sent: 2026-01-01T00:00:00Z/' "$c/$f" > "$T/old.md"
+  git -C "$c" mv "$f" "$n"; cat "$T/old.md" > "$c/$n"
+  git -C "$c" -c user.name=x -c user.email=x@example.invalid -c commit.gpgsign=false commit -qa --amend --no-edit
+  run as al send bo now "$T/m"
+  [ "$status" -eq 0 ] || { printf 'exit %s\n%s\n' "$status" "$output" >&2; return 1; }
+  printf '%s\n' "$output" | grep -q "publishing 1 commit(s) left from an earlier command"
+  waiting | grep -q "/$n\$"
+  if printf '%s\n' "$output" | grep -q "hasn't consumed"; then printf '%s\n' "$output" >&2; return 1; fi
+  expect 0 "bo hasn't consumed mail you sent [0-9]+d[0-9]+h ago" as al send bo later "$T/m"
+}
