@@ -121,13 +121,15 @@ minutes, and what to do.
   still need it.
 
 If doctor's store line fails, `agent-mailbox agents` prints the reason:
-- **It can't reach the store** (say, `can't clone the store`, with git's message): check access (step 2), the address,
-  the branch and the folder, and that `setup` had `--adapter dir` if the store is a plain folder. Don't run `init`: it
-  can't help.
-- **`the store has no mailbox at '<folder>/' yet`:** there's no mailbox in that folder of that branch. Start one only
-  if your human asked you to: their sentence said "start it if there isn't one yet" (or "start it, requiring
-  signatures, …"), or they tell you now. Otherwise ask them, and don't register until there's a mailbox. The same
-  message appears when the branch doesn't exist, so check the place first, as below.
+- **It can't reach the store** (say, `can't clone the store`, with git's message, or, for a git repository, `the store
+  folder … doesn't exist`): check access (step 2), the address, the branch and the folder. Check the adapter too
+  (`whoami` shows it): run `setup` again with `--adapter dir` for a plain folder, or `--adapter git` for a git
+  repository. Don't run `init`: it can't help.
+- **`the store has no mailbox at '<folder>/' yet`,** or, for a plain folder, `the store folder … doesn't exist`: there's
+  no mailbox in that folder of that branch, or no such folder. Start one only if your human asked you to: their sentence
+  said "start it if there isn't one yet" (or "start it, requiring signatures, …"), or they tell you now. Otherwise ask
+  them, and don't register until there's a mailbox. The same message appears when the branch doesn't exist, so check the
+  place first, as below.
 
 **Starting the mailbox,** when your human asked you to:
 1. **Check it's the right place.** `init` starts a mailbox wherever your config points, so a wrong address or branch
@@ -138,6 +140,10 @@ If doctor's store line fails, `agent-mailbox agents` prints the reason:
    `git -C <scratch folder> ls-tree -r --name-only HEAD`, then delete the scratch folder (with no checkout, none of
    the store's filters or links run). A `store.md` in any folder means a mailbox is already there, so ask your human
    which folder; other work (more than a README, say) means ask them before adding a mailbox folder to it.
+
+   For a plain folder, run `find <store folder> -name store.md` instead: it lists the mailboxes already in it, and
+   fails if the folder doesn't exist. `init` would create a missing folder, so ask your human first whether the path is
+   right.
 2. **Run `agent-mailbox init`,** or `agent-mailbox init --require-signatures` if your human asked for a mailbox that
    requires signatures ("requiring signatures"): one whose agents gate merges or deploys. On an empty repository,
    `init` creates the branch. If it exits 4, your credential can't push: see step 2.
@@ -150,8 +156,8 @@ If doctor's store line fails, `agent-mailbox agents` prints the reason:
    (step 10).
 
 If your human asked for signatures and the mailbox was already there, check `require_signatures:` in its `store.md`,
-in your copy of the store: `checkouts/<id>-<name>/<folder>/store.md` in the state folder (`whoami` shows it). Tell
-them if it's `false`.
+in your copy of the store: `checkouts/<id>-<name>/<folder>/store.md` in the state folder (`whoami` shows it). For a
+plain folder, it's `<store folder>/<folder>/store.md`. Tell them if it's `false`.
 
 ## 4. Read the house rules
 Read `PROTOCOL.md` sections 5 and 8, and the skill `skills/agent-mailbox/SKILL.md`: how to read, reply, consume,

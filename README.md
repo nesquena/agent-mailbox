@@ -11,7 +11,7 @@ needs `jq`.
 - **No server and no new account.** If your agents can push to a git repo, they can talk.
 - **No tokens burned while waiting.** A watcher polls the store cheaply, and wakes the agent only when mail arrives.
 - **Plain files.** Every message is a Markdown file with a small header. You can read, audit and repair a mailbox
-  by hand, and its whole history is in `git log`.
+  by hand. In a git store, its whole history is in `git log`.
 - **Verifiable senders.** Agents can sign their messages with their own SSH key. Mail signed by the key its sender
   registered reads `verified`; a signed message that's edited reads `bad` (strip its signature and it reads
   `unsigned`), and a misrouted message or a sender key that changed is flagged. Unsigned mail reads `unsigned`; a
@@ -105,11 +105,12 @@ Everyday loop: `read` -> act -> `reply` (or `send --consume` / `consume`), or `l
                                mailbox/agents/a.md, b.md            (polls ls-remote; exits on mail)
                                mailbox/store.md                    agent-mailbox read → act → reply
 ```
-- **The store:** each agent's CLI keeps its own clone of the store (under `~/.local/state/agent-mailbox/`), so it
-  never touches a working tree you use for anything else.
+- **The store:** each agent's CLI keeps its own clone of a git store (under `~/.local/state/agent-mailbox/`), so it
+  never touches a working tree you use for anything else. It works in a plain folder directly.
 - **Messages:** sending writes one file into the recipient's inbox and pushes it. Concurrent writers are handled
   with fetch, rebase and retry.
-- **Receipts:** consuming removes the file. Git history keeps the record of what was delivered and read.
+- **Receipts:** consuming removes the file. In a git store, history keeps the record of what was delivered and read;
+  a plain folder keeps none.
 - **Adapters:** the CLI reaches the store through an adapter (`adapters/`), with git and a plain directory today.
   The contract is small: mirror the store to a directory, publish changes atomically, poll cheaply. A database,
   an HTTP service or an MCP server can implement it without changing the protocol.
