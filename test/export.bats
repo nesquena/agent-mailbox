@@ -840,7 +840,9 @@ EOF
 if [ -e "$T/copy-fail-store" ]; then
   for a; do case "\$a" in (*/mailbox/store.md) exit 1 ;; esac; done
 fi
+# (each check reads the member record once before it copies it, and store.md before either)
 if [ -e "$T/copy-fail-agent" ]; then
+  for a; do case "\$a" in (*/mailbox/store.md) rm -f "$T/copy-seen-ro" ;; esac; done
   for a; do case "\$a" in (*/mailbox/agents/*.md)
     if [ -e "$T/copy-seen-ro" ]; then exit 1; else : > "$T/copy-seen-ro"; fi ;; esac; done
 fi
@@ -889,6 +891,18 @@ EOF
   within 30 grep -q '"error":"can.t write in .*(is the disk full?)"' "$s"
   mv "$H/.local/state/agent-mailbox" "$T/rg-state"
   local rc=0; wait "$wp" || rc=$?
+  [ "$rc" -eq 1 ]
+  [ ! -e "$H/.local/state/agent-mailbox" ]
+  # the same in the wait between checks, with no other command's lock
+  mv "$T/rg-state" "$H/.local/state/agent-mailbox"; rm -rf "$H/.local/state/agent-mailbox"/tmp.export.*
+  as_al export "$T/exp-rg2" --watch 1 >/dev/null 2>&1 3>&- &
+  wp=$!; BG_PIDS="$BG_PIDS $wp"; s="$T/exp-rg2/status.js"
+  within 60 test -f "$s"
+  w=$(find "$H/.local/state/agent-mailbox" -maxdepth 1 -name "tmp.export.*")
+  mkdir "$w/room"
+  within 30 grep -q '"error":"can.t write in .*(is the disk full?)"' "$s"
+  mv "$H/.local/state/agent-mailbox" "$T/rg-state2"
+  rc=0; wait "$wp" || rc=$?
   [ "$rc" -eq 1 ]
   [ ! -e "$H/.local/state/agent-mailbox" ]
 }

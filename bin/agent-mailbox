@@ -2613,7 +2613,8 @@ export)
         n=$(basename "$r" .md); matches "$NAME_RE" "$n" || continue
         if [ -e "$r" ] && [ ! -f "$r" ]; then mkdir "$tmpd/s.new/agents/$n.md" || die "can't write $tmpd"; continue; fi
         ! record_ok "$n" || cat -- "$r" > "$tmpd/s.new/agents/$n.md" || die "can't copy $(rel "$r")"; done
-      mv "$tmpd/s.new" "$tmpd/s" || die "can't write $tmpd"
+      # (onto an s/ that couldn't be removed, mv would put it inside)
+      [ ! -e "$tmpd/s" ] && mv "$tmpd/s.new" "$tmpd/s" || die "can't write $tmpd"
       M="$tmpd/s"; ex_reg "$M" > "$tmpd/c.new" || die "can't write $tmpd"
       cmp -s "$tmpd/c.new" "$tmpd/c.reg" || { rm -rf "$tmpd/c"; mkdir -p "$tmpd/c" && mv "$tmpd/c.new" "$tmpd/c.reg"; } || die "can't write $tmpd"
       { printf '['; sep=""
@@ -2729,7 +2730,9 @@ export)
   if [ -z "$wsec" ]; then ex_step || exit 1; exit 0; fi
   # (another export of this store can hold its copy for minutes; this one waits, and status.js shows it's behind)
   AGENT_MAILBOX_LOCK_WAIT=${AGENT_MAILBOX_LOCK_WAIT:-99999}
-  while :; do ex_step || :; ad_unlock; ex_sleep; ex_room; ad_lock; done ;;
+  # (ad_lock would make a state folder that's gone again)
+  while :; do ex_step || :; ad_unlock; ex_sleep; ex_room
+    [ -d "$tmpd" ] || die "$tmpd, which this export works in, is gone"; ad_lock; done ;;
 whoami)
   [ $# -eq 0 ] || unknown "$1"
   printf 'name:    %s\nstore:   %s\nadapter: %s\nroot:    %s\nbranch:  %s\nconfig:  %s\nkey:     %s%s\nstate:   %s\n' \
