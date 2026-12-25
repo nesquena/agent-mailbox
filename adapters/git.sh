@@ -937,6 +937,7 @@ ad_sync() {
   case $as_tr in
     (0)
       [ -n "$as_h" ] && [ -n "$(ad_git log --format=%h "$tr_oid..$as_h" 2>/dev/null)" ] || return 0
+      known_protocol
       warn "publishing $(ad_git rev-list --count "$tr_oid..$as_h") commit(s) left from an earlier command" ;;
     (1)
       [ -n "$as_h" ] || return 0
