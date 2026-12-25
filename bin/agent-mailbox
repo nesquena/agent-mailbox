@@ -28,7 +28,8 @@
 #                                       signatures (a store seen strict stays strict for you until then)
 #   send <to> <topic> <body.md|-> [--context <c>] [--in-reply-to <file>] [--needs <text>] [--consume <file>]...
 #        [--hold|--release "<item> <version>"]
-#                                       deliver a message; --consume also removes mail you're answering
+#                                       deliver a message; --consume also removes mail you're answering. It
+#                                       says so when mail you sent them over 24 h ago still waits
 #   reply <file> <body.md|-> [--needs <text>] [--context <c>] [--hold|--release "<item> <version>"] [--keep]
 #                                       answer a message in your inbox: send to its sender, on its topic and context,
 #                                       and consume it in the same change (--keep: leave it in your inbox)
@@ -2027,7 +2028,16 @@ send)
   [ -z "$consume" ] || later_drop $consume
   # (a send, a reply included, shows the agent is awake, as a read does: for doctor's "may not have woken")
   rec_put "$STATE/run/$ME@$STORE_ID.activity" last_send "$(date +%s)"
-  echo "sent $(rel "$f")" ;;
+  echo "sent $(rel "$f")"
+  # say so when mail you sent them earlier is stale (PROTOCOL.md section 5), going by the oldest still in their inbox
+  # that `sent` would show an age for. This message is already out, so whatever can't be read here is passed over
+  old=$( { inbox_files "$to" | while IFS= read -r p; do
+      case "${p##*/}" in (????????T??????Z-"$ME"-?*) ;; (*) continue ;; esac
+      hdr_ok "$p" && [ "$(field from "$p")" = "$ME" ] && s=$(field sent "$p") && sent_ok "$s" || continue
+      LC_ALL=C awk -v s="$s" -v now="$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$AGE_AWK"' BEGIN { if (age(s, now)) print AGE }'
+      break
+    done; } 2>/dev/null )
+  [ -z "$old" ] || warn "$to hasn't consumed mail you sent $old ago, so this may wait too ('agent-mailbox sent $to' lists what's waiting)" ;;
 list)
   long="" seen=""
   while [ $# -gt 0 ]; do
