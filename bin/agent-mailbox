@@ -2028,16 +2028,21 @@ send)
   [ -z "$consume" ] || later_drop $consume
   # (a send, a reply included, shows the agent is awake, as a read does: for doctor's "may not have woken")
   rec_put "$STATE/run/$ME@$STORE_ID.activity" last_send "$(date +%s)"
-  echo "sent $(rel "$f")"
+  echo "sent $(rel "$f")"; sent_r=$?
   # say so when mail you sent them earlier is stale (PROTOCOL.md section 5), going by the oldest still in their inbox
-  # that `sent` would show an age for. This message is already out, so whatever can't be read here is passed over
-  old=$( { inbox_files "$to" | while IFS= read -r p; do
-      case "${p##*/}" in (????????T??????Z-"$ME"-?*) ;; (*) continue ;; esac
-      hdr_ok "$p" && [ "$(field from "$p")" = "$ME" ] && s=$(field sent "$p") && sent_ok "$s" || continue
-      LC_ALL=C awk -v s="$s" -v now="$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$AGE_AWK"' BEGIN { if (age(s, now)) print AGE }'
-      break
-    done; } 2>/dev/null )
-  [ -z "$old" ] || warn "$to hasn't consumed mail you sent $old ago, so this may wait too ('agent-mailbox sent $to' lists what's waiting)" ;;
+  # that `sent` shows an age for. This message is already out, so whatever can't be read here is passed over, and in a
+  # subshell nothing in it, a closed stderr or pipe included, changes how send ends. (Mail this command itself published,
+  # left by an earlier one, only just got there, so no note then)
+  [ -n "$AD_PUBLISHED" ] || (
+    old=$( { inbox_files "$to" | while IFS= read -r p; do
+        case "${p##*/}" in (????????T??????Z-"$ME"-?*) ;; (*) continue ;; esac
+        [ "$(field from "$p")" = "$ME" ] && hdr_ok "$p" && s=$(field sent "$p") && matches "$SENT_RE" "$s" || continue
+        LC_ALL=C awk -v s="$s" -v now="$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$AGE_AWK"'
+          BEGIN { if (age(s, now)) print AGE; exit AGE == "?" }' && break
+      done; } 2>/dev/null )
+    [ -z "$old" ] || warn "$to hasn't consumed mail you sent $old ago, so this may wait too ('agent-mailbox sent $to' lists what's waiting)"
+  ) || :
+  (exit "$sent_r") ;;
 list)
   long="" seen=""
   while [ $# -gt 0 ]; do
