@@ -15,6 +15,9 @@ within() {
   while ! "$@"; do [ "$n" -gt 0 ] || return 1; n=$((n - 1)); sleep 0.1; done
 }
 
+# own_sleep: $SH runs a sleep of its own (busybox ash does), so one put on PATH is never run
+own_sleep() { [ "$("$SH" -c 'command -v sleep')" = sleep ]; }
+
 # load_export <data.js> <status.js> <js-expr>: run JS in node (reads files as UTF-8, as browsers do)
 seq_in() { head -c 80 "$1" | sed 's/.*"seq":\([0-9]*\),.*/\1/'; }
 load_export() {
@@ -684,7 +687,7 @@ EOF
   rm -f "$T/wait-seen"
   within 30 sh -c 'set -C; echo "1 1 elsewhere x" > "$1/lock"' sh "$l"
   within 30 test -e "$T/wait-seen"
-  rm "$l/lock"; rmdir "$l"
+  mv "$l" "$l.out" # (in one step: a lock could be taken between an rm and an rmdir)
   as_al send al m3 "$T/body.md" >/dev/null
   within 60 grep -q '"topic":"m3"' "$T/exp-wait/data.js"
   # a state folder that's gone meanwhile still ends it
@@ -891,6 +894,7 @@ EOF
 }
 
 @test "the lock wait starts over after waiting for room" {
+  ! own_sleep || skip "$SH runs its own sleep, not the one on PATH"
   gitstore reset; as_al send al m1 "$T/body.md" >/dev/null
   mkdir "$T/reset-bin"
   cat > "$T/reset-bin/uname" <<EOF
@@ -928,6 +932,7 @@ EOF
 }
 
 @test "--watch pauses between tries when the lock can't be made" {
+  ! own_sleep || skip "$SH runs its own sleep, not the one on PATH"
   gitstore pause; as_al send al m1 "$T/body.md" >/dev/null
   mkdir "$T/pause-bin"
   cat > "$T/pause-bin/uname" <<EOF
@@ -948,7 +953,7 @@ EOF
   within 30 sh -c 'set -C; echo "1 1 elsewhere x" > "$1/lock"' sh "$l"
   within 30 test -e "$T/pause-seen"
   : > "$T/pause-armed"
-  rm "$l/lock"; rmdir "$l"; : > "$l"
+  mv "$l" "$l.gone"; : > "$l"
   within 30 grep -q '"error":"can.t create the lock' "$s"
   within 30 test -s "$T/pause-sleeps"
   rm "$l"
@@ -983,7 +988,7 @@ EOF
   l=$(ls -d "$H/.local/state/agent-mailbox/locks"/*.export)
   within 30 sh -c 'set -C; echo "1 1 elsewhere x" > "$1/lock"' sh "$l"
   within 30 test -e "$T/wg-seen"
-  rm -rf "$w"; rm "$l/lock"; rmdir "$l"; : > "$l"
+  rm -rf "$w"; mv "$l" "$l.gone"; : > "$l"
   rc=0; wait "$wp" || rc=$?
   rm -f "$l"
   [ "$rc" -eq 1 ]

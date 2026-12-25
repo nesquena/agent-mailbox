@@ -807,9 +807,8 @@ ad_can_make() { ( : > "$ld/probe.$$" ) 2>/dev/null && rm -f "$ld/probe.$$"; }
 # ad_take: make the lock (noclobber, so only one taker does) and write its holder line, in one process, which leaves
 # only the moment between the open and the write for a kill to leave an empty lock behind (two processes left far
 # more; a stale empty lock is broken once it's a minute old). A write that fails (a disk whose blocks are full makes an empty
-# file but no more) removes the lock that same process made, and stops the command (or waits and tries again, for
-# export --watch), rather than leaving an empty lock
-# that later takers wait out and blame on an unknown holder. (`|| exit 1` after the exec: a non-POSIX bash goes on
+# file but no more) removes the lock that same process made, and stops the command (export --watch waits and tries again),
+# rather than leaving an empty lock that later takers wait out and blame on an unknown holder. (`|| exit 1` after the exec: a non-POSIX bash goes on
 # after a failed `exec 3>`, and would remove another taker's lock; XFSZ ignored, so a size limit fails the write
 # rather than killing the shell)
 # (its own output goes nowhere: bash's printf, failing under a size limit, prints what it couldn't write there on exit)
