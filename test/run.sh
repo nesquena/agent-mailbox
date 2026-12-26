@@ -10070,6 +10070,9 @@ echo mid | env PATH="$W/dshim:$PATH" DCOUNT="$W/dshim/n" DSAME=3 HOME="$W/home-u
 rmid=$(as u2 list 2>/dev/null | grep -- '-u2-reuse-other\.md$'); [ -z "$rmid" ] || as u2 consume "${rmid##*/}" >/dev/null 2>&1
 echo b | env PATH="$W/dshim:$PATH" DCOUNT="$W/dshim/n" DSAME=3 HOME="$W/home-u2" "$SH" "$CLI" send u1 reuse-1 - >/dev/null 2>&1
 r2=$(as u1 list 2>/dev/null | grep -- '-u2-reuse-1\.md$')
+s1=${r1##*/} smid=${rmid##*/}
+[ -n "$r1" ] && [ "${s1%%-*}" = "${smid%%-*}" ] && ok "a send to someone else goes out in the same second" ||
+  no "the send in between wasn't in the first one's second" "first: $r1, between: $rmid"
 [ -n "$r1" ] && [ -n "$r2" ] && [ "${r1##*/}" != "${r2##*/}" ] && ok "a consumed message's file name isn't reused in the same second" ||
   no "a consumed message's file name was reused" "first: $r1, then: $r2"
 as u1 consume "${r2##*/}" >/dev/null 2>&1
@@ -13551,17 +13554,20 @@ if command -v zip >/dev/null 2>&1 && command -v unzip >/dev/null 2>&1 &&
    git -C "$ROOTDIR" rev-parse --verify "HEAD^{commit}" >/dev/null 2>&1; then
   expect "claude-ai-package.sh fails cleanly on an unknown git ref" 1 "can't resolve commit" \
     env TMPDIR="$T/tmp" "$SH" "$PKG" no-such-ref-claude-ai "$T/out"
-  # a commit from before the package script: its hooks only know bin/. Built in a throwaway repo so it runs in shallow
-  # checkouts too (without needing full repo history)
+  # a commit from before the package script: its hooks only know bin/. Built in a throwaway repo, so it runs in shallow
+  # checkouts too; HEAD there has the script, so the commit asked for is the one that must be checked
   pre_dir="$T/pre-pkg"; rm -rf "$pre_dir"
   mkdir -p "$pre_dir/scripts" "$pre_dir/bin"
   cp "$PKG" "$pre_dir/scripts/claude-ai-package.sh"
   cp "$CLI" "$pre_dir/bin/agent-mailbox"
   git init -q "$pre_dir"
-  git -C "$pre_dir" add bin/agent-mailbox
-  git -C "$pre_dir" -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -qm "before package script"
+  for pre_f in bin/agent-mailbox scripts/claude-ai-package.sh; do
+    git -C "$pre_dir" -c core.autocrlf=false add -f "$pre_f"
+    git -C "$pre_dir" -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false -c core.hooksPath=/dev/null \
+      commit -qm "add $pre_f"
+  done
   expect "claude-ai-package.sh refuses a commit from before it" 1 "predates the claude.ai package" \
-    env TMPDIR="$T/tmp" "$SH" "$pre_dir/scripts/claude-ai-package.sh" HEAD "$T/out-pre"
+    env TMPDIR="$T/tmp" "$SH" "$pre_dir/scripts/claude-ai-package.sh" "HEAD^" "$T/out-pre"
   # the builder's line-end settings don't reach the scripts
   printf '[core]\n\tautocrlf = true\n' > "$T/crlf.gitconfig"
   if TMPDIR="$T/tmp" GIT_CONFIG_GLOBAL="$T/crlf.gitconfig" "$SH" "$PKG" HEAD "$T/out-crlf" >/dev/null 2>&1 &&
