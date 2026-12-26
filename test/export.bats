@@ -509,6 +509,43 @@ as_al() { HOME="$H" "$SH" "$CLI" "$@"; }
   [ -z "$(find "$h/.local/state/agent-mailbox/pins" -name .strict 2>/dev/null)" ]
 }
 
+@test "--watch follows trust --relax when only the local strict pin kept the store strict" {
+  dirstore relax
+  sed 's/^require_signatures: .*/require_signatures: true/' "$D/mailbox/store.md" > "$T/relax-md"
+  cat "$T/relax-md" > "$D/mailbox/store.md"
+  as_al list >/dev/null 2>&1 || true
+  sed 's/^require_signatures: .*/require_signatures: false/' "$D/mailbox/store.md" > "$T/relax-md"
+  cat "$T/relax-md" > "$D/mailbox/store.md"
+  as_al export "$T/exp-relax" --watch 1 >/dev/null 2>&1 3>&- &
+  local wp=$!; BG_PIDS="$BG_PIDS $wp"
+  within 60 test -f "$T/exp-relax/status.js"
+  grep -q '"require_signatures":true' "$T/exp-relax/data.js"
+  as_al trust --relax >/dev/null
+  within 60 grep -q '"require_signatures":false' "$T/exp-relax/data.js"
+}
+
+@test "export marks a signed message copied into another agent's inbox as misrouted" {
+  ssh-keygen -Y 2>&1 | grep -Eq 'ssh-keygen -Y (sign|verify)' || skip "ssh-keygen -Y is required (OpenSSH 8.1+)"
+  dirstore misroute
+  local hb="$T/home-mr-bob" hc="$T/home-mr-carol"
+  mkdir -p "$hb" "$hc"
+  HOME="$hb" "$SH" "$CLI" setup --store "$D" --adapter dir --name bob >/dev/null
+  HOME="$hc" "$SH" "$CLI" setup --store "$D" --adapter dir --name carol >/dev/null
+  HOME="$hb" "$SH" "$CLI" register --kind worker --about bob >/dev/null
+  HOME="$hc" "$SH" "$CLI" register --kind worker --about carol >/dev/null
+  local m; m=$(as_al send carol to-carol "$T/body.md"); m=${m#sent }
+  local fn; fn=$(basename "$m")
+  cp "$D/$m" "$D/mailbox/inbox/bob/$fn"
+  cp "$D/$m.sig" "$D/mailbox/inbox/bob/$fn.sig"
+  expect 0 "^$" as_al export "$T/exp-misroute"
+  load_export "$T/exp-misroute/data.js" "$T/exp-misroute/status.js" "
+    const inBob = data.messages.find(x => x.inbox === 'bob' && x.topic === 'to-carol');
+    const inCarol = data.messages.find(x => x.inbox === 'carol' && x.topic === 'to-carol');
+    if (!inCarol || inCarol.status !== 'verified') throw new Error('expected verified in carol: ' + JSON.stringify(inCarol));
+    if (!inBob || inBob.status !== 'misrouted') throw new Error('expected misrouted in bob: ' + JSON.stringify(inBob));
+  "
+}
+
 @test "an export's copy of a git store that was left half written is put right" {
   local c n
   HOME="$HOME_V" "$SH" "$CLI" export "$T/exp-half" >/dev/null
