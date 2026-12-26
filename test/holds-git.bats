@@ -14,7 +14,8 @@ sign_file() {
 git_push_file() {
   local msg=$1
   git -C "$W" add -A
-  git -C "$W" -c user.name=tester -c user.email=tester@example.invalid -c commit.gpgsign=false commit -q -m "$msg"
+  git -C "$W" -c user.name=tester -c user.email=tester@example.invalid -c commit.gpgsign=false -c core.hooksPath=/dev/null \
+    commit -q -m "$msg"
   git -C "$W" push -q origin HEAD:main
 }
 
@@ -36,7 +37,7 @@ setup_file() {
   for a in alice bob; do
     as "$a" register --kind tester --about "$a" >/dev/null
   done
-  git clone -q "$S" "$W"
+  git clone -q -c core.autocrlf=false "$S" "$W"
   export BOB_KEY="$T/home-bob/.config/agent-mailbox/keys/bob"
 }
 
@@ -84,7 +85,7 @@ EOF
   sign_file "$BOB_KEY" "$r1"
   git_push_file "add earlier-sent release for o/r#1"
 
-  expect 5 "o/r#1" as alice holds "o/r#1" --version v1
+  expect 5 "o/r#1 has a record from bob whose hold: or release: line doesn't parse" as alice holds "o/r#1" --version v1
 
   # Case 2: record whose header is not plain (duplicate key), then earlier-sent release in a later commit
   local f2="$inb/20260301T000000Z-bob-dupkey.md"
@@ -126,7 +127,7 @@ EOF
   sign_file "$BOB_KEY" "$r2"
   git_push_file "add earlier-sent release for o/r#2"
 
-  expect 5 "o/r#2" as alice holds "o/r#2" --version v1
+  expect 5 "o/r#2 has a record from bob whose header isn't plain" as alice holds "o/r#2" --version v1
 }
 
 @test "a hold that replaced a symlink at the same path and was then removed is still seen by holds" {

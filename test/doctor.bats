@@ -282,7 +282,9 @@ teardown() {
   watched s2
   cd "$ROOTDIR/test"
   run env AGENT_MAILBOX_SESSION=s2 "$(command -v "$SH")" ../bin/agent-mailbox doctor
-  has "run watch again, as a background command: '?$ROOTDIR/bin/agent-mailbox'? --config"
+  printf '%s\n' "$output" | grep -qF "run watch again, as a background command: $ROOTDIR/bin/agent-mailbox --config" ||
+    printf '%s\n' "$output" | grep -qF "run watch again, as a background command: '$ROOTDIR/bin/agent-mailbox' --config" ||
+    { printf 'missing re-arm path %s in:\n%s\n' "$ROOTDIR/bin/agent-mailbox" "$output" >&2; return 1; }
 }
 
 @test "another name in a session that watched only alice isn't warned about" {

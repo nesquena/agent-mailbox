@@ -6372,6 +6372,7 @@ if command -v jq >/dev/null 2>&1; then
   g=$(printf '{"session_id":"r1"}' | env HOME="$W/home-rw" XDG_CONFIG_HOME= XDG_STATE_HOME= AGENT_MAILBOX_STATE= "$SH" "$P/hooks/claude-watch-guard.sh")
   [ -z "$g" ] && ok "the Stop guard lets the stop through while the rewake hook starts" || no "the Stop guard lets the stop through while the rewake hook starts" "$g"
 else sk "the Stop guard lets the stop through while the rewake hook starts (no jq)"; fi
+mkdir -p "$T/plug/hooks"; ln -sf "$P/bin" "$T/plug/bin"; ln -sf "$P/adapters" "$T/plug/adapters"; PH="$T/plug/hooks/claude-rewake.sh"
 if up "$R1/pid"; then
   expect "a second hook for the same name exits at once" 0 '^$' rewake r1 AGENT_MAILBOX_REWAKE_MAX=60
   kill -TERM "$(cut -d' ' -f1 "$R1/pid")"; wait "$bg"; rc=$?
@@ -6415,7 +6416,6 @@ if up "$R1/pid"; then
   # silently, exit 0, with another run's deadline file there too, and one an earlier hook with its pid left (the copy
   # writes it as it starts). Before, a stop ahead of the traps left the mutex (every hook in the next minute or so then
   # stepped aside) and ended with TERM's own status
-  mkdir -p "$T/plug/hooks"; ln -sf "$P/bin" "$T/plug/bin"; ln -sf "$P/adapters" "$T/plug/adapters"; PH="$T/plug/hooks/claude-rewake.sh"
   for pt in in-claim claim mine deadline before-pid after-pid unclaimed; do
     # (the stop leaves a file, so a copy whose stop never runs can't pass)
     awk -v pt="$pt" -v k=': > "$run/stopped"; kill -TERM $$' '
@@ -10057,16 +10057,22 @@ T="$W/rules"
 # 11. a release sent in the same second as the sender's hold isn't lost to the tie rule: send waits for the next
 # second. The clock shim gives the first two stamps the same second, and later ones the next
 mkdir -p "$W/dshim"; printf '%s\n' '#!/bin/sh' 'if [ "$*" = "-u +%Y%m%dT%H%M%SZ" ]; then n=$(($(cat "$DCOUNT" 2>/dev/null || echo 0) + 1)); echo $n > "$DCOUNT"' \
-  '  if [ $n -le 2 ]; then echo 20260101T000000Z; else echo 20260101T000001Z; fi; exit 0; fi' "exec '$(command -v date)' \"\$@\"" > "$W/dshim/date"; chmod +x "$W/dshim/date"
+  '  if [ $n -le ${DSAME:-2} ]; then echo 20260101T000000Z; else echo 20260101T000001Z; fi; exit 0; fi' "exec '$(command -v date)' \"\$@\"" > "$W/dshim/date"; chmod +x "$W/dshim/date"
 for k in "--hold" "--release"; do echo x | env PATH="$W/dshim:$PATH" DCOUNT="$W/dshim/n" HOME="$W/home-u2" "$SH" "$CLI" send u1 "g17${k#--}" - $k "item#17 v1" >/dev/null 2>&1; done
 expect "a release right after a hold in the same second still counts" 0 "item#17 released by u2 at v1" as u1 holds "item#17" --version v1
-# 11b. a file name is never reused, even right after the message it named was consumed (PROTOCOL.md section 5): with the
-# clock shim's first two stamps in one second, the second send waits for the next
+# 11b. a file name is never reused, even right after the message it named was consumed and another send went out to
+# someone else in the same second (PROTOCOL.md section 5): with the clock shim's first three stamps in one second, the
+# third send waits for the next
 rm -f "$W/dshim/n"
-echo a | env PATH="$W/dshim:$PATH" DCOUNT="$W/dshim/n" HOME="$W/home-u2" "$SH" "$CLI" send u1 reuse-1 - >/dev/null 2>&1
+echo a | env PATH="$W/dshim:$PATH" DCOUNT="$W/dshim/n" DSAME=3 HOME="$W/home-u2" "$SH" "$CLI" send u1 reuse-1 - >/dev/null 2>&1
 r1=$(as u1 list 2>/dev/null | grep -- '-u2-reuse-1\.md$'); [ -z "$r1" ] || as u1 consume "${r1##*/}" >/dev/null 2>&1
-echo b | env PATH="$W/dshim:$PATH" DCOUNT="$W/dshim/n" HOME="$W/home-u2" "$SH" "$CLI" send u1 reuse-1 - >/dev/null 2>&1
+echo mid | env PATH="$W/dshim:$PATH" DCOUNT="$W/dshim/n" DSAME=3 HOME="$W/home-u2" "$SH" "$CLI" send u2 reuse-other - >/dev/null 2>&1
+rmid=$(as u2 list 2>/dev/null | grep -- '-u2-reuse-other\.md$'); [ -z "$rmid" ] || as u2 consume "${rmid##*/}" >/dev/null 2>&1
+echo b | env PATH="$W/dshim:$PATH" DCOUNT="$W/dshim/n" DSAME=3 HOME="$W/home-u2" "$SH" "$CLI" send u1 reuse-1 - >/dev/null 2>&1
 r2=$(as u1 list 2>/dev/null | grep -- '-u2-reuse-1\.md$')
+s1=${r1##*/} smid=${rmid##*/}
+[ -n "$r1" ] && [ "${s1%%-*}" = "${smid%%-*}" ] && ok "a send to someone else goes out in the same second" ||
+  no "the send in between wasn't in the first one's second" "first: $r1, between: $rmid"
 [ -n "$r1" ] && [ -n "$r2" ] && [ "${r1##*/}" != "${r2##*/}" ] && ok "a consumed message's file name isn't reused in the same second" ||
   no "a consumed message's file name was reused" "first: $r1, then: $r2"
 as u1 consume "${r2##*/}" >/dev/null 2>&1
@@ -13548,14 +13554,20 @@ if command -v zip >/dev/null 2>&1 && command -v unzip >/dev/null 2>&1 &&
    git -C "$ROOTDIR" rev-parse --verify "HEAD^{commit}" >/dev/null 2>&1; then
   expect "claude-ai-package.sh fails cleanly on an unknown git ref" 1 "can't resolve commit" \
     env TMPDIR="$T/tmp" "$SH" "$PKG" no-such-ref-claude-ai "$T/out"
-  # a commit from before the package script: its hooks only know bin/
-  pre=$(git -C "$ROOTDIR" log --format=%H -n 1 --diff-filter=A -- scripts/claude-ai-package.sh 2>/dev/null)
-  if [ -n "$pre" ] && git -C "$ROOTDIR" rev-parse -q --verify "$pre^^{commit}" >/dev/null 2>&1; then
-    expect "claude-ai-package.sh refuses a commit from before it" 1 "predates the claude.ai package" \
-      env TMPDIR="$T/tmp" "$SH" "$PKG" "$pre^" "$T/out-pre"
-  else
-    sk "claude-ai-package.sh on a commit from before it (history not available)"
-  fi
+  # a commit from before the package script: its hooks only know bin/. Built in a throwaway repo, so it runs in shallow
+  # checkouts too; HEAD there has the script, so the commit asked for is the one that must be checked
+  pre_dir="$T/pre-pkg"; rm -rf "$pre_dir"
+  mkdir -p "$pre_dir/scripts" "$pre_dir/bin"
+  cp "$PKG" "$pre_dir/scripts/claude-ai-package.sh"
+  cp "$CLI" "$pre_dir/bin/agent-mailbox"
+  git init -q "$pre_dir"
+  for pre_f in bin/agent-mailbox scripts/claude-ai-package.sh; do
+    git -C "$pre_dir" -c core.autocrlf=false add -f "$pre_f"
+    git -C "$pre_dir" -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false -c core.hooksPath=/dev/null \
+      commit -qm "add $pre_f"
+  done
+  expect "claude-ai-package.sh refuses a commit from before it" 1 "predates the claude.ai package" \
+    env TMPDIR="$T/tmp" "$SH" "$pre_dir/scripts/claude-ai-package.sh" "HEAD^" "$T/out-pre"
   # the builder's line-end settings don't reach the scripts
   printf '[core]\n\tautocrlf = true\n' > "$T/crlf.gitconfig"
   if TMPDIR="$T/tmp" GIT_CONFIG_GLOBAL="$T/crlf.gitconfig" "$SH" "$PKG" HEAD "$T/out-crlf" >/dev/null 2>&1 &&

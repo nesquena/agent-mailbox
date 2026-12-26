@@ -296,7 +296,8 @@ unreadable() { local f=$1; shift
   expect 0 "^===== mailbox/inbox/bob/$f " as bob read "mailbox/inbox/bob/$f"
   expect 0 "^===== mailbox/inbox/bob/$f " as bob read "./mailbox/inbox/bob/$f"
   expect 3 "^no mail for bob$" as bob read "$f" --except "mailbox/inbox/bob/$f"
-  [ -f "$T/store/mailbox/inbox/bob/$f" ] && [ -f "$T/store/mailbox/inbox/carol/$f" ]
+  [ -f "$T/store/mailbox/inbox/bob/$f" ]
+  [ -f "$T/store/mailbox/inbox/carol/$f" ]
   rm -f "$T/store/mailbox/inbox/carol/$f"
 }
 
