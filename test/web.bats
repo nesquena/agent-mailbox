@@ -1453,3 +1453,21 @@ NODE
     assert(ops.forbidden.length === 0, "forbidden DOM ops: " + ops.forbidden.join(", "));
   '
 }
+
+@test "open page redraws a feed row when a message's status changes with null key_note" {
+  run_web_js '
+    const assert = (c, msg) => { if (!c) throw new Error(msg); };
+    const textOf = (n) => !n ? "" : (n.nodeType === 3 ? n.textContent : (n.children && n.children.length ? n.children.map(textOf).join(" ") : (n.textContent || "")));
+    const store = { address: "https://example.invalid/s.git", adapter: "git", root: "mailbox", branch: "main", title: "StatusRedraw", require_signatures: true, history: "full" };
+    const base = { state: "unread", id: "inbox/bo/20261220T000000Z-al-check.md", file: "20261220T000000Z-al-check.md", inbox: "bo", from: "al", to: "bo", topic: "check", context: "ops", sent: "2026-12-20T00:00:00Z", in_reply_to: "none", needs: "none", hold: null, release: null, key_note: null, body: "hello" };
+    app.applyData({ format: 1, seq: 1, days: 7, store, members: [], messages: [Object.assign({}, base, { status: "verified" })], holds: [] });
+    const list = doc.getElementById("feed-list");
+    assert(list.children.length === 1, "expected 1 feed row");
+    assert(!/\bbad\b/.test(textOf(list.children[0])), "verified row should not show bad: " + textOf(list.children[0]));
+    app.applyData({ format: 1, seq: 2, days: 7, store, members: [], messages: [Object.assign({}, base, { status: "bad" })], holds: [] });
+    assert(list.children.length === 1, "expected 1 feed row after status update");
+    const after = textOf(list.children[0]);
+    assert(/\bbad\b/.test(after), "row did not redraw with bad status: " + after);
+    assert(ops.forbidden.length === 0, "forbidden DOM ops: " + ops.forbidden.join(", "));
+  '
+}
