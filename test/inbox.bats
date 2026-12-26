@@ -399,3 +399,77 @@ unreadable() { local f=$1; shift
     done
   done
 }
+
+@test "a store seen as strict stays strict after store.md changes to false, for reply, send, and export" {
+  ssh-keygen -Y 2>&1 | grep -Eq 'ssh-keygen -Y (sign|verify)' || skip "ssh-keygen -Y is required (OpenSSH 8.1+)"
+  local store="$T/sticky-strict"
+  for a in st1 st2; do as "$a" setup --store "$store" --adapter dir --name "$a" >/dev/null; done
+  as st1 init --require-signatures >/dev/null
+  for a in st1 st2; do as "$a" register --kind test --about t >/dev/null; done
+  echo hi > "$T/st-body"
+  as st1 send st2 seed "$T/st-body" >/dev/null
+  # st2 opens the store while require_signatures is true, pinning .strict
+  as st2 list >/dev/null
+  # Edit store.md to require_signatures: false
+  sed 's/^require_signatures: .*/require_signatures: false/' "$store/mailbox/store.md" > "$T/st-sm"
+  cat "$T/st-sm" > "$store/mailbox/store.md"
+  # Plant an unsigned message with a hold in st2's inbox
+  local uf="20260501T000000Z-st1-unverified.md"
+  cat > "$store/mailbox/inbox/st2/$uf" <<'EOF'
+---
+protocol: 1
+from: st1
+to: st2
+topic: unverified
+context: general
+sent: 2026-05-01T00:00:00Z
+in_reply_to: none
+needs: check
+hold: st/1 v1
+---
+
+unsigned body
+EOF
+  local mode
+  for mode in reply send export; do
+    case "$mode" in
+      (reply)
+        expect 1 "this store requires signatures" as st2 reply "$uf" "$T/st-body"
+        [ -f "$store/mailbox/inbox/st2/$uf" ]
+        ;;
+      (send)
+        expect 1 "this store requires signatures" env HOME="$T/home-st2" AGENT_MAILBOX_NAME= AGENT_MAILBOX_KEY="$T/no-such-key" "$SH" "$CLI" send st1 ping "$T/st-body"
+        ;;
+      (export)
+        expect 0 "^$" as st2 export "$T/exp-sticky"
+        grep -q '"require_signatures":true' "$T/exp-sticky/data.js"
+        if grep -q '"item":"st/1"' "$T/exp-sticky/data.js"; then
+          printf 'unsigned hold leaked into strict export:\n%s\n' "$(cat "$T/exp-sticky/data.js")" >&2
+          return 1
+        fi
+        ;;
+    esac
+  done
+}
+
+@test "the first key seen for a sender is pinned even when that message's signature is bad" {
+  ssh-keygen -Y 2>&1 | grep -Eq 'ssh-keygen -Y (sign|verify)' || skip "ssh-keygen -Y is required (OpenSSH 8.1+)"
+  local store="$T/pin-bad"
+  for a in pb1 pb2; do as "$a" setup --store "$store" --adapter dir --name "$a" >/dev/null; done
+  as pb1 init >/dev/null
+  for a in pb1 pb2; do as "$a" register --kind test --about t >/dev/null; done
+  echo hi > "$T/pb-body"
+  local m; m=$(as pb1 send pb2 badsig "$T/pb-body"); m=${m#sent }
+  printf 'not a valid signature\n' > "$store/$m.sig"
+  # pb2 has never checked pb1 before: verify returns bad, and still pins pb1's key
+  expect 6 "^bad$" as pb2 verify "$m"
+  local pin; pin=$(find "$T/home-pb2/.local/state/agent-mailbox/pins" -name pb1 2>/dev/null)
+  [ -n "$pin" ]
+  [ -f "$pin" ]
+  # Replace pb1's key in the registry record and verify again: must read changed
+  ssh-keygen -q -t ed25519 -N '' -f "$T/pb1-newkey"
+  local newpub; newpub=$(cut -d' ' -f1,2 "$T/pb1-newkey.pub")
+  sed "s|^key: .*|key: $newpub|" "$store/mailbox/agents/pb1.md" > "$T/pb1-rec"
+  cat "$T/pb1-rec" > "$store/mailbox/agents/pb1.md"
+  expect 6 "^changed$" as pb2 verify "$m"
+}
