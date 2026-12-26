@@ -100,9 +100,22 @@ teardown() {
     # --undo wakes an already-running plain watch (no --except for it) with no store change, and restores list/watch
     # started directly, not through `as`: then $! is the watch itself (the teardown's kill reaches it) and 3>&- closes
     # bats' fd 3 in it (a function call run in the background keeps a copy)
-    HOME="$T/home-$ad-bob" AGENT_MAILBOX_NAME= "$SH" "$CLI" watch 1 8 > "$T/watch-$ad.out" 2>&1 3>&- &
+    rm -f "$T/home-$ad-bob/.local/state/agent-mailbox/run"/bob@*.health
+    HOME="$T/home-$ad-bob" AGENT_MAILBOX_NAME= "$SH" "$CLI" watch 1 15 > "$T/watch-$ad.out" 2>&1 3>&- &
     wp=$!
-    sleep 1
+    local waited=0 ready="" hf
+    while [ "$waited" -lt 150 ]; do
+      for hf in "$T/home-$ad-bob/.local/state/agent-mailbox/run"/bob@*.health; do
+        [ -f "$hf" ] || continue
+        if grep -qx "pid $wp" "$hf" 2>/dev/null && grep -Eq '^last_ok [1-9][0-9]*$' "$hf" 2>/dev/null; then
+          ready=1; break
+        fi
+      done
+      [ -n "$ready" ] && break
+      sleep 0.1
+      waited=$((waited + 1))
+    done
+    [ -n "$ready" ] || { printf 'watch %s never finished its first check (%s)\n' "$wp" "$ad" >&2; return 1; }
     expect 0 "$id1" as "$ad" bob later --undo "$id1"
     wrc=0; wait "$wp" || wrc=$?; wp=""
     [ "$wrc" -eq 0 ] && grep -q "mailbox/inbox/bob/$id1" "$T/watch-$ad.out" ||
