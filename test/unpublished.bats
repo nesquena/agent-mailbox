@@ -1,6 +1,8 @@
 #!/usr/bin/env bats
 # What a git store's failed push left saved, once the store has changed: whether the next command publishes it.
 
+# (each_call runs dozens of commands in one test, about a minute on a slow machine)
+: "${BATS_TEST_TIMEOUT:=300}"
 load helpers
 
 setup() {
@@ -18,14 +20,15 @@ setup() {
 }
 as() { mkdir -p "$T/h-$1"; HOME="$T/h-$1" "$SH" "$CLI" "${@:2}"; }
 waiting() { git --git-dir="$T/s.git" ls-tree -r --name-only main mailbox/inbox/bo; }
-# protocol <version>: rewrite store.md's protocol in the store, as another client would
-protocol() {
+# edit_store <file in the mailbox> <sed script> <commit message>: change it in the store, as another client would
+edit_store() {
   local e="$T/edit"
   [ -d "$e" ] || git clone -q "$T/s.git" "$e"
-  git -C "$e" pull -q; sed "s/^protocol: .*/protocol: $1/" "$e/mailbox/store.md" > "$T/new.md"; cp "$T/new.md" "$e/mailbox/store.md"
-  git -C "$e" -c user.name=x -c user.email=x@example.invalid -c commit.gpgsign=false commit -qam "protocol $1"
+  git -C "$e" pull -q; sed "$2" "$e/mailbox/$1" > "$T/new.md"; cp "$T/new.md" "$e/mailbox/$1"
+  git -C "$e" -c user.name=x -c user.email=x@example.invalid -c commit.gpgsign=false commit -qam "$3"
   git -C "$e" push -q origin HEAD:main
 }
+protocol() { edit_store store.md "s/^protocol: .*/protocol: $1/" "protocol $1"; }
 
 @test "nothing saved is published to a store that moved to a newer protocol" {
   protocol 2
@@ -249,37 +252,205 @@ rejoined() {
   expect 0 "^sent " as al send bo idle "$T/m"
 }
 
-# (after a stop at the rebase too, when what's saved is only in the record of it)
-@test "one failed git call never drops a saved message without a word" {
-  local real k c base ref; c=$(clone); moved; base=$(git --git-dir="$T/s.git" rev-parse main)
-  git -C "$c" fetch -q origin main:refs/remotes/origin/main; real=$(command -v git); mkdir -p "$T/bin"
-  # the k-th time git is asked for that ref, it fails
+# each_call <from> <to> <check> <al's command>...: run the command once for each git call it makes from the first one
+# matching <from> to the last one matching <to>, with that call failing, and a normal command after one that didn't exit
+# 0, all from the same start. Each time, <check> holds (it reads what they said, $T/out, the first one's exit, $rc, and
+# al's copy, $c), and nothing said to remove the copy, or that a message is lost
+each_call() {
+  local c real n k rc from=$1 to=$2 check=$3; shift 3
+  c=$(clone); real=$(command -v git); mkdir -p "$T/bin"; cp -R "$c" "$T/copy"; cp -R "$T/s.git" "$T/store"
   cat > "$T/bin/git" <<EOF
 #!/bin/sh
-case " \$* " in (*" \$(cat "$T/ref") "*)
-  echo x >> "$T/asked"; [ "\$(wc -l < "$T/asked")" -ne "\$(cat "$T/k")" ] || exit 1 ;;
-esac
+# (builtins only: this runs for every git call)
+read -r k < "$T/k"; set -f
+if [ "\$k" = all ]; then echo "" \$* "" >> "$T/calls"
+elif [ "\$k" = 1 ]; then echo 0 > "$T/k"; echo "" \$* "" > "$T/failed"; exit 128
+elif [ "\$k" -gt 1 ]; then echo "\$((k - 1))" > "$T/k"; fi
 exec "$real" "\$@"
 EOF
-  chmod +x "$T/bin/git"; cp -R "$c/.git" "$T/keep-refs-heads-main"
-  git -C "$c" update-ref refs/agent-mailbox/replaying HEAD; git -C "$c" checkout -q --detach refs/remotes/origin/main
-  cp -R "$c/.git" "$T/keep-refs-agent-mailbox-replaying"
-  for ref in refs/heads/main refs/agent-mailbox/replaying; do
-    echo $ref > "$T/ref"
-    for k in 1 2 3 4; do
-      rm -rf "$c/.git"; cp -R "$T/keep-$(echo $ref | tr / -)" "$c/.git"
-      git --git-dir="$T/s.git" update-ref refs/heads/main "$base"; echo $k > "$T/k"; : > "$T/asked"
-      PATH="$T/bin:$PATH" as al agents >"$T/out" 2>&1 || :
-      as al agents >>"$T/out" 2>&1
-      [ "$(published held)" = 1 ] || { echo "lost when call $k for $ref failed" >&2; return 1; }
-      # nor says one is lost that still goes out
-      ! grep "lost track" "$T/out" >&2 || { echo "named as lost when call $k for $ref failed" >&2; return 1; }
-    done
+  chmod +x "$T/bin/git"; echo all > "$T/k"
+  PATH="$T/bin:$PATH" as al "$@" >/dev/null 2>&1 || :
+  k=$(grep -n -e "$from" "$T/calls" | head -n 1 | cut -d: -f1)
+  n=$(grep -n -e "$to" "$T/calls" | tail -n 1 | cut -d: -f1)
+  [ "$((n - k))" -ge 3 ] || { echo "calls $k to $n: nothing to try" >&2; return 1; }
+  while [ "$k" -le "$n" ]; do
+    rm -rf "$c" "$T/s.git"; cp -R "$T/copy" "$c"; cp -R "$T/store" "$T/s.git"
+    : > "$T/failed"; echo "$k" > "$T/k"; rc=0
+    PATH="$T/bin:$T/nosleep:$PATH" as al "$@" > "$T/out" 2>&1 || rc=$?
+    [ "$rc" = 0 ] || as al agents >> "$T/out" 2>&1 || rc="$rc, then $?"
+    if [ ! -s "$T/failed" ] || ! "$check" || grep -E "remove $c|lost track|(send|consume) .* again" "$T/out"; then
+      printf 'call %s failed:%s\nexit %s\n' "$k" "$(sed 's/.*log.showRoot=true//' "$T/failed")" "$rc" >&2
+      cat "$T/out" >&2; return 1
+    fi
+    k=$((k + 1))
   done
+}
+# drop <text>: take the lines with it out of what the commands said, so each_call's own check doesn't see them
+drop() { grep -v "$1" "$T/out" > "$T/rest" || :; cp "$T/rest" "$T/out"; }
+# went_out: the saved message is in the store once, and was already if the command that had a call fail exited 0
+went_out() {
+  [ "$(published held)" = 1 ] || return 1
+  [ "$rc" != 0 ] || [ "$(grep -c "publishing 1 commit" "$T/out")" = 1 ]
+}
+
+# stopped: al's copy as a command stopped part-way through rebasing the saved message leaves it
+stopped() {
+  local c; c=$(clone); moved
+  git -C "$c" fetch -q origin main:refs/agent-mailbox/fetched; git -C "$c" update-ref refs/agent-mailbox/replaying HEAD
+  git -C "$c" checkout -q --detach refs/agent-mailbox/fetched
+}
+
+@test "whichever git call fails while undoing a stopped rebase, the message it held goes out once" {
+  stopped; each_call refs/agent-mailbox/replaying " ls-remote " went_out agents
+}
+
+@test "whichever git call fails while rebasing and publishing a saved message, it goes out once" {
+  stopped; each_call " fetch " " push " went_out agents
+}
+
+@test "whichever git call fails, a saved message whose name was taken goes out, and the other keeps its name" {
+  local e="$T/edit" f; f=$(cd "$(clone)" && ls mailbox/inbox/bo/*-al-held.md)
+  git clone -q "$T/s.git" "$e"; mkdir -p "$e/mailbox/inbox/bo"; echo other > "$e/$f"; git -C "$e" add -A mailbox
+  git -C "$e" -c user.name=x -c user.email=x@example.invalid -c commit.gpgsign=false commit -qm other
+  git -C "$e" push -q origin HEAD:main
+  both() { [ "$(published held)" = 2 ] && [ "$(git --git-dir="$T/s.git" show "main:$f")" = other ]; }
+  each_call " rebase " " update-ref -d refs/agent-mailbox/replaying" both agents
+}
+
+# clash <word>: change al's about line in al's copy, unpublished, and in the store, so that al's can't be rebased
+clash() {
+  printf '#!/bin/sh\nexit 1\n' > "$T/s.git/hooks/pre-receive"; chmod +x "$T/s.git/hooks/pre-receive"
+  PATH="$T/nosleep:$PATH" as al update --about "mine $1" >/dev/null 2>&1 || :
+  rm "$T/s.git/hooks/pre-receive"; edit_store agents/al.md "s/^about: .*/about: $1/" "$1"
+}
+
+@test "whichever git call fails, a change set aside is named once, and one set aside before it is kept" {
+  as al agents >/dev/null 2>&1; clash one; expect 0 "set aside a commit" as al agents; clash two
+  aside() {
+    [ "$(grep -c "set aside a commit" "$T/out")" = 1 ] || return 1
+    git -C "$c" for-each-ref --format='%(objectname)' refs/agent-mailbox/stuck/ |
+      git -C "$c" show --stdin > "$T/kept" || return 1
+    [ "$(grep -c '^+about: mine' "$T/kept")" = 2 ] || return 1
+    # (which is advice to make it again)
+    drop "set aside a commit"
+  }
+  each_call " rebase " " cherry " aside agents
+}
+
+@test "whichever git call fails, a change set aside that went out after all isn't said to be missing" {
+  local old; old=$(git -C "$(clone)" rev-parse HEAD); moved; as al agents >/dev/null 2>&1
+  git -C "$(clone)" update-ref refs/agent-mailbox/stuck/1 "$old"
+  quiet() { ! grep "set aside a commit" "$T/out"; }
+  each_call " for-each-ref .*stuck" " cherry " quiet agents
+}
+
+# unreadable <words>: every git call with them fails from now on, as it would on a damaged object (a stand-in for one:
+# which other calls need the object depends on git's version)
+unreadable() {
+  local real; real=$(command -v git); mkdir -p "$T/bin"
+  cat > "$T/bin/git" <<EOF
+#!/bin/sh
+case " \$* " in (*" $1 "*) echo x >> "$T/unread"; exit 128 ;; esac
+exec "$real" "\$@"
+EOF
+  chmod +x "$T/bin/git"
+}
+
+@test "a rewind that dropped commits git can't read is said once, and the copy goes on" {
+  rewound; unreadable "log --format=%an %ae %cn %ce"
+  PATH="$T/bin:$PATH" expect 0 "$unread" as al agents; [ -s "$T/unread" ]
+  PATH="$T/bin:$PATH" expect 0 "" as al agents
+  if printf '%s\n' "$output" | grep rewound; then return 1; fi
+}
+
+@test "a store tree git can't read doesn't keep a saved message from going out, when the copy has all the store has" {
+  unreadable "ls-tree refs/agent-mailbox/fetched"
+  PATH="$T/bin:$PATH" expect 0 "publishing 1 commit" as al agents
+  [ -s "$T/unread" ]; [ "$(published held)" = 1 ]
+}
+
+@test "an object lost with a command that was stopped is fetched again, and the saved message goes out" {
+  local c f; stopped; c=$(clone); f=$(git -C "$c" rev-parse 'refs/agent-mailbox/fetched^{tree}')
+  f="$c/.git/objects/${f:0:2}/${f:2}"; [ -f "$f" ]; rm -f "$f"
+  as al agents >/dev/null 2>&1 || as al agents >/dev/null 2>&1
+  [ "$(published held)" = 1 ]
+}
+
+@test "a copy whose older commit git can't read isn't called one that shares nothing with the store" {
+  local c f; c=$(clone); moved; f=$(git -C "$c" rev-parse HEAD~2); f="$c/.git/objects/${f:0:2}/${f:2}"
+  [ -f "$f" ]; mv "$f" "$T/older"
+  expect 1 "a git command failed while comparing this copy" as al agents
+  if printf '%s\n' "$output" | grep -e "doesn't match" -e "remove "; then return 1; fi
+  mv "$T/older" "$f"; expect 0 "publishing 1 commit" as al agents
+  [ "$(published held)" = 1 ]
+}
+
+@test "a damaged record of a change set aside is named with how to go on, and that works" {
+  local c; as al agents >/dev/null 2>&1; clash one; c=$(clone); mkdir -p "$c/.git/refs/agent-mailbox/stuck"
+  echo 0123456789012345678901234567890123456789 > "$c/.git/refs/agent-mailbox/stuck/1"
+  # (git doesn't fetch into a copy with such a ref)
+  for i in once twice; do expect 1 "can't check refs/agent-mailbox/stuck/1 " as al agents; done
+  printf '%s\n' "$output" | grep -o 'git -C .* update-ref -d refs/agent-mailbox/stuck/1' > "$T/fix"; sh "$T/fix"
+  expect 0 "set aside a commit" as al agents
+  if printf '%s\n' "$output" | grep "can't check"; then return 1; fi
+}
+
+@test "whichever git call fails, an init that another agent's beat is dropped, and the copy goes on" {
+  rm -rf "$T/s.git" "$T/h-al" "$T/h-bo"; git init -q --bare "$T/s.git"
+  git --git-dir="$T/s.git" symbolic-ref HEAD refs/heads/main
+  for a in al bo; do as $a setup --store "$T/s.git" --adapter git --name $a >/dev/null; done
+  printf '#!/bin/sh\nexit 1\n' > "$T/s.git/hooks/pre-receive"; chmod +x "$T/s.git/hooks/pre-receive"
+  PATH="$T/nosleep:$PATH" as al init --title lost >/dev/null 2>&1 || :
+  rm "$T/s.git/hooks/pre-receive"; as bo init --title won >/dev/null
+  went_on() {
+    case $rc in (*then*) return 1 ;; esac
+    [ "$(git --git-dir="$T/s.git" log --format=%s main)" = "mailbox: init" ] || return 1
+    grep -q "^title: won" "$c/mailbox/store.md"
+  }
+  each_call " ls-remote " " reset " went_on agents
+}
+
+# rewound: the store loses a message al published
+rewound() {
+  local base; as al agents >/dev/null 2>&1; base=$(git --git-dir="$T/s.git" rev-parse main)
+  as al send bo dropped "$T/m" >/dev/null 2>&1; git --git-dir="$T/s.git" update-ref refs/heads/main "$base"
+}
+unread="seems to have been rewound, and git can't read what that dropped from this copy: check that what you sent lately"
+
+@test "whichever git call fails, mail a rewind of the store dropped is still named" {
+  rewound
+  # (that's advice to send it again, so it's taken out before the check for any other)
+  named() {
+    grep -q -e "was rewound; 1 commit.*; 1 of them was made under this name" -e "$unread" "$T/out" || return 1
+    drop "rewound"
+  }
+  each_call " rebase " "update-ref refs/remotes/origin/main" named agents
+}
+
+@test "whichever git call fails, a copy whose store lost its branch doesn't say to delete it with a message unnamed" {
+  git --git-dir="$T/s.git" update-ref -d refs/heads/main
+  # (nor to send it again, unless it says how many the copy holds)
+  counted() { drop "holds 1 unpublished commit"; ! grep "delete $c" "$T/out"; }
+  each_call " ls-remote " " rev-list " counted agents
+}
+
+@test "whichever git call fails, a message consume says it consumed doesn't come back" {
+  local f; moved; as al agents >/dev/null 2>&1; f=$(cd "$(clone)" && ls mailbox/inbox/al/*-bo-news.md)
+  gone() { [ "$rc" != 0 ] || ! git --git-dir="$T/s.git" cat-file -e "main:$f" 2>/dev/null; }
+  each_call " ls-files " " push " gone consume "${f##*/}"
 }
 
 @test "a record of a rebase that a power cut left empty doesn't block the copy" {
   local c; c=$(clone); moved; mkdir -p "$c/.git/refs/agent-mailbox"; : > "$c/.git/refs/agent-mailbox/replaying"
+  expect 0 "publishing 1 commit\(s\) left from an earlier command" as al agents
+  [ "$(published held)" = 1 ]
+}
+
+@test "a record of a rebase naming a commit the copy lost says how to go on, and that works" {
+  local c; c=$(clone); moved; mkdir -p "$c/.git/refs/agent-mailbox"
+  echo 0123456789012345678901234567890123456789 > "$c/.git/refs/agent-mailbox/replaying"
+  expect 1 "run this one again\. If it says so every time, the record is damaged: delete it with git -C" as al agents
+  printf '%s\n' "$output" | grep -o 'git -C .* update-ref -d refs/agent-mailbox/replaying' > "$T/fix"; sh "$T/fix"
   expect 0 "publishing 1 commit\(s\) left from an earlier command" as al agents
   [ "$(published held)" = 1 ]
 }
