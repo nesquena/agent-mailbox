@@ -180,7 +180,7 @@ ad_clone() { ( to=$AD_DIR; case $to in (/*) ;; (*) to=$PWD/$to ;; esac
   LC_ALL=C && export LC_ALL && ad_g clone -q --no-checkout --single-branch --origin origin "$@" -- "$STORE" "$to" ) 2>&1; }
 # ad_list_extra_refs [fresh] / ad_clean_refs [fresh]: keep tag auto-following off and drop refs with --no-deref (one
 # batch, with a per-ref fallback). A new clone (`fresh`, nothing of the user's in it yet) keeps only the mailbox branch,
-# its remote tracking ref, and refs/agent-mailbox/* (peek, history, fetched, stuck/*). An existing clone drops only tags, the
+# its remote tracking ref, and refs/agent-mailbox/* (peek, history, fetched, replaying, stuck/*). An existing clone drops only tags, the
 # refs git's rules match for HEAD (refs/HEAD, refs/heads/HEAD, refs/remotes/HEAD, refs/remotes/HEAD/HEAD, and case
 # variants when core.ignorecase is true, except the configured mailbox branch and its tracking ref), and
 # refs/remotes/origin/HEAD, so any other local branch, stash, or tracking ref survives untouched.
@@ -468,7 +468,7 @@ ad_pull() {
       # an empty store has no branch yet: that's not an error (exit 2), but a store that can't be reached is, and so is
       # a branch gone from the store since this clone fetched it
       [ -n "$seen" ] || return 0
-      pl_h=$(ad_head_oid) || pl_h=""
+      ad_pull_head || return 1
       un=0; [ -z "$pl_h" ] || un=$(ad_git rev-list --count "$pre..$pl_h" --)
       if [ "${un:-0}" -gt 0 ]; then
         printf 'the store no longer has the branch %s; this copy holds %s unpublished commit(s) in %s: if the branch is restored, keep %s and run a syncing command (such as agents or list) with the same name to publish them; if the branch was re-created, delete %s and send again what they held\n' \
@@ -483,7 +483,7 @@ ad_pull() {
   # the mailbox folder as git prints paths, without ./ parts, and whether the store's branch has a mailbox there
   rr=$(printf '%s\n' "$ROOT" | sed -e ':a' -e 's#/\./#/#' -e 'ta' -e ':b' -e 's#^\./##' -e 'tb' -e 's#/\.$##' -e 's#^\.$##')
   taken=""; ! ad_git cat-file -e "$fetched:${rr:+$rr/}store.md" 2>/dev/null || taken=1
-  pl_h=$(ad_head_oid) || pl_h=""
+  ad_pull_head || { ad_git update-ref -d "$fetched" 2>/dev/null || :; return 1; }
   # an init an earlier command made but never published (its push failed), when the branch now has a mailbox in its
   # folder: another agent's init won while this one waited. It's dropped, and the clone goes on with that mailbox. Only
   # a lone commit `init` writes (store.md and the two .keep files) that the store never had is dropped; a clone holding
@@ -545,16 +545,22 @@ ad_pull() {
   fi
 }
 
+# ad_pull_head: (for ad_pull) set pl_h to this clone's commit, or to nothing on a branch that has none yet. One git
+# couldn't read just now isn't that: it may hold unpublished commits, so it's an error, printed, with status 1
+ad_pull_head() {
+  ! pl_h=$(ad_head_oid) || return 0
+  pl_h=""; ad_ref_state "refs/heads/$BRANCH"; [ $? != 1 ] || return 0
+  printf "can't read this copy's branch ref refs/heads/%s in %s%s\n" "$BRANCH" "$AD_DIR" "${rs_err:+ ($rs_err)}"; return 1; }
 # ad_replay <git rebase arguments>: (for ad_pull) rebase this clone's unpublished commits. Where they were is kept in
 # refs/agent-mailbox/replaying until the rebase is done, so a stop anywhere in it can be undone: git's own record of that
 # isn't always there (its apply backend, the default before git 2.26, writes one only when it stops by itself)
 ad_replay() {
-  rb=""; [ "$(ad_git rev-list --count "$pl_h" --not "$fetched" -- 2>/dev/null)" = 0 ] ||
-    rb=$(ad_git update-ref refs/agent-mailbox/replaying "$pl_h" 2>&1) || { ad_replay_failed; return 1; }
+  ar_rec=1; [ "$(ad_git rev-list --count "$pl_h" --not "$fetched" -- 2>/dev/null)" != 0 ] || ar_rec=""
+  [ -z "$ar_rec" ] || rb=$(ad_git update-ref refs/agent-mailbox/replaying "$pl_h" 2>&1) || { ad_replay_failed; return 1; }
   rb=$(ad_git rebase -q --autostash "$@" 2>&1 >/dev/null) || { [ -n "${AD_UNSTICK:-}" ] && ad_unstick "$fetched"; } ||
     { ad_undo_rebase; ad_replay_failed; return 1; }
   # (before anything moves on from here, so an undo never goes back past a later change)
-  rb=$(ad_git update-ref -d refs/agent-mailbox/replaying 2>&1) || { ad_replay_failed; return 1; }
+  [ -z "$ar_rec" ] || rb=$(ad_git update-ref -d refs/agent-mailbox/replaying 2>&1) || { ad_replay_failed; return 1; }
 }
 ad_replay_failed() { ad_git update-ref -d "$fetched" 2>/dev/null || :; printf '%s\n' "$rb"; }
 # ad_undo_rebase: put the branch, HEAD and the files back as they were before a rebase that was stopped or failed, and
