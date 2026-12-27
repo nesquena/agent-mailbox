@@ -122,14 +122,20 @@ stopped_rebase() {
   [ "$(published held)" = 1 ]
 }
 
+# (git's own abort exits 0 on the first of these, with HEAD not back)
 @test "a git lock file in the way of undoing that rebase stops the command, and the message waits" {
-  moved; stopped_rebase refs/heads/main held; : > "$(clone)/.git/HEAD.lock"
-  for c in agents list; do
-    expect 1 "git can't undo that yet \(a lock file may be in the way\): run this one again" as al "$c"
+  moved; stopped_rebase refs/heads/main held; git -C "$(clone)" clean -fdqx mailbox
+  local l c
+  for l in refs/heads/main HEAD; do
+    : > "$(clone)/.git/$l.lock"
+    for c in agents list; do
+      expect 1 "git can't undo that yet \(a lock file may be in the way\): run this one again" as al "$c"
+    done
+    [ "$(published held)" = 0 ]
+    rm "$(clone)/.git/$l.lock"
   done
-  [ "$(published held)" = 0 ]
-  rm "$(clone)/.git/HEAD.lock"
   expect 0 "publishing 1 commit\(s\) left from an earlier command" as al agents
+  if printf '%s\n' "$output" | grep -q 'lost track'; then printf '%s\n' "$output" >&2; return 1; fi
   [ "$(published held)" = 1 ]
 }
 
@@ -159,7 +165,44 @@ rejoined() {
 
 @test "and a command stopped part-way through a rebase in such a copy loses nothing either" {
   moved; lost; as bo send al more "$T/m" >/dev/null 2>&1
-  stopped_rebase "$(git -C "$(clone)" rev-parse HEAD)" since; rejoined
+  stopped_rebase "$(git -C "$(clone)" rev-parse HEAD)" since
+  # (with a lock in the way first, where git's own abort exits 0 and forgets the message)
+  git -C "$(clone)" clean -fdqx mailbox; : > "$(clone)/.git/HEAD.lock"
+  expect 1 "git can't undo that yet" as al agents
+  rm "$(clone)/.git/HEAD.lock"; rejoined
+}
+
+@test "going back to its branch, once a lock file is out of the way, names each of its own messages once" {
+  local c; c=$(clone); moved
+  # (the branch also has another agent's commit, as after a rewind of the store)
+  git -C "$c" -c user.name=bo -c user.email=bo@example.invalid -c commit.gpgsign=false commit -q --allow-empty -m theirs
+  lost; : > "$c/.git/refs/heads/main.lock"
+  expect 1 "git can't undo that yet" as al agents
+  rm "$c/.git/refs/heads/main.lock"; rejoined
+  [ "$(git -C "$c" for-each-ref refs/agent-mailbox/stuck/ | wc -l)" -eq 1 ]
+}
+
+@test "a copy off a branch it can't read says so and changes nothing" {
+  local c h; c=$(clone); git -C "$c" checkout -q --detach; h=$(cat "$c/.git/HEAD"); echo junk > "$c/.git/refs/heads/main"
+  expect 1 "can't read this copy's branch ref refs/heads/main" as al agents
+  [ "$(cat "$c/.git/HEAD") $(cat "$c/.git/refs/heads/main")" = "$h junk" ]
+}
+
+@test "a rebase stopped as it ended, with the message under a new name, is redone and sends it once" {
+  local c f; c=$(clone); moved; stopped_rebase refs/heads/main held; f=$(cd "$c" && ls mailbox/inbox/bo/*-al-held.md)
+  # (the message's name was taken, so the rebase saved it under another, and it had moved the branch to that)
+  git -C "$c" add -A mailbox; git -C "$c" mv "$f" mailbox/inbox/bo/20260101T000000Z-al-held.md
+  git -C "$c" -c user.name=al -c user.email=al@example.invalid -c commit.gpgsign=false commit -q -m "mail(to-bo): held"
+  git -C "$c" update-ref refs/heads/main HEAD; [ -d "$c/.git/rebase-merge" ]
+  expect 0 "publishing 1 commit\(s\) left from an earlier command" as al agents
+  if printf '%s\n' "$output" | grep -q 'lost track'; then printf '%s\n' "$output" >&2; return 1; fi
+  [ "$(published held)" = 1 ]
+}
+
+@test "a stopped rebase whose start is gone doesn't block the copy, and what the branch has goes out or is named" {
+  moved; stopped_rebase refs/heads/main held
+  echo 0123456789012345678901234567890123456789 > "$(clone)/.git/rebase-merge/orig-head"
+  expect 0 "lost track of a commit before publishing it \(mail\(to-bo\)" as al agents
 }
 
 @test "a copy off its branch whose saved message is already in the store goes back to it without a word" {

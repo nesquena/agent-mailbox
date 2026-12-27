@@ -533,14 +533,14 @@ ad_pull() {
       # dropping commits the store no longer has rather than republishing them
       rb=$(ad_git rebase -q --autostash --onto "$fetched" "$pre" 2>&1 >/dev/null) ||
         { [ -n "${AD_UNSTICK:-}" ] && ad_unstick "$fetched"; } || {
-          ad_git rebase --abort >/dev/null 2>&1
+          ad_undo_rebase
           ad_git update-ref -d "$fetched" 2>/dev/null || :
           printf '%s\n' "$rb"; return 1; }
       ad_track "$post" || return 1
     else
       rb=$(ad_git rebase -q --autostash "$fetched" 2>&1 >/dev/null) ||
         { [ -n "${AD_UNSTICK:-}" ] && ad_unstick "$fetched"; } || {
-          ad_git rebase --abort >/dev/null 2>&1
+          ad_undo_rebase
           ad_git update-ref -d "$fetched" 2>/dev/null || :
           printf '%s\n' "$rb"; return 1; }
       uerr=$(ad_git update-ref "refs/remotes/origin/$BRANCH" "$post" 2>&1) || { printf '%s\n' "$uerr"; return 1; }
@@ -553,6 +553,23 @@ ad_pull() {
   fi
 }
 
+# ad_undo_rebase: put HEAD and the files back as they were when the rebase started, and only then drop its state, which
+# may be the only record of its commits. Status 1 when a lock file is in the way, with all of it kept. (git's own abort
+# can exit 0 and drop that state with HEAD not back, when a ref is locked, and refuses over a file the rebase wrote but
+# hadn't added)
+ad_undo_rebase() {
+  [ -d "$AD_DIR/.git/rebase-merge" ] || [ -d "$AD_DIR/.git/rebase-apply" ] || return 0
+  ur_o="" ur_b=""; for ur_d in "$AD_DIR/.git/rebase-merge" "$AD_DIR/.git/rebase-apply"; do
+    [ ! -f "$ur_d/orig-head" ] || read -r ur_o < "$ur_d/orig-head" || :
+    [ ! -f "$ur_d/head-name" ] || read -r ur_b < "$ur_d/head-name" || :; done
+  # (no start recorded: the rebase hadn't moved HEAD yet. One naming a commit the clone lacks can't be gone back to)
+  if ad_is_oid "$ur_o"; then
+    if [ "$ur_b" = "refs/heads/$BRANCH" ]; then ad_git update-ref "$ur_b" "$ur_o" && ad_git symbolic-ref HEAD "$ur_b"
+    else ad_git update-ref --no-deref HEAD "$ur_o"; fi 2>/dev/null ||
+      ! ad_git cat-file -e "$ur_o^{commit}" 2>/dev/null || return 1
+  fi
+  rm -rf "$AD_DIR/.git/rebase-merge" "$AD_DIR/.git/rebase-apply" "$AD_DIR/.git/REBASE_HEAD"
+  ad_git reset -q --hard 2>/dev/null || :; }
 # ad_unstick: finish a rebase of commits an earlier command left that stopped on a conflict with the store, so they
 # can't wedge the clone. A message such a commit added, whose name the store now has for another message (two senders
 # whose name and topic join to one file name, in one second), is moved to a new stamp, with its .sig: a signature
@@ -892,13 +909,12 @@ ad_clear_locks() { [ -d "$AD_DIR/.git" ] || return 0
 # branch may still have commits HEAD lacks: a version up to 0.2.0 could leave them there, unpublished, when it was
 # stopped in a rebase. They may be old, or sent again since, so they're set aside and named, not published
 ad_rejoin() {
-  as_d=""; { read -r as_d < "$AD_DIR/.git/HEAD"; } 2>/dev/null || :
-  ad_is_oid "$as_d" || return 0
+  ad_git symbolic-ref -q HEAD >/dev/null 2>&1; [ $? = 1 ] || return 0
   ad_ref_state "refs/heads/$BRANCH"; as_rs=$?
   [ "$as_rs" != 2 ] || die "can't read this copy's branch ref refs/heads/$BRANCH in $AD_DIR${rs_err:+ ($rs_err)}"
   if [ "$as_rs" = 0 ]; then
-    as_b=$rs_oid; ad_tracking_ref || tr_oid=""
-    as_l=$(ad_git rev-list --reverse "$as_b" --not "$as_h" ${tr_oid:+"$tr_oid"} 2>/dev/null) ||
+    # (its own commits only: after a rewind of the store, others' may be there too)
+    as_l=$(ad_git rev-list --reverse --basic-regexp --author="^${ME:-agent-mailbox} <" "$rs_oid" --not "$as_h" 2>/dev/null) ||
       die "can't read this copy's branch refs/heads/$BRANCH in $AD_DIR"
     for as_c in $as_l; do ad_set_aside "$as_c" lost- || die "$as_no"; done
   fi
@@ -912,15 +928,7 @@ ad_sync() {
   # a consumed one removed but not committed, or an init's files staged on an unborn branch). Commits it made but
   # couldn't push are kept, and published below
   as_no="an earlier command was stopped while updating $AD_DIR, and git can't undo that yet (a lock file may be in the way): run this one again in a minute"
-  if [ -d "$AD_DIR/.git/rebase-merge" ] || [ -d "$AD_DIR/.git/rebase-apply" ]; then
-    # (the abort fails on a file the rebase wrote but hadn't added yet, and on a fresh lock file. Then HEAD goes back to
-    # where the rebase started, the only place its commits are sure to be, before the rebase's own record of that goes)
-    ad_git rebase --abort >/dev/null 2>&1 || {
-      as_o=""; for as_f in "$AD_DIR/.git/rebase-merge/orig-head" "$AD_DIR/.git/rebase-apply/orig-head"; do
-        [ ! -f "$as_f" ] || read -r as_o < "$as_f" || :; done
-      ! ad_is_oid "$as_o" || ad_git update-ref --no-deref HEAD "$as_o" 2>/dev/null || die "$as_no"
-      rm -rf "$AD_DIR/.git/rebase-merge" "$AD_DIR/.git/rebase-apply"; }
-  fi
+  ad_undo_rebase || die "$as_no"
   if as_h=$(ad_head_oid); then ad_git reset -q --hard "$as_h" 2>/dev/null
   else
     # only a truly unborn branch is read as empty: the branch ref absent, HEAD on it, the tracking ref not broken, and
