@@ -417,14 +417,17 @@ ad_open() {
 ad_track() {
   tk_pre=$pre
   if [ -n "$tk_pre" ] && ! ad_git merge-base --is-ancestor "$tk_pre" "$1" 2>/dev/null; then
-    rw_n=$(ad_git rev-list --count "$1..$tk_pre" --) || { ad_cant; return 1; }
+    # (these only fill in the warning, so a git that can't say doesn't stop the update)
+    rw_n=$(ad_git rev-list --count "$1..$tk_pre" --) || rw_n=""
     rw_sub=$(ad_git log --reverse --format='%s' "$1..$tk_pre" -- | awk '{ s = (s ? s ", " : "") $0 } END { if (s != "") print s }' | clean "$CAP")
     rw_own=0
     if [ -n "${ME:-}" ]; then
-      rw_own=$(ad_git log --format='%an %ae %cn %ce' "$1..$tk_pre" --) || { ad_cant; return 1; }
+      rw_own=$(ad_git log --format='%an %ae %cn %ce' "$1..$tk_pre" --) || rw_n=""
       rw_own=$(printf '%s\n' "$rw_own" | awk -v m="$ME ${ME}@agent-mailbox.invalid $ME ${ME}@agent-mailbox.invalid" '$0 == m { c++ } END { print c + 0 }')
     fi
-    if [ "${rw_n:-0}" != 0 ]; then
+    if [ -z "$rw_n" ]; then
+      warn "the store's branch seems to have been rewound, and git can't read what that dropped from this copy: check that what you sent lately has arrived"
+    elif [ "$rw_n" != 0 ]; then
       rw_mine=""
       if [ "${rw_own:-0}" = 1 ]; then
         rw_mine="; 1 of them was made under this name: send that mail again, consume it again, or re-run update or register if still needed"
@@ -556,7 +559,7 @@ ad_pull() {
 }
 
 # git answers a yes-or-no question with 0 or 1. Any other status is a git that failed, not an answer: what the clone
-# holds is kept, and the command stops, or says it isn't published
+# holds is kept, and a command that needs the answer stops, or says it isn't published
 # ad_cant: (for ad_pull) print that. ad_at <commit> <path>: 0 if it has that path, 1 if not, 2 if git couldn't say
 ad_cant() { printf "a git command failed while comparing this copy (%s) with the store; if every command says so, the copy is damaged: move it aside, and send what it hadn't published\n" "$AD_DIR"; }
 ad_at() { at_o=$(ad_git --literal-pathspecs ls-tree "$1" -- "$2") || return 2; [ -n "$at_o" ]; }

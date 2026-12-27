@@ -344,21 +344,36 @@ clash() {
   each_call " for-each-ref .*stuck" " cherry " quiet agents
 }
 
-@test "a damaged object the update doesn't need doesn't keep a saved message from going out" {
-  local c f; as al agents >/dev/null 2>&1; echo hi > "$T/m"
-  printf '#!/bin/sh\nexit 1\n' > "$T/s.git/hooks/pre-receive"; chmod +x "$T/s.git/hooks/pre-receive"
-  PATH="$T/nosleep:$PATH" expect 4 "not published" as al send bo later "$T/m"; rm "$T/s.git/hooks/pre-receive"
-  c=$(clone); f=$(git -C "$c" rev-parse 'refs/remotes/origin/main^{tree}'); f="$c/.git/objects/${f:0:2}/${f:2}"
-  [ -f "$f" ]; rm -f "$f"; : > "$f"
-  expect 0 "publishing 1 commit" as al agents
-  [ "$(published later)" = 1 ]
+# unreadable <words>: every git call with them fails from now on, as it would on a damaged object (a stand-in for one:
+# which other calls need the object depends on git's version)
+unreadable() {
+  local real; real=$(command -v git); mkdir -p "$T/bin"
+  cat > "$T/bin/git" <<EOF
+#!/bin/sh
+case " \$* " in (*" $1 "*) echo x >> "$T/unread"; exit 128 ;; esac
+exec "$real" "\$@"
+EOF
+  chmod +x "$T/bin/git"
+}
+
+@test "a rewind that dropped commits git can't read is said once, and the copy goes on" {
+  rewound; unreadable "log --format=%an %ae %cn %ce"
+  PATH="$T/bin:$PATH" expect 0 "$unread" as al agents; [ -s "$T/unread" ]
+  PATH="$T/bin:$PATH" expect 0 "" as al agents
+  if printf '%s\n' "$output" | grep rewound; then return 1; fi
+}
+
+@test "a store tree git can't read doesn't keep a saved message from going out, when the copy has all the store has" {
+  unreadable "ls-tree refs/agent-mailbox/fetched"
+  PATH="$T/bin:$PATH" expect 0 "publishing 1 commit" as al agents
+  [ -s "$T/unread" ]; [ "$(published held)" = 1 ]
 }
 
 @test "a copy whose older commit git can't read isn't called one that shares nothing with the store" {
   local c f; c=$(clone); moved; f=$(git -C "$c" rev-parse HEAD~2); f="$c/.git/objects/${f:0:2}/${f:2}"
   [ -f "$f" ]; mv "$f" "$T/older"
   expect 1 "a git command failed while comparing this copy" as al agents
-  if printf '%s\n' "$output" | grep "doesn't match\|remove "; then return 1; fi
+  if printf '%s\n' "$output" | grep -e "doesn't match" -e "remove "; then return 1; fi
   mv "$T/older" "$f"; expect 0 "publishing 1 commit" as al agents
   [ "$(published held)" = 1 ]
 }
@@ -388,13 +403,19 @@ clash() {
   each_call " ls-remote " " reset " went_on agents
 }
 
-@test "whichever git call fails, mail a rewind of the store dropped is still named" {
+# rewound: the store loses a message al published
+rewound() {
   local base; as al agents >/dev/null 2>&1; base=$(git --git-dir="$T/s.git" rev-parse main)
   as al send bo dropped "$T/m" >/dev/null 2>&1; git --git-dir="$T/s.git" update-ref refs/heads/main "$base"
+}
+unread="seems to have been rewound, and git can't read what that dropped from this copy: check that what you sent lately"
+
+@test "whichever git call fails, mail a rewind of the store dropped is still named" {
+  rewound
   # (that's advice to send it again, so it's taken out before the check for any other)
   named() {
-    grep -q "was rewound; 1 commit.*; 1 of them was made under this name" "$T/out" || return 1
-    drop "was rewound"
+    grep -q -e "was rewound; 1 commit.*; 1 of them was made under this name" -e "$unread" "$T/out" || return 1
+    drop "rewound"
   }
   each_call " rebase " "update-ref refs/remotes/origin/main" named agents
 }
