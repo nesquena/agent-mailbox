@@ -236,6 +236,48 @@ rejoined() {
   expect 0 "lost track of a commit the store doesn't have \(mail\(to-bo\)" as al agents
 }
 
+@test "a record of a rebase that can't be cleared yet stops the command, and nothing saved is lost" {
+  local c; c=$(clone); moved; : > "$c/.git/packed-refs.lock"
+  expect 1 "can't update from the store" as al agents
+  [ "$(published held)" = 0 ]; rm "$c/.git/packed-refs.lock"
+  expect 0 "publishing 1 commit\(s\) left from an earlier command" as al agents
+  [ "$(published held)" = 1 ]
+}
+
+@test "git's lock file on packed refs doesn't stop a command with nothing saved" {
+  as al agents >/dev/null 2>&1; : > "$(clone)/.git/packed-refs.lock"
+  expect 0 "^sent " as al send bo idle "$T/m"
+}
+
+# (after a stop at the rebase too, when what's saved is only in the record of it)
+@test "one failed git call never drops a saved message without a word" {
+  local real k c base ref; c=$(clone); moved; base=$(git --git-dir="$T/s.git" rev-parse main)
+  git -C "$c" fetch -q origin main:refs/remotes/origin/main; real=$(command -v git); mkdir -p "$T/bin"
+  # the k-th time git is asked for that ref, it fails
+  cat > "$T/bin/git" <<EOF
+#!/bin/sh
+case " \$* " in (*" \$(cat "$T/ref") "*)
+  echo x >> "$T/asked"; [ "\$(wc -l < "$T/asked")" -ne "\$(cat "$T/k")" ] || exit 1 ;;
+esac
+exec "$real" "\$@"
+EOF
+  chmod +x "$T/bin/git"; cp -R "$c/.git" "$T/keep-refs-heads-main"
+  git -C "$c" update-ref refs/agent-mailbox/replaying HEAD; git -C "$c" checkout -q --detach refs/remotes/origin/main
+  cp -R "$c/.git" "$T/keep-refs-agent-mailbox-replaying"
+  for ref in refs/heads/main refs/agent-mailbox/replaying; do
+    echo $ref > "$T/ref"
+    for k in 1 2 3 4; do
+      rm -rf "$c/.git"; cp -R "$T/keep-$(echo $ref | tr / -)" "$c/.git"
+      git --git-dir="$T/s.git" update-ref refs/heads/main "$base"; echo $k > "$T/k"; : > "$T/asked"
+      PATH="$T/bin:$PATH" as al agents >"$T/out" 2>&1 || :
+      as al agents >>"$T/out" 2>&1
+      [ "$(published held)" = 1 ] || { echo "lost when call $k for $ref failed" >&2; return 1; }
+      # nor says one is lost that still goes out
+      ! grep "lost track" "$T/out" >&2 || { echo "named as lost when call $k for $ref failed" >&2; return 1; }
+    done
+  done
+}
+
 @test "a record of a rebase that a power cut left empty doesn't block the copy" {
   local c; c=$(clone); moved; mkdir -p "$c/.git/refs/agent-mailbox"; : > "$c/.git/refs/agent-mailbox/replaying"
   expect 0 "publishing 1 commit\(s\) left from an earlier command" as al agents
