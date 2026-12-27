@@ -410,9 +410,10 @@ ad_open() {
   export GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL
 }
 
-# ad_track <tip>: (for ad_pull, whose pre is what the tracking ref holds) record a store tip HEAD now contains as where this clone last saw the store's branch. Commits the
-# tracking ref holds that <tip> lacks were dropped by a rewind: warn about them first, so a stop before the record
-# repeats the warning rather than losing it; then advance refs/remotes/origin/<branch> and drop the fetched ref
+# ad_track <tip>: (for ad_pull, whose pre is what the tracking ref holds) record a store tip HEAD now contains as where
+# this clone last saw the store's branch. Commits the tracking ref holds that <tip> lacks were dropped by a rewind:
+# warn about them first, so a stop before the record repeats the warning rather than losing it; then advance
+# refs/remotes/origin/<branch> and drop the fetched ref
 ad_track() {
   tk_pre=$pre
   if [ -n "$tk_pre" ] && ! ad_git merge-base --is-ancestor "$tk_pre" "$1" 2>/dev/null; then
@@ -486,7 +487,11 @@ ad_pull() {
   post=$(ad_ref_oid "$fetched") || return 1
   # the mailbox folder as git prints paths, without ./ parts, and whether the store's branch has a mailbox there
   rr=$(printf '%s\n' "$ROOT" | sed -e ':a' -e 's#/\./#/#' -e 'ta' -e ':b' -e 's#^\./##' -e 'tb' -e 's#/\.$##' -e 's#^\.$##')
-  ad_at "$fetched" "${rr:+$rr/}store.md"; case $? in (0) taken=1 ;; (1) taken="" ;; (*) ad_cant; return 1 ;; esac
+  ad_at "$fetched" "${rr:+$rr/}store.md"; case $? in
+    (0) taken=1 ;; (1) taken="" ;;
+    # (that decides nothing below when this copy already holds all the store has, so a damaged tree can't block it)
+    (*) taken=""; ad_git merge-base --is-ancestor "$fetched" HEAD 2>/dev/null || { ad_cant; return 1; } ;;
+  esac
   ad_pull_head || { ad_git update-ref -d "$fetched" 2>/dev/null || :; return 1; }
   # an init an earlier command made but never published (its push failed), when the branch now has a mailbox in its
   # folder: another agent's init won while this one waited. It's dropped, and the clone goes on with that mailbox. Only
@@ -524,6 +529,8 @@ ad_pull() {
     ad_git merge-base "$pl_h" "$fetched" >/dev/null; mb=$?
     [ "$mb" -le 1 ] || { ad_cant; return 1; }
     if [ "$mb" = 1 ] && { [ -n "$seen" ] || [ -n "$taken" ]; }; then
+      # (merge-base says 1 too when it can't read an older commit)
+      ad_git rev-list --count "$pl_h" "$fetched" -- >/dev/null || { ad_cant; return 1; }
       # (what goes with the clone: its commits the store never had, past where it last saw the store's branch)
       un=$(ad_git rev-list --count "${pre:+$pre..}$pl_h" --) || { ad_cant; return 1; }
       lost=""; [ "$un" = 0 ] || lost=" (its $un unpublished commit(s) go with it: send again what they held)"
@@ -551,7 +558,7 @@ ad_pull() {
 # git answers a yes-or-no question with 0 or 1. Any other status is a git that failed, not an answer: what the clone
 # holds is kept, and the command stops, or says it isn't published
 # ad_cant: (for ad_pull) print that. ad_at <commit> <path>: 0 if it has that path, 1 if not, 2 if git couldn't say
-ad_cant() { printf "a git command failed while comparing this copy (%s) with the store\n" "$AD_DIR"; }
+ad_cant() { printf "a git command failed while comparing this copy (%s) with the store; if every command says so, the copy is damaged: move it aside, and send what it hadn't published\n" "$AD_DIR"; }
 ad_at() { at_o=$(ad_git --literal-pathspecs ls-tree "$1" -- "$2") || return 2; [ -n "$at_o" ]; }
 # ad_lone_init: (for ad_pull) whether all this clone holds past the store is an init's own commit, which the store never
 # had: 0 if so, 1 if not, 2 if git couldn't say
@@ -635,7 +642,7 @@ ad_unstick() { k=0 said="" rr=$(printf '%s\n' "$ROOT" | sed -e ':a' -e 's#/\./#/
 ad_set_aside() {
   sa_l=$(ad_git for-each-ref --format='%(objectname)' refs/agent-mailbox/stuck/) || return 1
   ! printf '%s\n' "$sa_l" | grep -qxF -- "$1" || return 0
-  # (a damaged ref isn't free: show-ref says 1 only for one that's absent)
+  # (a ref whose commit is missing isn't free: show-ref exits 128 for it, 1 for one that's absent)
   sa_n=1; while ad_git show-ref -q --verify "refs/agent-mailbox/stuck/${2:-}$sa_n" 2>/dev/null; [ $? != 1 ]; do
     sa_n=$((sa_n+1)); [ $sa_n -le 1000 ] || return 1; done
   ad_git update-ref "refs/agent-mailbox/stuck/${2:-}$sa_n" "$1" ""; }

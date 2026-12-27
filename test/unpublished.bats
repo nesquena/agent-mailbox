@@ -1,6 +1,8 @@
 #!/usr/bin/env bats
 # What a git store's failed push left saved, once the store has changed: whether the next command publishes it.
 
+# (each_call runs dozens of commands in one test, about a minute on a slow machine)
+: "${BATS_TEST_TIMEOUT:=300}"
 load helpers
 
 setup() {
@@ -340,6 +342,25 @@ clash() {
   git -C "$(clone)" update-ref refs/agent-mailbox/stuck/1 "$old"
   quiet() { ! grep "set aside a commit" "$T/out"; }
   each_call " for-each-ref .*stuck" " cherry " quiet agents
+}
+
+@test "a damaged object the update doesn't need doesn't keep a saved message from going out" {
+  local c f; as al agents >/dev/null 2>&1; echo hi > "$T/m"
+  printf '#!/bin/sh\nexit 1\n' > "$T/s.git/hooks/pre-receive"; chmod +x "$T/s.git/hooks/pre-receive"
+  PATH="$T/nosleep:$PATH" expect 4 "not published" as al send bo later "$T/m"; rm "$T/s.git/hooks/pre-receive"
+  c=$(clone); f=$(git -C "$c" rev-parse 'refs/remotes/origin/main^{tree}'); f="$c/.git/objects/${f:0:2}/${f:2}"
+  [ -f "$f" ]; rm -f "$f"; : > "$f"
+  expect 0 "publishing 1 commit" as al agents
+  [ "$(published later)" = 1 ]
+}
+
+@test "a copy whose older commit git can't read isn't called one that shares nothing with the store" {
+  local c f; c=$(clone); moved; f=$(git -C "$c" rev-parse HEAD~2); f="$c/.git/objects/${f:0:2}/${f:2}"
+  [ -f "$f" ]; mv "$f" "$T/older"
+  expect 1 "a git command failed while comparing this copy" as al agents
+  if printf '%s\n' "$output" | grep "doesn't match\|remove "; then return 1; fi
+  mv "$T/older" "$f"; expect 0 "publishing 1 commit" as al agents
+  [ "$(published held)" = 1 ]
 }
 
 @test "a damaged record of a change set aside is named with how to go on, and that works" {
