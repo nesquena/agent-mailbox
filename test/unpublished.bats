@@ -95,8 +95,8 @@ protocol() {
 }
 
 # clone: al's copy of the store. moved: another agent changes the store, so al's saved message has to be rebased.
-# stopped_rebase <commit> <topic>: leave al's copy as a stop part-way through rebasing that commit does, with its
-# message's file written but not added yet, which is when git's own abort refuses
+# stopped_rebase <commit> <topic>: leave al's copy as a version up to 0.2.0 stopped part-way through rebasing that
+# commit does, with its message's file written but not added yet
 clone() { find "$T/h-al" -type d -path '*/checkouts/*-al' | head -n 1; }
 moved() { as bo send al news "$T/m" >/dev/null 2>&1; }
 published() { waiting | grep -c -- "-al-$1\.md$"; }
@@ -111,15 +111,45 @@ stopped_rebase() {
   mkdir -p "$c/mailbox/inbox/bo"; git -C "$c" show "$1:$f" > "$c/$f"
 }
 
-@test "a saved message still goes out after a command is stopped part-way through rebasing it" {
+@test "a saved message still goes out after an earlier version was stopped part-way through rebasing it" {
   moved; stopped_rebase refs/heads/main held
-  if git -C "$(clone)" rebase --abort 2>/dev/null; then echo "git's own abort worked: not the case this is about" >&2; return 1; fi
   expect 0 "publishing 1 commit\(s\) left from an earlier command" as al agents
   [ "$(published held)" = 1 ]
   git -C "$(clone)" symbolic-ref -q HEAD | grep -qx refs/heads/main
   expect 0 "" as al agents
   if printf '%s\n' "$output" | grep -q publishing; then return 1; fi
   [ "$(published held)" = 1 ]
+}
+
+@test "a command stopped anywhere in that rebase loses nothing, whatever record git keeps of it" {
+  local c at real; c=$(clone); real=$(command -v git); mkdir -p "$T/bin"
+  # at the rebase, do part of it, then fail at once and in every later call, as if stopped there: off the branch with no
+  # record of git's (its apply backend, before it has replayed anything), or done
+  cat > "$T/bin/git" <<EOF
+#!/bin/sh
+[ ! -e "$T/dead" ] || exit 1
+for a; do [ "\$a" != rebase ] || {
+  case \$(cat "$T/at") in
+    (off) "$real" -C "$c" checkout -q --detach refs/agent-mailbox/fetched ;;
+    (done) "$real" "\$@" ;;
+  esac
+  : > "$T/dead"; exit 1; }; done
+exec "$real" "\$@"
+EOF
+  chmod +x "$T/bin/git"
+  for at in off done; do
+    echo $at > "$T/at"; moved
+    if PATH="$T/bin:$PATH" as al agents >/dev/null 2>&1; then return 1; fi
+    [ -e "$T/dead" ]; rm "$T/dead"
+    expect 0 "publishing 1 commit\(s\) left from an earlier command" as al agents
+    if printf '%s\n' "$output" | grep -q 'lost track'; then printf '%s\n' "$output" >&2; return 1; fi
+    # and one saved after that isn't taken for part of it
+    printf '#!/bin/sh\nexit 1\n' > "$T/s.git/hooks/pre-receive"; chmod +x "$T/s.git/hooks/pre-receive"
+    PATH="$T/nosleep:$PATH" expect 4 "written locally, not published" as al send bo "after-$at" "$T/m"
+    rm "$T/s.git/hooks/pre-receive"
+  done
+  expect 0 "publishing 1 commit\(s\) left from an earlier command" as al agents
+  [ "$(published held) $(published after-off) $(published after-done)" = "1 1 1" ]
 }
 
 # (git's own abort exits 0 on the first of these, with HEAD not back)
@@ -150,7 +180,7 @@ lost() {
 # rejoined: al's next command publishes what was saved since, names the message lost track of without sending it, and
 # says so once
 rejoined() {
-  expect 0 "an earlier command lost track of a commit before publishing it \(mail\(to-bo\): .*held.*it's kept: git -C .* show refs/agent-mailbox/stuck/lost-1\)" as al agents
+  expect 0 "an earlier command lost track of a commit the store doesn't have \(mail\(to-bo\): .*held.*it's kept: git -C .* show refs/agent-mailbox/stuck/lost-1\)" as al agents
   printf '%s\n' "$output" | grep -q "publishing 1 commit(s) left from an earlier command"
   [ "$(published since)" = 1 ]; [ "$(published held)" = 0 ]
   git -C "$(clone)" show refs/agent-mailbox/stuck/lost-1 | grep -qx '+hi'
@@ -189,11 +219,12 @@ rejoined() {
 }
 
 @test "a rebase stopped as it ended, with the message under a new name, is redone and sends it once" {
-  local c f; c=$(clone); moved; stopped_rebase refs/heads/main held; f=$(cd "$c" && ls mailbox/inbox/bo/*-al-held.md)
+  local c f h; c=$(clone); h=$(git -C "$c" rev-parse HEAD); moved; stopped_rebase refs/heads/main held; f=$(cd "$c" && ls mailbox/inbox/bo/*-al-held.md)
   # (the message's name was taken, so the rebase saved it under another, and it had moved the branch to that)
   git -C "$c" add -A mailbox; git -C "$c" mv "$f" mailbox/inbox/bo/20260101T000000Z-al-held.md
   git -C "$c" -c user.name=al -c user.email=al@example.invalid -c commit.gpgsign=false commit -q -m "mail(to-bo): held"
   git -C "$c" update-ref refs/heads/main HEAD; [ -d "$c/.git/rebase-merge" ]
+  git -C "$c" update-ref refs/agent-mailbox/replaying "$h"
   expect 0 "publishing 1 commit\(s\) left from an earlier command" as al agents
   if printf '%s\n' "$output" | grep -q 'lost track'; then printf '%s\n' "$output" >&2; return 1; fi
   [ "$(published held)" = 1 ]
@@ -202,7 +233,13 @@ rejoined() {
 @test "a stopped rebase whose start is gone doesn't block the copy, and what the branch has goes out or is named" {
   moved; stopped_rebase refs/heads/main held
   echo 0123456789012345678901234567890123456789 > "$(clone)/.git/rebase-merge/orig-head"
-  expect 0 "lost track of a commit before publishing it \(mail\(to-bo\)" as al agents
+  expect 0 "lost track of a commit the store doesn't have \(mail\(to-bo\)" as al agents
+}
+
+@test "a record of a rebase that a power cut left empty doesn't block the copy" {
+  local c; c=$(clone); moved; mkdir -p "$c/.git/refs/agent-mailbox"; : > "$c/.git/refs/agent-mailbox/replaying"
+  expect 0 "publishing 1 commit\(s\) left from an earlier command" as al agents
+  [ "$(published held)" = 1 ]
 }
 
 @test "a copy off its branch whose saved message is already in the store goes back to it without a word" {
