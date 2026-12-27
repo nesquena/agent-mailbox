@@ -570,8 +570,11 @@ ad_undo_rebase() {
   # (a power cut can leave that ref's file empty, which git can neither replace nor delete)
   ur_f="$AD_DIR/.git/refs/agent-mailbox/replaying"
   if [ -f "$ur_f" ]; then ur_o=""; read -r ur_o < "$ur_f" || :; ad_is_oid "$ur_o" || rm -f "$ur_f"; fi
-  if ur_o=$(ad_ref_oid refs/agent-mailbox/replaying); then
-    ad_git update-ref "refs/heads/$BRANCH" "$ur_o" 2>/dev/null && ad_git symbolic-ref HEAD "refs/heads/$BRANCH" 2>/dev/null || return 1
+  # (one git couldn't read just now isn't one that's absent: left behind, it would undo what's saved after this)
+  ad_ref_state refs/agent-mailbox/replaying; ur_s=$?
+  if [ "$ur_s" = 2 ]; then return 1
+  elif [ "$ur_s" = 0 ]; then
+    ad_git update-ref "refs/heads/$BRANCH" "$rs_oid" 2>/dev/null && ad_git symbolic-ref HEAD "refs/heads/$BRANCH" 2>/dev/null || return 1
   elif [ -d "$AD_DIR/.git/rebase-merge" ] || [ -d "$AD_DIR/.git/rebase-apply" ]; then
     # (stopped by a version up to 0.2.0, which kept no record of its own: git's, unless it names a commit the clone lacks)
     ur_o=""; for ur_f in "$AD_DIR/.git/rebase-merge/orig-head" "$AD_DIR/.git/rebase-apply/orig-head"; do
