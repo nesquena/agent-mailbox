@@ -549,7 +549,7 @@ ad_pull() {
 # refs/agent-mailbox/replaying until the rebase is done, so a stop anywhere in it can be undone: git's own record of that
 # isn't always there (its apply backend, the default before git 2.26, writes one only when it stops by itself)
 ad_replay() {
-  rb=""; ad_git merge-base --is-ancestor "$pl_h" "$fetched" 2>/dev/null ||
+  rb=""; [ "$(ad_git rev-list --count "$pl_h" --not "$fetched" -- 2>/dev/null)" = 0 ] ||
     rb=$(ad_git update-ref refs/agent-mailbox/replaying "$pl_h" 2>&1) || { ad_replay_failed; return 1; }
   rb=$(ad_git rebase -q --autostash "$@" 2>&1 >/dev/null) || { [ -n "${AD_UNSTICK:-}" ] && ad_unstick "$fetched"; } ||
     { ad_undo_rebase; ad_replay_failed; return 1; }
