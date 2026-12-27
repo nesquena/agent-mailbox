@@ -881,13 +881,25 @@ ad_clear_locks() { [ -d "$AD_DIR/.git" ] || return 0
     if [ -f index.lock ] && [ ! -L index.lock ]; then rm -f -- index.lock; fi
     find . -path './objects' -prune -o -type f -name '*.lock' -mmin +1 -exec rm -f -- {} + ) >/dev/null 2>&1 || :; }
 
+# ad_reattach: put HEAD back on this clone's branch, or stop with everything kept
+ad_reattach() { ad_git symbolic-ref HEAD "refs/heads/$BRANCH" 2>/dev/null ||
+  die "an earlier command was stopped while updating $AD_DIR, and git can't undo that yet (a lock file may be in the way): run this one again in a minute"; }
+
 ad_sync() {
   # under the lock, nothing else works in this clone, so what a command cut off part-way left is debris (ad_open already
   # cleared stale git lock files): a rebase it was in, and changes it never committed (a message written but not added,
   # a consumed one removed but not committed, or an init's files staged on an unborn branch). Commits it made but
   # couldn't push are kept, and published below
   if [ -d "$AD_DIR/.git/rebase-merge" ] || [ -d "$AD_DIR/.git/rebase-apply" ]; then
-    ad_git rebase --abort >/dev/null 2>&1 || rm -rf "$AD_DIR/.git/rebase-merge" "$AD_DIR/.git/rebase-apply"; fi
+    # (the abort fails on a file the rebase wrote but hadn't added yet, and on a fresh lock file. The branch keeps those
+    # commits until a rebase ends, so go back to it before the rebase's own record of them goes)
+    ad_git rebase --abort >/dev/null 2>&1 || { ad_reattach; rm -rf "$AD_DIR/.git/rebase-merge" "$AD_DIR/.git/rebase-apply"; }
+  # a clone that lost its place this way in an earlier version (up to 0.2.0): its branch still has commits that were never
+  # published, unless HEAD has some of its own, which this command publishes first
+  elif as_ref="" && { read -r as_ref < "$AD_DIR/.git/HEAD"; } 2>/dev/null && ad_is_oid "$as_ref" && ad_tracking_ref &&
+    ad_git merge-base --is-ancestor "$as_ref" "$tr_oid" 2>/dev/null && ad_ref_oid "refs/heads/$BRANCH" >/dev/null; then
+    ad_reattach
+  fi
   if as_h=$(ad_head_oid); then ad_git reset -q --hard "$as_h" 2>/dev/null
   else
     # only a truly unborn branch is read as empty: the branch ref absent, HEAD on it, the tracking ref not broken, and
@@ -977,12 +989,10 @@ ad_commit() {
     ad_git commit -q -m "$msg" -- $keep >/dev/null
   fi
   if [ $? -ne 0 ]; then
-    if [ -n "$ap_sig" ]; then
-      ac_post=$(ad_head_oid) || ac_post=""
-      [ "$ac_post" != "$ac_pre" ] || { ad_sig_trap; exit 130; }
-    else
-      die "git commit failed"
-    fi
+    # (HEAD, not the status, says whether the commit was made: git can be killed on its own right after moving HEAD)
+    ac_post=$(ad_head_oid) || ac_post=""
+    if [ -n "$ap_sig" ]; then [ "$ac_post" != "$ac_pre" ] || { ad_sig_trap; exit 130; }
+    elif [ -z "$ac_post" ] || [ "$ac_post" = "$ac_pre" ]; then die "git commit failed"; fi
   fi
   ad_push
 }

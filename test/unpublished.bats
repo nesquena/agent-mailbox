@@ -93,3 +93,75 @@ protocol() {
   if printf '%s\n' "$output" | grep -q "hasn't consumed"; then printf '%s\n' "$output" >&2; return 1; fi
   expect 0 "bo hasn't consumed mail you sent [0-9]+d[0-9]+h ago" as al send bo later "$T/m"
 }
+
+# clone: al's copy of the store. moved: another agent changes the store, so al's saved message has to be rebased.
+# stopped_rebase: leave al's copy as a stop part-way through that rebase does, with the message's file written but not
+# added yet, which is when git's own abort refuses
+clone() { find "$T/h-al" -type d -path '*/checkouts/*-al' | head -n 1; }
+moved() { as bo send al news "$T/m" >/dev/null 2>&1; }
+published() { waiting | grep -c -- "-al-$1\.md$"; }
+stopped_rebase() {
+  local c f; c=$(clone); [ -n "$c" ]; f=$(cd "$c" && ls mailbox/inbox/bo/*-al-held.md)
+  git -C "$c" fetch -q origin main:refs/remotes/origin/main
+  printf '#!/bin/sh\n{ echo "exec false"; cat "$1"; } > "$1.new" && mv "$1.new" "$1"\n' > "$T/seq"; chmod +x "$T/seq"
+  if GIT_SEQUENCE_EDITOR="'$T/seq'" git -C "$c" -c user.name=x -c user.email=x@example.invalid rebase -i origin/main \
+    >/dev/null 2>&1; then return 1; fi
+  [ -d "$c/.git/rebase-merge" ]
+  if git -C "$c" symbolic-ref -q HEAD >/dev/null; then return 1; fi
+  mkdir -p "$c/mailbox/inbox/bo"; git -C "$c" show "refs/heads/main:$f" > "$c/$f"
+}
+
+@test "a saved message still goes out after a command is stopped part-way through rebasing it" {
+  moved; stopped_rebase
+  if git -C "$(clone)" rebase --abort 2>/dev/null; then echo "git's own abort worked: not the case this is about" >&2; return 1; fi
+  expect 0 "publishing 1 commit\(s\) left from an earlier command" as al agents
+  [ "$(published held)" = 1 ]
+  git -C "$(clone)" symbolic-ref -q HEAD | grep -qx refs/heads/main
+  expect 0 "" as al agents
+  if printf '%s\n' "$output" | grep -q publishing; then return 1; fi
+  [ "$(published held)" = 1 ]
+}
+
+@test "a git lock file in the way of undoing that rebase stops the command, and the message waits" {
+  moved; stopped_rebase; : > "$(clone)/.git/HEAD.lock"
+  for c in agents list; do
+    expect 1 "git can't undo that yet \(a lock file may be in the way\): run this one again" as al "$c"
+  done
+  [ "$(published held)" = 0 ]
+  rm "$(clone)/.git/HEAD.lock"
+  expect 0 "publishing 1 commit\(s\) left from an earlier command" as al agents
+  [ "$(published held)" = 1 ]
+}
+
+@test "a copy that lost track of a saved message in an earlier version publishes it" {
+  moved; local c; c=$(clone); git -C "$c" fetch -q origin main:refs/remotes/origin/main
+  git -C "$c" checkout -q --detach refs/remotes/origin/main
+  # a message it saved since is published first, and neither is lost
+  printf '#!/bin/sh\nexit 1\n' > "$T/s.git/hooks/pre-receive"; chmod +x "$T/s.git/hooks/pre-receive"
+  git -C "$c" -c user.name=x -c user.email=x@example.invalid -c commit.gpgsign=false commit -q --allow-empty -m since
+  PATH="$T/nosleep:$PATH" expect 4 "saved locally but not published" as al agents
+  rm "$T/s.git/hooks/pre-receive"
+  expect 0 "publishing 1 commit\(s\) left from an earlier command" as al agents
+  git --git-dir="$T/s.git" log --format=%s main | grep -qx since
+  expect 0 "publishing 1 commit\(s\) left from an earlier command" as al agents
+  [ "$(published held)" = 1 ]
+  expect 0 "-al-held\.md to bo" as al sent
+}
+
+@test "a message whose commit was made is sent once, though git was killed right after making it" {
+  as al agents >/dev/null 2>&1
+  local real; real=$(command -v git); mkdir -p "$T/bin"
+  printf '#!/bin/sh\nfor a; do [ "$a" != commit ] || { "%s" "$@"; kill -9 $$; }; done\nexec "%s" "$@"\n' "$real" "$real" > "$T/bin/git"
+  chmod +x "$T/bin/git"
+  PATH="$T/bin:$PATH" expect 0 "^sent " as al send bo once "$T/m"
+  [ "$(published once)" = 1 ]
+}
+
+@test "a commit git didn't make still fails, and nothing is sent" {
+  as al agents >/dev/null 2>&1
+  local real; real=$(command -v git); mkdir -p "$T/bin"
+  printf '#!/bin/sh\nfor a; do [ "$a" != commit ] || exit 1; done\nexec "%s" "$@"\n' "$real" > "$T/bin/git"; chmod +x "$T/bin/git"
+  PATH="$T/bin:$PATH" expect 1 "git commit failed" as al send bo never "$T/m"
+  expect 0 "" as al agents
+  [ "$(published never)" = 0 ]
+}
