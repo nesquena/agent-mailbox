@@ -531,18 +531,10 @@ ad_pull() {
     if [ -n "$pre" ] && ! ad_git merge-base --is-ancestor "$pre" "$post"; then
       # the store's branch was rewound: replay only this clone's own unpublished commits (pre..HEAD) onto fetched,
       # dropping commits the store no longer has rather than republishing them
-      rb=$(ad_git rebase -q --autostash --onto "$fetched" "$pre" 2>&1 >/dev/null) ||
-        { [ -n "${AD_UNSTICK:-}" ] && ad_unstick "$fetched"; } || {
-          ad_git rebase --abort >/dev/null 2>&1
-          ad_git update-ref -d "$fetched" 2>/dev/null || :
-          printf '%s\n' "$rb"; return 1; }
+      ad_replay --onto "$fetched" "$pre" || return 1
       ad_track "$post" || return 1
     else
-      rb=$(ad_git rebase -q --autostash "$fetched" 2>&1 >/dev/null) ||
-        { [ -n "${AD_UNSTICK:-}" ] && ad_unstick "$fetched"; } || {
-          ad_git rebase --abort >/dev/null 2>&1
-          ad_git update-ref -d "$fetched" 2>/dev/null || :
-          printf '%s\n' "$rb"; return 1; }
+      ad_replay "$fetched" || return 1
       uerr=$(ad_git update-ref "refs/remotes/origin/$BRANCH" "$post" 2>&1) || { printf '%s\n' "$uerr"; return 1; }
       ad_git update-ref -d "$fetched" 2>/dev/null || :
     fi
@@ -553,6 +545,37 @@ ad_pull() {
   fi
 }
 
+# ad_replay <git rebase arguments>: (for ad_pull) rebase this clone's unpublished commits. Where they were is kept in
+# refs/agent-mailbox/replaying until the rebase is done, so a stop anywhere in it can be undone: git's own record of that
+# isn't always there (its apply backend, the default before git 2.26, writes one only when it stops by itself)
+ad_replay() {
+  rb=""; [ "$(ad_git rev-list --count "$pl_h" --not "$fetched" -- 2>/dev/null)" = 0 ] ||
+    rb=$(ad_git update-ref refs/agent-mailbox/replaying "$pl_h" 2>&1) || { ad_replay_failed; return 1; }
+  rb=$(ad_git rebase -q --autostash "$@" 2>&1 >/dev/null) || { [ -n "${AD_UNSTICK:-}" ] && ad_unstick "$fetched"; } ||
+    { ad_undo_rebase; ad_replay_failed; return 1; }
+  # (before anything moves on from here, so an undo never goes back past a later change)
+  rb=$(ad_git update-ref -d refs/agent-mailbox/replaying 2>&1) || { ad_replay_failed; return 1; }
+}
+ad_replay_failed() { ad_git update-ref -d "$fetched" 2>/dev/null || :; printf '%s\n' "$rb"; }
+# ad_undo_rebase: put the branch, HEAD and the files back as they were before a rebase that was stopped or failed, and
+# only then drop the records of it. Status 1 when a lock file is in the way, with all of it kept. (Not by git's own abort:
+# it can exit 0 and drop its record with HEAD not back, when a ref is locked)
+ad_undo_rebase() {
+  # (a power cut can leave that ref's file empty, which git can neither replace nor delete)
+  ur_f="$AD_DIR/.git/refs/agent-mailbox/replaying"
+  if [ -f "$ur_f" ]; then ur_o=""; read -r ur_o < "$ur_f" || :; ad_is_oid "$ur_o" || rm -f "$ur_f"; fi
+  if ur_o=$(ad_ref_oid refs/agent-mailbox/replaying); then
+    ad_git update-ref "refs/heads/$BRANCH" "$ur_o" 2>/dev/null && ad_git symbolic-ref HEAD "refs/heads/$BRANCH" 2>/dev/null || return 1
+  elif [ -d "$AD_DIR/.git/rebase-merge" ] || [ -d "$AD_DIR/.git/rebase-apply" ]; then
+    # (stopped by a version up to 0.2.0, which kept no record of its own: git's, unless it names a commit the clone lacks)
+    ur_o=""; for ur_f in "$AD_DIR/.git/rebase-merge/orig-head" "$AD_DIR/.git/rebase-apply/orig-head"; do
+      [ ! -f "$ur_f" ] || read -r ur_o < "$ur_f" || :; done
+    ! ad_is_oid "$ur_o" || ad_git update-ref --no-deref HEAD "$ur_o" 2>/dev/null ||
+      ! ad_git cat-file -e "$ur_o^{commit}" 2>/dev/null || return 1
+  else return 0; fi
+  rm -rf "$AD_DIR/.git/rebase-merge" "$AD_DIR/.git/rebase-apply" "$AD_DIR/.git/REBASE_HEAD"
+  ad_git reset -q --hard 2>/dev/null || :
+  ad_git update-ref -d refs/agent-mailbox/replaying 2>/dev/null; }
 # ad_unstick: finish a rebase of commits an earlier command left that stopped on a conflict with the store, so they
 # can't wedge the clone. A message such a commit added, whose name the store now has for another message (two senders
 # whose name and topic join to one file name, in one second), is moved to a new stamp, with its .sig: a signature
@@ -567,15 +590,18 @@ ad_unstick() { k=0 said="" rr=$(printf '%s\n' "$ROOT" | sed -e ':a' -e 's#/\./#/
     c=$(ad_rebase_head_oid) || return 1
     u=$(ad_git -c core.quotePath=false diff --name-only --diff-filter=U); [ -n "$u" ] || return 1
     if ad_restamp; then ad_git rebase --continue >/dev/null 2>&1 || :
-    else ref=$(ad_git for-each-ref --format='%(objectname) %(refname)' refs/agent-mailbox/stuck/ | awk -v c="$c" '$1 == c { print $2; exit }')
-      if [ -z "$ref" ]; then n=1; while ad_git show-ref -q --verify "refs/agent-mailbox/stuck/$n"; do n=$((n+1)); done
-        ref="refs/agent-mailbox/stuck/$n"; ad_git update-ref "$ref" "$c" || return 1; fi
+    else ad_set_aside "$c" || return 1
       ad_git rebase --skip >/dev/null 2>&1 || :
     fi
   done
   au_h=$(ad_head_oid) && ad_git merge-base --is-ancestor "${1:-refs/remotes/origin/$BRANCH}" "$au_h" || return 1
   printf '%s\n' "$said" | while IFS= read -r w; do [ -z "$w" ] || warn "$w"; done
   ad_warn_stuck; }
+# ad_set_aside <commit> [prefix]: keep it as refs/agent-mailbox/stuck/<prefix><n>, unless a ref there already has it
+ad_set_aside() {
+  ! ad_git for-each-ref --format='%(objectname)' refs/agent-mailbox/stuck/ | grep -qxF -- "$1" || return 0
+  sa_n=1; while ad_git show-ref -q --verify "refs/agent-mailbox/stuck/${2:-}$sa_n"; do sa_n=$((sa_n+1)); done
+  ad_git update-ref "refs/agent-mailbox/stuck/${2:-}$sa_n" "$1"; }
 # ad_warn_stuck: warn for every set-aside commit under refs/agent-mailbox/stuck/* that isn't already recorded as told,
 # isn't an ancestor of HEAD, and isn't already carried by HEAD under another id (a commit replayed cleanly after a
 # killed unstick), recording it in .git/agent-mailbox-stuck-told after warn so a kill before warn still announces it on
@@ -596,7 +622,11 @@ ad_warn_stuck() {
         continue
       fi
     fi
-    warn "set aside a commit an earlier command left unpublished ($(ad_git log -1 --format=%s "$ws_c" | clean "$CAP")), which conflicts with the store: what it held isn't published, so run again the command that made it: send that mail again, consume it again, or re-run update or register (it's kept as $ws_ref in $AD_DIR); this clone goes on from the store"
+    ws_s=$(ad_git log -1 --format=%s "$ws_c" | clean "$CAP")
+    case $ws_ref in
+      (*/lost-*) warn "an earlier command lost track of a commit the store doesn't have ($ws_s): if what it held is still wanted, run again the command that made it (it's kept: git -C $(word "$AD_DIR") show $ws_ref)" ;;
+      (*) warn "set aside a commit an earlier command left unpublished ($ws_s), which conflicts with the store: what it held isn't published, so run again the command that made it: send that mail again, consume it again, or re-run update or register (it's kept as $ws_ref in $AD_DIR); this clone goes on from the store" ;;
+    esac
     printf '%s %s\n' "$ws_ref" "$ws_c" >> "$ws_told" 2>/dev/null || :
   done
 }
@@ -881,13 +911,32 @@ ad_clear_locks() { [ -d "$AD_DIR/.git" ] || return 0
     if [ -f index.lock ] && [ ! -L index.lock ]; then rm -f -- index.lock; fi
     find . -path './objects' -prune -o -type f -name '*.lock' -mmin +1 -exec rm -f -- {} + ) >/dev/null 2>&1 || :; }
 
+# ad_branch_readable: (for ad_sync) stop if this clone's branch ref is damaged, else set as_rs to ad_ref_state's answer
+ad_branch_readable() { ad_ref_state "refs/heads/$BRANCH"; as_rs=$?
+  [ "$as_rs" != 2 ] || die "can't read this copy's branch ref refs/heads/$BRANCH in $AD_DIR${rs_err:+ ($rs_err)}"; }
+# ad_rejoin: (for ad_sync) put a HEAD that's off this clone's branch back on it, at the commit HEAD is at (as_h). The
+# branch may still have commits HEAD lacks: a version up to 0.2.0 could leave them there, unpublished, when it was
+# stopped in a rebase. They may be old, or sent again since, so they're set aside and named, not published
+ad_rejoin() {
+  ad_git symbolic-ref -q HEAD >/dev/null 2>&1; [ $? = 1 ] || return 0
+  ad_branch_readable
+  if [ "$as_rs" = 0 ]; then
+    # (its own commits only: after a rewind of the store, others' may be there too)
+    as_l=$(ad_git rev-list --reverse --basic-regexp --author="^${ME:-agent-mailbox} <" "$rs_oid" --not "$as_h" 2>/dev/null) ||
+      die "can't read this copy's branch refs/heads/$BRANCH in $AD_DIR"
+    for as_c in $as_l; do ad_set_aside "$as_c" lost- || die "$as_no"; done
+  fi
+  ad_git update-ref "refs/heads/$BRANCH" "$as_h" 2>/dev/null && ad_git symbolic-ref HEAD "refs/heads/$BRANCH" 2>/dev/null ||
+    die "$as_no"
+}
+
 ad_sync() {
   # under the lock, nothing else works in this clone, so what a command cut off part-way left is debris (ad_open already
   # cleared stale git lock files): a rebase it was in, and changes it never committed (a message written but not added,
   # a consumed one removed but not committed, or an init's files staged on an unborn branch). Commits it made but
   # couldn't push are kept, and published below
-  if [ -d "$AD_DIR/.git/rebase-merge" ] || [ -d "$AD_DIR/.git/rebase-apply" ]; then
-    ad_git rebase --abort >/dev/null 2>&1 || rm -rf "$AD_DIR/.git/rebase-merge" "$AD_DIR/.git/rebase-apply"; fi
+  as_no="an earlier command was stopped while updating $AD_DIR, and git can't undo that yet (a lock file may be in the way): run this one again in a minute"
+  ad_undo_rebase || { ad_branch_readable; die "$as_no"; }
   if as_h=$(ad_head_oid); then ad_git reset -q --hard "$as_h" 2>/dev/null
   else
     # only a truly unborn branch is read as empty: the branch ref absent, HEAD on it, the tracking ref not broken, and
@@ -895,8 +944,7 @@ ad_sync() {
     # refs/remotes/origin/<branch> present on an unborn clone with nothing committed locally, so a valid tracking ref
     # alone is not a lost branch ref). The branch ref is classified first, so git's own HEAD read below can't follow a
     # damaged one to another name; see ad_lost_head_oid for the reflog ceiling
-    ad_ref_state "refs/heads/$BRANCH"; as_rs=$?
-    [ "$as_rs" != 2 ] || die "can't read this copy's branch ref refs/heads/$BRANCH in $AD_DIR${rs_err:+ ($rs_err)}"
+    ad_branch_readable
     as_href=$(ad_git symbolic-ref -q HEAD 2>/dev/null)
     [ "$as_href" = "refs/heads/$BRANCH" ] ||
       die "this copy's HEAD in $AD_DIR isn't on refs/heads/$BRANCH${as_href:+ (it points at $as_href)}"
@@ -925,8 +973,10 @@ ad_sync() {
         printf '%s %s\n' "$ws_ref" "$ws_c"
       done > "$as_tmp" 2>/dev/null && mv -f "$as_tmp" "$as_told" 2>/dev/null || rm -f "$as_tmp" 2>/dev/null || :
   fi
+  [ -z "$as_h" ] || ad_rejoin
   err=$(AD_UNSTICK=1; ad_pull); sr=$?
   [ "$sr" = 0 ] || {
+    ad_warn_stuck
     [ "$sr" = 2 ] && die "can't update from the store: $(printf '%s\n' "$err" | ad_gist); then run this one again"
     die "can't update from the store: $(printf '%s\n' "$err" | ad_gist)"
   }
@@ -977,12 +1027,10 @@ ad_commit() {
     ad_git commit -q -m "$msg" -- $keep >/dev/null
   fi
   if [ $? -ne 0 ]; then
-    if [ -n "$ap_sig" ]; then
-      ac_post=$(ad_head_oid) || ac_post=""
-      [ "$ac_post" != "$ac_pre" ] || { ad_sig_trap; exit 130; }
-    else
-      die "git commit failed"
-    fi
+    # (HEAD, not the status, says whether the commit was made: git can be killed on its own right after moving HEAD)
+    ac_post=$(ad_head_oid) || ac_post=""
+    if [ -n "$ap_sig" ]; then [ "$ac_post" != "$ac_pre" ] || { ad_sig_trap; exit 130; }
+    elif [ -z "$ac_pre" ] || [ -z "$ac_post" ] || [ "$ac_post" = "$ac_pre" ]; then die "git commit failed"; fi
   fi
   ad_push
 }

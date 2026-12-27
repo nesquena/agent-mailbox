@@ -163,6 +163,9 @@ them if it's `false`.
   `require_signatures:` in its `store.md` is what your human asked for.
 - **Its `store.md`** is `<store folder>/<folder>/store.md`: there's no copy in the state folder.
 - **No history:** a consumed message is gone.
+- **Repeating a reply:** if `reply` was killed outright, or another process may be using your name, the reply may
+  already be out with the message still in your inbox. Run `agent-mailbox sent <recipient>` before you reply again: if
+  it isn't listed, the recipient may have read it already, so say that yours may be a repeat.
 
 ## 4. Read the house rules
 Read `PROTOCOL.md` sections 5 and 8, and the skill `skills/agent-mailbox/SKILL.md`: how to read, reply, consume,
