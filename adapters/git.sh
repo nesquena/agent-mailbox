@@ -492,12 +492,9 @@ ad_pull() {
   # folder: another agent's init won while this one waited. It's dropped, and the clone goes on with that mailbox. Only
   # a lone commit `init` writes (store.md and the two .keep files) that the store never had is dropped; a clone holding
   # anything more, or one whose init the store once had (a mailbox since reset), fails below as before
-  if [ -n "$taken" ] && [ -z "${AD_INIT:-}" ] && [ -n "$pl_h" ] &&
-    [ "$(ad_git rev-list --count "$pl_h" --not "$fetched" --)" = 1 ] &&
-    [ "$(ad_git log -1 --format=%s "$pl_h")" = "mailbox: init" ] &&
-    { [ -z "$pre" ] || ! ad_git merge-base --is-ancestor "$pl_h" "$pre"; } &&
-    [ -z "$(ad_git diff-tree --no-commit-id --name-only -r --root "$pl_h" |
-      grep -vxF -e "${rr:+$rr/}store.md" -e "${rr:+$rr/}agents/.keep" -e "${rr:+$rr/}inbox/.keep")" ]; then
+  li=1; if [ -n "$taken" ] && [ -z "${AD_INIT:-}" ] && [ -n "$pl_h" ]; then ad_lone_init; li=$?; fi
+  if [ "$li" = 2 ]; then ad_cant; return 1
+  elif [ "$li" = 0 ]; then
     # (git prints a path it can't create as it is, line breaks included, and a store writer chooses paths: its output
     # is returned for the one die line, never passed through)
     rerr=$(ad_git reset -q --hard "$fetched" -- 2>&1) || { ad_git update-ref -d "$fetched" 2>/dev/null || :; printf '%s\n' "$rerr"; return 1; }
@@ -509,8 +506,10 @@ ad_pull() {
   # the commit `init` made in this same command (AD_INIT), when the branch now has a mailbox in its folder, is a race
   # lost just now: init saw no mailbox there, and its own sync published anything left before, so that commit is all
   # this clone holds unpublished. It's dropped, and init reports the winner
-  if [ -n "${AD_INIT:-}" ] && [ -n "$taken" ] && [ -n "$pl_h" ] &&
-    [ "$(ad_git rev-list --count "$fetched..$pl_h" --)" = 1 ]; then
+  un=""; if [ -n "${AD_INIT:-}" ] && [ -n "$taken" ] && [ -n "$pl_h" ]; then
+    un=$(ad_git rev-list --count "$fetched..$pl_h" --) || { ad_cant; return 1; }
+  fi
+  if [ "$un" = 1 ]; then
     rerr=$(ad_git reset -q --hard "$fetched" -- 2>&1) || { ad_git update-ref -d "$fetched" 2>/dev/null || :; printf '%s\n' "$rerr"; return 1; }
     uerr=$(ad_git update-ref "refs/remotes/origin/$BRANCH" "$post" 2>&1) || { printf '%s\n' "$uerr"; return 1; }
     ad_git update-ref -d "$fetched" 2>/dev/null || :
@@ -554,6 +553,18 @@ ad_pull() {
 # ad_cant: (for ad_pull) print that. ad_at <commit> <path>: 0 if it has that path, 1 if not, 2 if git couldn't say
 ad_cant() { printf "a git command failed while comparing this copy (%s) with the store\n" "$AD_DIR"; }
 ad_at() { at_o=$(ad_git --literal-pathspecs ls-tree "$1" -- "$2") || return 2; [ -n "$at_o" ]; }
+# ad_lone_init: (for ad_pull) whether all this clone holds past the store is an init's own commit, which the store never
+# had: 0 if so, 1 if not, 2 if git couldn't say
+ad_lone_init() {
+  li=$(ad_git rev-list --count "$pl_h" --not "$fetched" --) || return 2; [ "$li" = 1 ] || return 1
+  li=$(ad_git log -1 --format=%s "$pl_h") || return 2; [ "$li" = "mailbox: init" ] || return 1
+  if [ -n "$pre" ]; then
+    ad_git merge-base --is-ancestor "$pl_h" "$pre"; case $? in (0) return 1 ;; (1) ;; (*) return 2 ;; esac
+  fi
+  li=$(ad_git diff-tree --no-commit-id --name-only -r --root "$pl_h") || return 2
+  [ -z "$(printf '%s\n' "$li" |
+    grep -vxF -e "${rr:+$rr/}store.md" -e "${rr:+$rr/}agents/.keep" -e "${rr:+$rr/}inbox/.keep")" ]
+}
 # ad_pull_head: (for ad_pull) set pl_h to this clone's commit, or to nothing on a branch that has none yet. One git
 # couldn't read just now isn't that: it may hold unpublished commits, so it's an error, printed, with status 1
 ad_pull_head() {
@@ -624,12 +635,14 @@ ad_unstick() { k=0 said="" rr=$(printf '%s\n' "$ROOT" | sed -e ':a' -e 's#/\./#/
 ad_set_aside() {
   sa_l=$(ad_git for-each-ref --format='%(objectname)' refs/agent-mailbox/stuck/) || return 1
   ! printf '%s\n' "$sa_l" | grep -qxF -- "$1" || return 0
-  sa_n=1; while ad_git show-ref -q --verify "refs/agent-mailbox/stuck/${2:-}$sa_n"; do sa_n=$((sa_n+1)); done
+  # (a damaged ref isn't free: show-ref says 1 only for one that's absent)
+  sa_n=1; while ad_git show-ref -q --verify "refs/agent-mailbox/stuck/${2:-}$sa_n" 2>/dev/null; [ $? != 1 ]; do
+    sa_n=$((sa_n+1)); [ $sa_n -le 1000 ] || return 1; done
   ad_git update-ref "refs/agent-mailbox/stuck/${2:-}$sa_n" "$1" ""; }
 # ad_warn_stuck: warn for every set-aside commit under refs/agent-mailbox/stuck/* that isn't already recorded as told,
 # isn't an ancestor of HEAD, and isn't already carried by HEAD under another id (a commit replayed cleanly after a
 # killed unstick), recording it in .git/agent-mailbox-stuck-told after warn so a kill before warn still announces it on
-# the next command. One git couldn't check just now is left for the next command too
+# the next command. One git couldn't check is named as that, on every command until it can or the ref is deleted
 ad_warn_stuck() {
   ws_list=$(ad_git for-each-ref --format='%(objectname) %(refname)' refs/agent-mailbox/stuck/ 2>/dev/null)
   [ -n "$ws_list" ] || return 0
@@ -640,8 +653,11 @@ ad_warn_stuck() {
     if [ -f "$ws_told" ] && grep -qxF -- "$ws_ref $ws_c" "$ws_told" 2>/dev/null; then continue; fi
     if [ -z "$ws_hc" ]; then ad_pull_head >/dev/null || return 0; ws_h=$pl_h ws_hc=1; fi
     if [ -n "$ws_h" ]; then
-      ad_git merge-base --is-ancestor "$ws_c" "$ws_h" 2>/dev/null; [ $? = 1 ] || continue
-      ws_e=$(ad_git cherry "$ws_h" "$ws_c" 2>/dev/null) || continue
+      ad_git merge-base --is-ancestor "$ws_c" "$ws_h" 2>/dev/null; ws_s=$?; [ "$ws_s" != 0 ] || continue
+      if [ "$ws_s" != 1 ] || ! ws_e=$(ad_git cherry "$ws_h" "$ws_c" 2>/dev/null); then
+        warn "can't check $ws_ref in $AD_DIR, a commit an earlier command set aside: it may hold something that wasn't published. If every command says so, it's damaged: check that what you did last arrived, then delete it with git -C $(word "$AD_DIR") update-ref -d $ws_ref"
+        continue
+      fi
       if printf '%s\n' "$ws_e" | grep -qxF -- "- $ws_c"; then
         printf '%s %s\n' "$ws_ref" "$ws_c" >> "$ws_told" 2>/dev/null || :
         continue

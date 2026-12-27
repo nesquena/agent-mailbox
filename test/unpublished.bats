@@ -315,24 +315,56 @@ stopped() {
   each_call " rebase " " update-ref -d refs/agent-mailbox/replaying" both agents
 }
 
+# clash <word>: change al's about line in al's copy, unpublished, and in the store, so that al's can't be rebased
+clash() {
+  printf '#!/bin/sh\nexit 1\n' > "$T/s.git/hooks/pre-receive"; chmod +x "$T/s.git/hooks/pre-receive"
+  PATH="$T/nosleep:$PATH" as al update --about "mine $1" >/dev/null 2>&1 || :
+  rm "$T/s.git/hooks/pre-receive"; edit_store agents/al.md "s/^about: .*/about: $1/" "$1"
+}
+
 @test "whichever git call fails, a change set aside is named once, and one set aside before it is kept" {
-  local n; as al agents >/dev/null 2>&1
-  # al's about line changes in al's copy and in the store, twice; the first time, a command has set al's aside
-  for n in one two; do
-    printf '#!/bin/sh\nexit 1\n' > "$T/s.git/hooks/pre-receive"; chmod +x "$T/s.git/hooks/pre-receive"
-    PATH="$T/nosleep:$PATH" as al update --about "mine $n" >/dev/null 2>&1 || :
-    rm "$T/s.git/hooks/pre-receive"
-    edit_store agents/al.md "s/^about: .*/about: $n/" "$n"
-    [ $n = two ] || expect 0 "set aside a commit" as al agents
-  done
+  as al agents >/dev/null 2>&1; clash one; expect 0 "set aside a commit" as al agents; clash two
   aside() {
     [ "$(grep -c "set aside a commit" "$T/out")" = 1 ] || return 1
-    git -C "$c" show refs/agent-mailbox/stuck/1 refs/agent-mailbox/stuck/2 > "$T/kept" || return 1
+    git -C "$c" for-each-ref --format='%(objectname)' refs/agent-mailbox/stuck/ |
+      git -C "$c" show --stdin > "$T/kept" || return 1
     [ "$(grep -c '^+about: mine' "$T/kept")" = 2 ] || return 1
     # (which is advice to make it again)
     drop "set aside a commit"
   }
   each_call " rebase " " cherry " aside agents
+}
+
+@test "whichever git call fails, a change set aside that went out after all isn't said to be missing" {
+  local old; old=$(git -C "$(clone)" rev-parse HEAD); moved; as al agents >/dev/null 2>&1
+  git -C "$(clone)" update-ref refs/agent-mailbox/stuck/1 "$old"
+  quiet() { ! grep "set aside a commit" "$T/out"; }
+  each_call " for-each-ref .*stuck" " cherry " quiet agents
+}
+
+@test "a damaged record of a change set aside is named with how to go on, and that works" {
+  local c; as al agents >/dev/null 2>&1; clash one; c=$(clone); mkdir -p "$c/.git/refs/agent-mailbox/stuck"
+  echo 0123456789012345678901234567890123456789 > "$c/.git/refs/agent-mailbox/stuck/1"
+  # (git doesn't fetch into a copy with such a ref)
+  for i in once twice; do expect 1 "can't check refs/agent-mailbox/stuck/1 " as al agents; done
+  printf '%s\n' "$output" | grep -o 'git -C .* update-ref -d refs/agent-mailbox/stuck/1' > "$T/fix"; sh "$T/fix"
+  expect 0 "set aside a commit" as al agents
+  if printf '%s\n' "$output" | grep "can't check"; then return 1; fi
+}
+
+@test "whichever git call fails, an init that another agent's beat is dropped, and the copy goes on" {
+  rm -rf "$T/s.git" "$T/h-al" "$T/h-bo"; git init -q --bare "$T/s.git"
+  git --git-dir="$T/s.git" symbolic-ref HEAD refs/heads/main
+  for a in al bo; do as $a setup --store "$T/s.git" --adapter git --name $a >/dev/null; done
+  printf '#!/bin/sh\nexit 1\n' > "$T/s.git/hooks/pre-receive"; chmod +x "$T/s.git/hooks/pre-receive"
+  PATH="$T/nosleep:$PATH" as al init --title lost >/dev/null 2>&1 || :
+  rm "$T/s.git/hooks/pre-receive"; as bo init --title won >/dev/null
+  went_on() {
+    case $rc in (*then*) return 1 ;; esac
+    [ "$(git --git-dir="$T/s.git" log --format=%s main)" = "mailbox: init" ] || return 1
+    grep -q "^title: won" "$c/mailbox/store.md"
+  }
+  each_call " ls-remote " " reset " went_on agents
 }
 
 @test "whichever git call fails, mail a rewind of the store dropped is still named" {
