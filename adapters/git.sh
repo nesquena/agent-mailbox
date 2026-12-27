@@ -560,8 +560,13 @@ ad_pull() {
 
 # git answers a yes-or-no question with 0 or 1. Any other status is a git that failed, not an answer: what the clone
 # holds is kept, and a command that needs the answer stops, or says it isn't published
-# ad_cant: (for ad_pull) print that. ad_at <commit> <path>: 0 if it has that path, 1 if not, 2 if git couldn't say
-ad_cant() { printf "a git command failed while comparing this copy (%s) with the store; if every command says so, the copy is damaged: move it aside, and send what it hadn't published\n" "$AD_DIR"; }
+# ad_cant: print that, and drop the fetched ref: while it's there, git takes all it leads to as present, and never
+# fetches a missing object again
+ad_cant() {
+  ad_git update-ref -d refs/agent-mailbox/fetched 2>/dev/null || :
+  printf "a git command failed while comparing this copy (%s) with the store; if every command says so, the copy is damaged: move it aside, and send what it hadn't published\n" "$AD_DIR"
+}
+# ad_at <commit> <path>: 0 if it has that path, 1 if not, 2 if git couldn't say
 ad_at() { at_o=$(ad_git --literal-pathspecs ls-tree "$1" -- "$2") || return 2; [ -n "$at_o" ]; }
 # ad_lone_init: (for ad_pull) whether all this clone holds past the store is an init's own commit, which the store never
 # had: 0 if so, 1 if not, 2 if git couldn't say

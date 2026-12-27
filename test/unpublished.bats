@@ -369,6 +369,13 @@ EOF
   [ -s "$T/unread" ]; [ "$(published held)" = 1 ]
 }
 
+@test "an object lost with a command that was stopped is fetched again, and the saved message goes out" {
+  local c f; stopped; c=$(clone); f=$(git -C "$c" rev-parse 'refs/agent-mailbox/fetched^{tree}')
+  f="$c/.git/objects/${f:0:2}/${f:2}"; [ -f "$f" ]; rm -f "$f"
+  as al agents >/dev/null 2>&1 || as al agents >/dev/null 2>&1
+  [ "$(published held)" = 1 ]
+}
+
 @test "a copy whose older commit git can't read isn't called one that shares nothing with the store" {
   local c f; c=$(clone); moved; f=$(git -C "$c" rev-parse HEAD~2); f="$c/.git/objects/${f:0:2}/${f:2}"
   [ -f "$f" ]; mv "$f" "$T/older"
