@@ -720,7 +720,8 @@ need_store() {
 # own name and a status, and a message's file name starts with its time, so other files in folders of these names don't
 # count)
 no_settings() {
-  known_absent "$M/store.md" || :; listable "$M/agents"; listable "$M/inbox"; ns_u=""
+  known_absent "$M/store.md" || [ -f "$M/store.md" ] || die "$ROOT/store.md isn't a file"
+  listable "$M/agents"; listable "$M/inbox"; ns_u=""
   for ns_f in "$M/agents"/*.md; do
     ns_n=${ns_f##*/}; ns_n=${ns_n%.md}; [ -f "$ns_f" ] && matches "$NAME_RE" "$ns_n" && record_ok "$ns_n" || continue
     case "$(field name "$ns_f")/$(field status "$ns_f")" in ("$ns_n/active"|"$ns_n/retired") ns_u=1; break ;; esac

@@ -30,12 +30,12 @@ setup() { T="$BATS_TEST_TMPDIR/agent mailbox test"; mkdir "$T"; }
 # hidden <mode> <path> <pattern>: init stops with that error while the path has that mode, and starts nothing (skipped
 # where permissions don't stop this user, as for root)
 hidden() {
-  local rc=0
-  chmod "$1" "$T/store/mailbox/$2"
-  if ls "$T/store/mailbox/$2" >/dev/null 2>&1 && cat "$T/store/mailbox/$2"/* "$T/store/mailbox/$2" >/dev/null 2>&1; then
-    chmod 755 "$T/store/mailbox/$2"; skip "permissions don't stop this user"; fi
+  local rc=0 p="$T/store/mailbox/$2"
+  chmod "$1" "$p"
+  if { [ -d "$p" ] && ls "$p" || cat "$p"; } >/dev/null 2>&1; then
+    chmod 755 "$p"; skip "permissions don't stop this user"; fi
   expect 1 "$3" as alice init || rc=1
-  chmod 755 "$T/store/mailbox/$2"
+  chmod 755 "$p"
   [ ! -e "$T/store/mailbox/store.md" ] || rc=1
   return $rc
 }
@@ -48,6 +48,13 @@ hidden() {
   hidden 311 inbox/bob "^agent-mailbox: can't list mailbox/inbox/bob$"
   hidden 000 agents/bob.md "^agent-mailbox: can't read mailbox/agents/bob\.md, bob's record$"
   hidden 000 "" "^agent-mailbox: can't list mailbox$"
+}
+
+@test "a store.md that's a folder is named as that, not as missing" {
+  as alice setup --store "$T/store" --adapter dir --name alice >/dev/null
+  mkdir -p "$T/store/mailbox/store.md"
+  expect 1 "^agent-mailbox: mailbox/store\.md isn't a file$" as alice init
+  expect 1 "^agent-mailbox: mailbox/store\.md isn't a file$" as alice agents
 }
 
 @test "and one with only a message" {
