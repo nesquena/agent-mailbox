@@ -20,6 +20,36 @@ setup() { T="$BATS_TEST_TMPDIR/agent mailbox test"; mkdir "$T"; }
   [ ! -e "$T/store/mailbox/inbox" ]
 }
 
+@test "and one whose only agent has retired" {
+  as alice setup --store "$T/store" --adapter dir --name alice >/dev/null
+  mkdir -p "$T/store/mailbox/agents"
+  printf -- '---\nname: bob\nstatus: retired\n---\n' > "$T/store/mailbox/agents/bob.md"
+  expect 1 "$missing" as alice init
+}
+
+# hidden <mode> <path> <pattern>: init stops with that error while the path has that mode, and starts nothing (skipped
+# where permissions don't stop this user, as for root)
+hidden() {
+  local rc=0
+  chmod "$1" "$T/store/mailbox/$2"
+  if ls "$T/store/mailbox/$2" >/dev/null 2>&1 && cat "$T/store/mailbox/$2"/* "$T/store/mailbox/$2" >/dev/null 2>&1; then
+    chmod 755 "$T/store/mailbox/$2"; skip "permissions don't stop this user"; fi
+  expect 1 "$3" as alice init || rc=1
+  chmod 755 "$T/store/mailbox/$2"
+  [ ! -e "$T/store/mailbox/store.md" ] || rc=1
+  return $rc
+}
+
+@test "init stops at what it can't look into, rather than taking it as unused" {
+  as alice setup --store "$T/store" --adapter dir --name alice >/dev/null
+  mkdir -p "$T/store/mailbox/agents" "$T/store/mailbox/inbox/bob"; echo x > "$T/store/mailbox/agents/bob.md"
+  hidden 311 agents "^agent-mailbox: can't list mailbox/agents$"
+  hidden 311 inbox "^agent-mailbox: can't list mailbox/inbox$"
+  hidden 311 inbox/bob "^agent-mailbox: can't list mailbox/inbox/bob$"
+  hidden 000 agents/bob.md "^agent-mailbox: can't read mailbox/agents/bob\.md, bob's record$"
+  hidden 000 "" "^agent-mailbox: can't list mailbox$"
+}
+
 @test "and one with only a message" {
   as alice setup --store "$T/store" --adapter dir --name alice >/dev/null
   mkdir -p "$T/store/mailbox/inbox/bob"; echo x > "$T/store/mailbox/inbox/bob/20260101T000000Z-al-hi.md"
@@ -61,6 +91,7 @@ setup() { T="$BATS_TEST_TMPDIR/agent mailbox test"; mkdir "$T"; }
   # (a coding agent's own definition, a folder's notes, and a folder that isn't an inbox)
   printf -- '---\nname: reviewer\ndescription: reviews\n---\n' > "$T/store/mailbox/agents/reviewer.md"
   : > "$T/store/mailbox/agents/README.md"; mkdir "$T/store/mailbox/inbox/@eaDir"; : > "$T/store/mailbox/inbox/@eaDir/x.md"
+  mkdir "$T/store/mailbox/inbox/work"; : > "$T/store/mailbox/inbox/work/todo.md"
   expect 0 "initialized a mailbox at 'mailbox/'" as alice init
 }
 

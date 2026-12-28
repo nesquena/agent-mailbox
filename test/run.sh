@@ -5482,9 +5482,9 @@ if [ -n "$PP" ] && [ -n "$fh" ] && [ ! -f "$PP/pm1" ]; then chmod a-w "$PP"
       no "holds read a signature it couldn't read as none, or didn't say why (exit $rc)" "$out"
     chmod 644 "$IB/$fh.sig"; chmod 000 "$IB/$f"
     expect "and a message that can't be read stops read, saying how to read the rest" 1 \
-      "^agent-mailbox: can't read mailbox/inbox/pm2/$f: check its permissions or, in a synced folder, that it has downloaded \(pass --except $f to read the rest\)\$" as pm2 read
+      "^agent-mailbox: can't read mailbox/inbox/pm2/$f: check its permissions or, in a synced folder, that it has downloaded \(add --except $f to read the rest\)\$" as pm2 read
     chmod 644 "$IB/$f"; chmod 000 "$IB/$f.sig"
-    expect "and so does its signature" 1 "^agent-mailbox: can't read mailbox/inbox/pm2/$f\.sig: check its permissions .*downloaded \(pass --except $f to read the rest\)\$" as pm2 read
+    expect "and so does its signature" 1 "^agent-mailbox: can't read mailbox/inbox/pm2/$f\.sig: check its permissions .*downloaded \(add --except $f to read the rest\)\$" as pm2 read
   fi
   chmod 644 "$IB/$fh.sig" "$IB/$f" "$IB/$f.sig"
   # an inbox folder that's there and can't be listed stops list, read, sent and a retiring update, saying so: before,
@@ -12883,7 +12883,7 @@ else
   # a sender's record that can't be read stops read, saying how to read the rest
   chmod 000 "$A/ua.md"
   expect "read with a sender's record that can't be read stops, saying how to read the rest" 1 \
-    "^agent-mailbox: can't read mailbox/agents/ua\.md, ua's record \(pass --except $(ls "$I/ub" | grep -- '-ua-.*\.md$' | head -n 1) to read the rest\)\$" as ub read
+    "^agent-mailbox: can't read mailbox/agents/ua\.md, ua's record \(add --except $(ls "$I/ub" | grep -- '-ua-.*\.md$' | head -n 1) to read the rest\)\$" as ub read
   chmod 644 "$A/ua.md"
   # a sender's key pin that can't be read can't say it's the same key: the key reads changed, with a warning that says why
   pin_ua=$(ls "$W/home-ub/.local/state/agent-mailbox/pins/"*/ua 2>/dev/null | head -n 1)

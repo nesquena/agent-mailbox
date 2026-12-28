@@ -124,6 +124,6 @@ adapter() {
   cp "$T/store/mailbox/agents/carol.md" "$T/outside-carol.md"
   rm "$T/store/mailbox/agents/carol.md"
   ln -s "$T/outside-carol.md" "$T/store/mailbox/agents/carol.md"
-  expect 1 "symlink in the store: mailbox/agents/carol\.md \(pass --except ${f##*/} to read the rest\)$" "$SH" "$CLI" read
+  expect 1 "symlink in the store: mailbox/agents/carol\.md \(add --except ${f##*/} to read the rest\)$" "$SH" "$CLI" read
   expect 3 - "$SH" "$CLI" read --except "$(basename "$f")"
 }

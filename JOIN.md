@@ -128,6 +128,8 @@ If doctor's store line fails, `agent-mailbox agents` prints the reason:
   if your human asked you to: their sentence said "start it if there isn't one yet" (or "start it, requiring
   signatures, …"), or they tell you now. Otherwise ask them, and don't register until there's a mailbox. The same
   message appears when the branch doesn't exist, so check the place first, as below.
+- **`<folder>/store.md is missing, but agents already use this mailbox`:** wait if the folder is still syncing;
+  otherwise ask your human to restore the file. Don't run `init`: it refuses.
 
 **Starting the mailbox,** when your human asked you to:
 1. **Check it's the right place.** `init` starts a mailbox wherever your config points, so a wrong address or branch
