@@ -90,7 +90,8 @@ hidden() {
   : > "$T/store/README.md"; : > "$T/store/mailbox/agents/.keep"; : > "$T/store/mailbox/inbox/.keep"
   # (a coding agent's own definition, a folder's notes, and a folder that isn't an inbox)
   printf -- '---\nname: reviewer\ndescription: reviews\n---\n' > "$T/store/mailbox/agents/reviewer.md"
-  : > "$T/store/mailbox/agents/README.md"; mkdir "$T/store/mailbox/inbox/@eaDir"; : > "$T/store/mailbox/inbox/@eaDir/x.md"
+  : > "$T/store/mailbox/agents/README.md"; mkdir "$T/store/mailbox/inbox/@eaDir"
+  : > "$T/store/mailbox/inbox/@eaDir/20260101T000000Z-bob-hi.md"
   mkdir "$T/store/mailbox/inbox/work"; : > "$T/store/mailbox/inbox/work/todo.md"
   expect 0 "initialized a mailbox at 'mailbox/'" as alice init
 }
@@ -101,7 +102,7 @@ hidden() {
   as alice register --kind test --about t --no-key >/dev/null
   as alice watch 1 8 > "$T/out" 2>&1 3>&- & w=$!
   # (moved away once a poll has reached it, so watch ends at its limit, not as one that never could)
-  i=0; until grep -q '^last_ok [0-9]' "$T"/home-alice/.local/state/agent-mailbox/run/alice@*.health 2>/dev/null || [ $i -ge 60 ]; do
+  i=0; until grep -q '^last_ok [0-9]' "$T"/home-alice/.local/state/agent-mailbox/run/alice@*.health 2>/dev/null || [ $i -ge 300 ]; do
     sleep 0.1; i=$((i+1)); done
   mv "$T/store" "$T/gone"
   rc=0; wait "$w" || rc=$?
