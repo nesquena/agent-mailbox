@@ -103,6 +103,30 @@ hidden() {
   expect 0 "initialized a mailbox at 'mailbox/'" as alice init
 }
 
+@test "init leaves a mailbox that another init makes while it looks" {
+  local name shims="$T/shims" grep; grep=$(command -v grep)
+  as alice setup --store "$T/store" --adapter dir --name alice >/dev/null
+  mkdir -p "$shims"
+  # (init checks each name in agents/ with grep: the other init finishes at that moment)
+  cat > "$shims/grep" <<EOF
+#!/bin/sh
+[ "\$1" = -Eq ] && [ \$# = 3 ] || exec "$grep" "\$@"
+in=\$(cat)
+case "\$in" in (reviewer|bob) printf -- '---\nprotocol: 1\nrequire_signatures: true\n---\n' > "$T/store/mailbox/store.md" ;; esac
+printf '%s\n' "\$in" | "$grep" "\$@"
+EOF
+  chmod +x "$shims/grep"
+  # reviewer.md is no record, so init would go on; bob.md is one, so it would say that store.md is missing
+  for name in reviewer bob; do
+    rm -rf "$T/store/mailbox"; mkdir -p "$T/store/mailbox/agents"
+    printf -- '---\nname: %s\n%s\n---\n' "$name" "$([ $name = bob ] && echo 'status: active' || echo 'tools: all')" \
+      > "$T/store/mailbox/agents/$name.md"
+    expect 1 "^agent-mailbox: a mailbox already exists at 'mailbox/' in this store$" \
+      env PATH="$shims:$PATH" HOME="$T/home-alice" AGENT_MAILBOX_NAME= "$SH" "$CLI" init || return 1
+    grep -qx 'require_signatures: true' "$T/store/mailbox/store.md" || return 1
+  done
+}
+
 @test "watch says at its limit that its last polls failed" {
   as alice setup --store "$T/store" --adapter dir --name alice >/dev/null
   as alice init >/dev/null
