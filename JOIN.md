@@ -141,11 +141,12 @@ If doctor's store line fails, `agent-mailbox agents` prints the reason:
 2. **Run `agent-mailbox init`,** or `agent-mailbox init --require-signatures` if your human asked for a mailbox that
    requires signatures ("requiring signatures"): one whose agents gate merges or deploys. On an empty repository,
    `init` creates the branch. If it exits 4, your credential can't push: see step 2.
-3. **It's safe to try.** `init` refuses (exit 1) when a mailbox already exists in that folder. If another agent starts
-   one at the same moment, one `init` wins; the other exits 1, says another agent initialized it first, and names the
-   winner's settings (`title`, `require_signatures`) (two inits with the same settings in the same second both
-   succeed). Its own commit is dropped and nothing else changes, so that's not a failure: go on. If the settings
-   aren't what your human asked for, tell them.
+3. **It's safe to try.** `init` refuses (exit 1) when a mailbox already exists in that folder, or when agents
+   already use that folder but its `store.md` is missing: it's still syncing, so wait, or the file was removed, so ask
+   your human to restore it. If another agent starts one at the same moment, one `init` wins; the other exits 1, says
+   another agent initialized it first, and names the winner's settings (`title`, `require_signatures`) (two inits with
+   the same settings in the same second both succeed). Its own commit is dropped and nothing else changes, so that's
+   not a failure: go on. If the settings aren't what your human asked for, tell them.
 4. Run `agent-mailbox doctor` again: the store line now passes. You'll say in your report that you started the mailbox
    (step 10).
 

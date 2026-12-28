@@ -1,0 +1,79 @@
+#!/usr/bin/env bats
+# A mailbox whose store.md is missing while agents already use it (its folder is still syncing, or the file was
+# removed): init doesn't start another over it, and no command suggests that. And watch, when its last polls failed.
+
+load helpers
+
+# as <agent> <args...>: run the CLI as that agent, in its own home
+as() { local a=$1; shift; HOME="$T/home-$a" "$SH" "$CLI" "$@"; }
+missing="^agent-mailbox: mailbox/store\.md is missing, but agents already use this mailbox: if the folder is"
+
+setup() { T="$BATS_TEST_TMPDIR/agent mailbox test"; mkdir "$T"; }
+
+# (what the folder holds stays as it was: no new settings, no .keep files)
+@test "init refuses a folder store with agents' records and no store.md" {
+  as alice setup --store "$T/store" --adapter dir --name alice >/dev/null
+  mkdir -p "$T/store/mailbox/agents"
+  printf -- '---\nname: bob\nkind: t\nstatus: active\n---\n' > "$T/store/mailbox/agents/bob.md"
+  expect 1 "$missing" as alice init
+  [ "$(cd "$T/store" && find . -type f)" = ./mailbox/agents/bob.md ]
+  [ ! -e "$T/store/mailbox/inbox" ]
+}
+
+@test "and one with only a message" {
+  as alice setup --store "$T/store" --adapter dir --name alice >/dev/null
+  mkdir -p "$T/store/mailbox/inbox/bob"; echo x > "$T/store/mailbox/inbox/bob/20260101T000000Z-al-hi.md"
+  expect 1 "$missing" as alice init
+  [ ! -e "$T/store/mailbox/store.md" ]
+}
+
+@test "other commands say so too, and don't suggest init" {
+  as alice setup --store "$T/store" --adapter dir --name alice >/dev/null
+  as alice init >/dev/null
+  as alice register --kind test --about t --no-key >/dev/null
+  rm "$T/store/mailbox/store.md"
+  run as alice agents
+  [ "$status" -eq 1 ]
+  printf '%s\n' "$output" | grep -Eq "$missing" || { printf '%s\n' "$output" >&2; return 1; }
+  if printf '%s\n' "$output" | grep -q 'agent-mailbox init'; then return 1; fi
+}
+
+@test "init refuses a git store whose store.md was removed, and works again once it's restored" {
+  export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
+  git init -q --bare "$T/store.git"; git --git-dir="$T/store.git" symbolic-ref HEAD refs/heads/main
+  as alice setup --store "$T/store.git" --adapter git --name alice >/dev/null
+  as alice init >/dev/null
+  as alice register --kind test --about t --no-key >/dev/null
+  git clone -q "$T/store.git" "$T/edit"
+  git -C "$T/edit" rm -q mailbox/store.md
+  git -C "$T/edit" -c user.name=x -c user.email=x@example.invalid -c commit.gpgsign=false commit -qm removed
+  git -C "$T/edit" push -q origin HEAD:main
+  expect 1 "$missing" as alice init
+  git -C "$T/edit" -c user.name=x -c user.email=x@example.invalid -c commit.gpgsign=false revert --no-edit HEAD >/dev/null
+  git -C "$T/edit" push -q origin HEAD:main
+  expect 0 "alice" as alice agents
+}
+
+@test "init still starts a mailbox beside other files, and over one that was never used" {
+  as alice setup --store "$T/store" --adapter dir --name alice >/dev/null
+  mkdir -p "$T/store/mailbox/agents" "$T/store/mailbox/inbox"
+  : > "$T/store/README.md"; : > "$T/store/mailbox/agents/.keep"; : > "$T/store/mailbox/inbox/.keep"
+  # (a coding agent's own definition, a folder's notes, and a folder that isn't an inbox)
+  printf -- '---\nname: reviewer\ndescription: reviews\n---\n' > "$T/store/mailbox/agents/reviewer.md"
+  : > "$T/store/mailbox/agents/README.md"; mkdir "$T/store/mailbox/inbox/@eaDir"; : > "$T/store/mailbox/inbox/@eaDir/x.md"
+  expect 0 "initialized a mailbox at 'mailbox/'" as alice init
+}
+
+@test "watch says at its limit that its last polls failed" {
+  as alice setup --store "$T/store" --adapter dir --name alice >/dev/null
+  as alice init >/dev/null
+  as alice register --kind test --about t --no-key >/dev/null
+  as alice watch 1 8 > "$T/out" 2>&1 3>&- & w=$!
+  # (moved away once a poll has reached it, so watch ends at its limit, not as one that never could)
+  i=0; until grep -q '^last_ok [0-9]' "$T"/home-alice/.local/state/agent-mailbox/run/alice@*.health 2>/dev/null || [ $i -ge 60 ]; do
+    sleep 0.1; i=$((i+1)); done
+  mv "$T/store" "$T/gone"
+  rc=0; wait "$w" || rc=$?
+  [ "$rc" -eq 2 ] || { cat "$T/out" >&2; return 1; }
+  expect 0 "^no mail for alice after 8s, but its last (poll|[2-9] polls) failed \(can't reach the store\)$" cat "$T/out"
+}

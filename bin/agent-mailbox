@@ -712,8 +712,25 @@ load_adapter() {
 }
 need_store() {
   no_link "$M/store.md" read
-  [ -f "$M/store.md" ] || die "the store has no mailbox at '$ROOT/' yet (start one with 'agent-mailbox init', if that's what you were asked to do)"
+  [ -f "$M/store.md" ] || { no_settings; die "the store has no mailbox at '$ROOT/' yet (start one with 'agent-mailbox init', if that's what you were asked to do)"; }
   known_protocol; says_strict || :
+}
+# no_settings: called when there's no store.md: stop if an agent's record or a message is there all the same, or that
+# can't be told. Starting a mailbox over them would give it new settings, and drop require_signatures. (A record has its
+# own name and a status, so other .md files in a folder named agents/ don't count)
+no_settings() {
+  listable "$M/agents"; listable "$M/inbox"; ns_u=""
+  for ns_f in "$M/agents"/*.md; do
+    ns_n=${ns_f##*/}; ns_n=${ns_n%.md}; [ -f "$ns_f" ] && matches "$NAME_RE" "$ns_n" || continue
+    ns_s=$(field status "$ns_f" 2>/dev/null) || die "can't read $(rel "$ns_f")"
+    case "$(field name "$ns_f" 2>/dev/null)/$ns_s" in ("$ns_n/active"|"$ns_n/retired") ns_u=1; break ;; esac
+  done
+  [ -n "$ns_u" ] || for ns_f in "$M/inbox"/*/*.md; do
+    ns_n=${ns_f%/*}; [ -f "$ns_f" ] && matches "$NAME_RE" "${ns_n##*/}" && matches "$MSG_RE" "${ns_f##*/}" || continue
+    ns_u=1; break
+  done
+  [ -z "$ns_u" ] ||
+    die "$ROOT/store.md is missing, but agents already use this mailbox: if the folder is still syncing, wait for it; otherwise ask your human to restore store.md, which says whether the mailbox requires signatures"
 }
 # known_protocol: stop when store.md names a protocol this client doesn't speak (a store without store.md passes). An
 # adapter calls it before publishing what an earlier command left, so nothing goes out in a form the store has left behind
@@ -1468,6 +1485,7 @@ init)
   AD_CREATE=1; load_adapter; AD_CREATE=; ad_sync
   [ -f "$M/store.md" ] && die "a mailbox already exists at '$ROOT/' in this store"
   no_link "$M/agents/.keep"; no_link "$M/inbox/.keep"; no_link "$M/store.md"
+  no_settings
   had_m="" had_a="" had_i="" had_ak="" had_ik=""
   [ -d "$M" ] && had_m=1; [ -d "$M/agents" ] && had_a=1; [ -d "$M/inbox" ] && had_i=1
   [ -e "$M/agents/.keep" ] && had_ak=1; [ -e "$M/inbox/.keep" ] && had_ik=1
@@ -2069,7 +2087,9 @@ list)
   rt="$STATE/tmp.list.$$"; mkdir -p "$rt" || die "can't create $rt"
   rows=$(printf '%s\n' "$mail" | while IFS= read -r p; do [ -n "$p" ] || continue
     copy_in "$rt/m" "$(rel "$p")" cat -- "$p" ||
-      { ! there "$p" || die "can't read $(rel "$p") (consume it to list the rest)"; continue; }
+      { ! there "$p" ||
+          die "can't read $(rel "$p"): check its permissions or, in a synced folder, that it has downloaded (list with no options shows every name without opening the messages)"
+        continue; }
     picked "$rt/m" || continue
     if [ -z "$long" ]; then rel "$p"
     elif hdr_ok "$rt/m"; then s=$(field sent "$rt/m"); matches "$SENT_RE" "$s" || s="?"
@@ -2153,20 +2173,22 @@ read)
   # file swapped in the store meanwhile can't be shown under another's status; the filters are checked on that copy too
   rt="$STATE/tmp.read.$$"; mkdir -p "$rt" || die "can't create $rt"
   # (a sender's record it can't read stops read too, saying how to read the rest, as for a message it can't read. RH is
-  # set inside this $(...) only, so a stop after it, as no_mail's on your own record, says nothing of messages)
-  shown=$(RH=" (consume its message, or pass --except, to read the rest)"; printf '%s\n' "$ib" | while IFS= read -r p; do [ -n "$p" ] || continue
+  # set inside this $(...) only, so a stop after it, as no_mail's on your own record, says nothing of messages. It never
+  # suggests consuming a message that couldn't be read: it may be a hold, and only git keeps what was consumed)
+  shown=$(printf '%s\n' "$ib" | while IFS= read -r p; do [ -n "$p" ] || continue
     case " $except " in (*" ${p##*/} "*) continue ;; esac
     [ -z "$ids" ] || case " $ids " in (*" ${p##*/} "*) ;; (*) continue ;; esac
+    RH=" (pass --except ${p##*/} to read the rest)"
     # (a message consumed since it was listed is skipped, unless it was named, which stops read as one not in the inbox
     # does; one still there that can't be copied or read stops read, as does its .sig: neither is read as no mail, or
     # as unsigned. The filters are checked on the copy, before its .sig)
     copy_in "$rt/m" "$(rel "$p")" cat -- "$p" ||
-      { ! there "$p" || die "can't read $(rel "$p") (consume it, or pass --except, to read the rest)"
+      { ! there "$p" || die "can't read $(rel "$p"): check its permissions or, in a synced folder, that it has downloaded$RH"
         [ -z "$ids" ] || die "not in your inbox: ${p##*/} (consumed since read started)"; continue; }
     picked "$rt/m" || continue
     if [ -f "$p.sig" ] && [ ! -L "$p.sig" ]; then
       if ! copy_in "$rt/m.sig" "$(rel "$p.sig")" cat -- "$p.sig"; then
-        ! there "$p.sig" || die "can't read $(rel "$p.sig") (consume its message, or pass --except, to read the rest)"
+        ! there "$p.sig" || die "can't read $(rel "$p.sig"): check its permissions or, in a synced folder, that it has downloaded$RH"
         if ! there "$p"; then
           [ -z "$ids" ] || die "not in your inbox: ${p##*/} (consumed since read started)"; continue
         fi
@@ -2576,7 +2598,9 @@ EOF_OTHER
     [ -n "$mail" ] && { seen_mail; warn_other_sessions; echo "mail for $ME:"; printf '%s\n' "$mail" | clean; exit 0; }
   done
   [ "$polled" -eq 0 ] && [ "$fails" -gt 0 ] && die "watch: $fail_why ($fails tries in a row)"
-  warn_other_sessions; echo "no mail for $ME after ${max}s"; exit 2 ;;
+  warn_other_sessions
+  case $fails in (0) wf="" ;; (1) wf=", but its last poll failed ($fail_why)" ;; (*) wf=", but its last $fails polls failed ($fail_why)" ;; esac
+  echo "no mail for $ME after ${max}s$wf"; exit 2 ;;
 export)
   ex_dir="" days=7 wsec="" seen=""
   while [ $# -gt 0 ]; do
