@@ -81,7 +81,8 @@ plant_commit() {
   local p="$T/plant.$$.$RANDOM"
   git clone -q --branch main "$store" "$p"
   mkdir -p "$p/$root/inbox/bob"
-  printf 'body\n' > "$p/$root/inbox/bob/note-$RANDOM.txt"
+  # (named by the store's commit count, so each one adds a file: the same name again would leave nothing to commit)
+  printf 'body\n' > "$p/$root/inbox/bob/note-$(git -C "$p" rev-list --count HEAD).txt"
   git -C "$p" add -A
   GIT_AUTHOR_NAME="$who" GIT_AUTHOR_EMAIL="$ae" \
     GIT_COMMITTER_NAME="$cn" GIT_COMMITTER_EMAIL="$ce" \
