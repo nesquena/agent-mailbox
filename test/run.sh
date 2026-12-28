@@ -171,7 +171,7 @@ time_cap() { _tl=$1; shift; _to=$(mktemp "$W/.tc.XXXXXX") && _te=$(mktemp "$W/.t
   cat "$_to"; cat "$_te" >&2; rm -f "$_to" "$_te"
   if [ -f "$W/.time_cap.$_tc" ]; then rm -f "$W/.time_cap.$_tc"; echo "(timed out: stopped after ${_tl} s)" >&2; return 124; fi
   return "$_tr"; }
-# the whole run is bounded too (AGENT_MAILBOX_TEST_LIMIT seconds, 40 minutes by default; a full unsharded run can take 35-40 minutes on a macOS runner):
+# the whole run is bounded too (AGENT_MAILBOX_TEST_LIMIT seconds, 40 minutes by default; an unsharded run on a macOS runner takes longer, up to 90, so CI gives it 2 hours):
 # past that, a watchdog stops the run and everything it started, and the run fails, saying so. The last "==" line
 # printed names the section it was in
 TL=${AGENT_MAILBOX_TEST_LIMIT:-2400}
@@ -466,8 +466,8 @@ mkdir -p "$W/stub"; printf '%s\n' '#!/bin/sh' 'case "$1" in (--count) echo 2; ex
 # such as macOS provenance, billing that delay to b0; warming it keeps the [200, 1700] window below 1800 ms so dropping
 # even one of the two 1200 ms tests still fails, while still fitting a whole-second clock's 600 or 1600 ms)
 "$W/stub/bats" --count >/dev/null 2>&1
-{ sed -n '1,/^SUITE=\$\$$/p' "$0"; sed -n '/^sec_bats() {$/,/^}$/p' "$0"
-  echo 'PATH="$STUBDIR:$PATH"; BATS=1; W=$RUNW; TSEC=bats; times_mark; sec_bats'; } > "$W/batsstub.sh"
+{ sed -n '1,/^SUITE=\$\$$/p' "$0"; sed -n '/^run_bats() {$/,/^}$/p' "$0"
+  echo 'PATH="$STUBDIR:$PATH"; BATS=1; W=$RUNW; TSEC=bats; times_mark; run_bats "test/*.bats" x.bats'; } > "$W/batsstub.sh"
 _otd=${TMPDIR-unset}
 # (in a subshell each: under zsh's sh emulation, the assignments would outlive the call, exported to the run)
 for c in 0 1; do rm -f "$W/b$c.tsv"
@@ -13713,22 +13713,32 @@ fi
 }
 section claude-ai-package sec_claude_ai_package
 
-sec_bats() {
-echo "== bats-core: test/*.bats (shell: $SH)"
-if [ -z "$BATS" ]; then sk "test/*.bats (bats isn't installed; see CONTRIBUTING.md)"
-elif ! [ "$(bats --count "$ROOTDIR/test" 2>/dev/null)" -gt 0 ] 2>/dev/null; then no "test/*.bats (bats found no tests)"
+# run_bats <label> <file>...: runs those bats files, as one check
+run_bats() {
+_bl=$1; shift
+echo "== bats-core: $_bl (shell: $SH)"
+if [ -z "$BATS" ]; then sk "$_bl (bats isn't installed; see CONTRIBUTING.md)"
+elif ! [ "$(bats --count "$@" 2>/dev/null)" -gt 0 ] 2>/dev/null; then no "$_bl (bats found no tests)"
 elif [ -z "$TT" ]; then
-  if TEST_SHELL="$SH" bats "$ROOTDIR/test"; then ok "test/*.bats"; else no "test/*.bats (its failures are above)"; fi
+  if TEST_SHELL="$SH" bats "$@"; then ok "$_bl"; else no "$_bl (its failures are above)"; fi
 else
   # (with TEST_TIMES: streamed as it runs, so a test that hangs still shows; each test's own time, from --timing, goes
   # in the file, and the bats line itself gets the rest: bats' own startup, the files' setup_file, and each test's own
   # overhead outside its timed body)
-  { TEST_SHELL="$SH" bats -F tap --timing "$ROOTDIR/test" 2>&1; echo $? > "$W/bats.rc"; } | tee "$W/bats.out"
+  { TEST_SHELL="$SH" bats -F tap --timing "$@" 2>&1; echo $? > "$W/bats.rc"; } | tee "$W/bats.out"
   _br=$(cat "$W/bats.rc" 2>/dev/null); _bt=$(bats_times "$TSEC" < "$W/bats.out")
   [ -z "$_bt" ] || printf '%s\n' "$_bt" >> "$TT"
   _tlast=$((_tlast + $(printf '%s\n' "$_bt" | awk -F '\t' '{ s += $1 } END { print s + 0 }')))
-  if [ "$_br" = 0 ]; then ok "test/*.bats"; else no "test/*.bats (its failures are above)"; fi
+  if [ "$_br" = 0 ]; then ok "$_bl"; else no "$_bl (its failures are above)"; fi
 fi
+}
+# (the slowest file by far has a section of its own, so that another shard can run it)
+sec_bats_unpublished() { run_bats test/unpublished.bats "$ROOTDIR/test/unpublished.bats"; }
+section bats-unpublished sec_bats_unpublished
+# (every other file, found by name, so a new one is run without being listed here)
+sec_bats() {
+set --; for _bf in "$ROOTDIR"/test/*.bats; do case $_bf in (*/unpublished.bats) ;; (*) set -- "$@" "$_bf" ;; esac; done
+run_bats "test/*.bats but unpublished.bats" "$@"
 }
 section bats sec_bats
 

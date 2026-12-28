@@ -40,4 +40,5 @@ dir-read-consistency 8
 dir-watch-reads 12
 dir-unreadable 14
 claude-ai-package 8
-bats 710
+bats-unpublished 171
+bats 774
