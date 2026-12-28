@@ -171,9 +171,9 @@ time_cap() { _tl=$1; shift; _to=$(mktemp "$W/.tc.XXXXXX") && _te=$(mktemp "$W/.t
   cat "$_to"; cat "$_te" >&2; rm -f "$_to" "$_te"
   if [ -f "$W/.time_cap.$_tc" ]; then rm -f "$W/.time_cap.$_tc"; echo "(timed out: stopped after ${_tl} s)" >&2; return 124; fi
   return "$_tr"; }
-# the whole run is bounded too (AGENT_MAILBOX_TEST_LIMIT seconds, 40 minutes by default; an unsharded run on a macOS runner takes longer, up to 90, so CI gives it 2 hours):
-# past that, a watchdog stops the run and everything it started, and the run fails, saying so. The last "==" line
-# printed names the section it was in
+# the whole run is bounded too (AGENT_MAILBOX_TEST_LIMIT seconds, 40 minutes by default; an unsharded run on a macOS
+# runner takes longer, up to 90, so CI gives it 2 hours): past that, a watchdog stops the run and everything it
+# started, and the run fails, saying so. The last "==" line printed names the section it was in
 TL=${AGENT_MAILBOX_TEST_LIMIT:-2400}
 case $TL in ''|*[!0-9]*) echo "FAIL AGENT_MAILBOX_TEST_LIMIT must be a number of seconds, not '$TL'"; exit 1 ;; esac
 # (each trap first ignores further signals, so a second one can't cut the exit trap's cleanup short)
@@ -554,6 +554,12 @@ sed 's/^section bats sec_bats$/section bats sec_bats; sec_bats() { :; }/' "$0" >
 out=$(TMPDIR="$W/guard/tmp" time_cap 60 "$SH" "$W/guard/test/hollow.sh" --only bats 2>&1); rc=$?
 [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "FAIL section bats ran no checks" &&
   ok "a section that runs no checks fails the run" || no "a section that ran no checks passed (exit $rc)" "$out"
+# the bats sections run every test file between them, each once (a file left out would never run, and nothing else says)
+want=$(for f in "$ROOTDIR"/test/*.bats; do echo "${f##*/}"; done | sort)
+got=$( run_bats() { shift; for f in "$@"; do echo "${f##*/}"; done; }
+  for s in $(printf '%s' "$SECTIONS" | awk '$1 ~ /^bats/ { print $2 }'); do "$s"; done | sort)
+[ "$got" = "$want" ] && ok "the bats sections run every bats file, each once" ||
+  no "the bats sections don't run every bats file once" "they run:$NL$got${NL}the files:$NL$want"
 # an adapter this tree doesn't have, on the command line, stops the run, saying so in the usage's terms
 out=$(TMPDIR="$W/guard/tmp" time_cap 60 "$SH" "$0" foo --list 2>&1); rc=$?
 [ "$rc" = 64 ] && printf '%s\n' "$out" | grep -q "^test/run.sh: no adapter 'foo' here (adapters/foo.sh); usage: test/run.sh " &&

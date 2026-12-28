@@ -18,9 +18,10 @@ the most care.
   with exit 124, or `BATS_TEST_TIMEOUT` (120 s by default; bats-core 1.13 or later stops the processes under `run`
   too) in bats. `time_cap` stops the command and everything it started; something that escapes it (its parent gone) is
   stopped at the run's end only when its command line names the run's folder. The whole run stops itself, failing,
-  after `AGENT_MAILBOX_TEST_LIMIT` seconds (40 minutes by default; a full unsharded run can take 35-40 minutes on a macOS runner, so raise the limit if needed). The run is
-  always ended: TERM first (exit 124, with a FAIL line), then KILL a few seconds later if it's still there (exit 137,
-  with no line of its own; its folder is removed). A hang then costs one failed check, never an unattended wait.
+  after `AGENT_MAILBOX_TEST_LIMIT` seconds (40 minutes by default; a full unsharded run can take 90 minutes on a macOS
+  runner, so raise the limit there). The run is always ended: TERM first (exit 124, with a FAIL line), then KILL a few
+  seconds later if it's still there (exit 137, with no line of its own; its folder is removed). A hang then costs one
+  failed check, never an unattended wait.
 - **No personal data.** Commits made by the CLI carry the agent's mailbox name, never a person's name or email.
   Keep examples generic (`alice`, `bob`, `acme`).
 - **Changelog fragments.** A pull request with a user-visible change adds `changes/<PR number>.md` (once the PR has
@@ -37,7 +38,8 @@ sh test/run.sh --shard 2/4             # shard 2 of 4, as CI runs it
 ```
 The suite needs git. Its signature tests need `ssh-keygen`, and are skipped without it. Tests are moving, a section at a
 time, from `test/run.sh` to bats-core files under `test/` (bats-core 1.4 or later, which runs on bash 3.2 and later:
-`brew install bats-core`, or your package manager's `bats`). `test/run.sh` runs them last, and skips them without bats.
+`brew install bats-core`, or your package manager's `bats`). `test/run.sh` runs them last, and skips them without bats:
+section `bats-unpublished` runs `unpublished.bats`, the slowest, and section `bats` every other file.
 To run them alone, `bats test/`, or `TEST_SHELL=dash bats test/` for the CLI under dash: the test files are bash, and
 the CLI they drive runs under `TEST_SHELL` (default `sh`). A new test goes in a `.bats` file; its shared setup is in
 `test/helpers.bash`.

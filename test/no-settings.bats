@@ -98,16 +98,18 @@ hidden() {
   # (a coding agent's own definition, a folder's notes, and a folder that isn't an inbox)
   printf -- '---\nname: reviewer\ndescription: reviews\n---\n' > "$T/store/mailbox/agents/reviewer.md"
   : > "$T/store/mailbox/agents/README.md"; mkdir "$T/store/mailbox/inbox/@eaDir"
+  # (and a copy of a record under another file name)
+  printf -- '---\nname: bob\nstatus: active\n---\n' > "$T/store/mailbox/agents/bob-copy.md"
   : > "$T/store/mailbox/inbox/@eaDir/20260101T000000Z-bob-hi.md"
   mkdir "$T/store/mailbox/inbox/work"; : > "$T/store/mailbox/inbox/work/todo.md"
   expect 0 "initialized a mailbox at 'mailbox/'" as alice init
 }
 
-@test "init leaves a mailbox that another init makes while it looks" {
+@test "init leaves a mailbox that another init makes while it looks, and other commands go on in it" {
   local name shims="$T/shims" grep; grep=$(command -v grep)
   as alice setup --store "$T/store" --adapter dir --name alice >/dev/null
   mkdir -p "$shims"
-  # (init checks each name in agents/ with grep: the other init finishes at that moment)
+  # (each name in agents/ is checked with grep: the other init finishes at that moment)
   cat > "$shims/grep" <<EOF
 #!/bin/sh
 [ "\$1" = -Eq ] && [ \$# = 3 ] || exec "$grep" "\$@"
@@ -124,6 +126,9 @@ EOF
     expect 1 "^agent-mailbox: a mailbox already exists at 'mailbox/' in this store$" \
       env PATH="$shims:$PATH" HOME="$T/home-alice" AGENT_MAILBOX_NAME= "$SH" "$CLI" init || return 1
     grep -qx 'require_signatures: true' "$T/store/mailbox/store.md" || return 1
+    rm "$T/store/mailbox/store.md"
+    expect 0 "" env PATH="$shims:$PATH" HOME="$T/home-alice" AGENT_MAILBOX_NAME= "$SH" "$CLI" agents || return 1
+    [ -f "$T/store/mailbox/store.md" ] || return 1
   done
 }
 
