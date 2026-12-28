@@ -237,7 +237,7 @@ unreadable() { local f=$1; shift
 @test "a message that can't be read stops list --long, saying so, rather than showing it as ?" {
   unreadable 20200101T000022Z-alice-review.md list --long
   [ "$status" -eq 1 ] && ! printf '%s\n' "$output" | grep -q ' from ' || { printf 'exit %s\n%s\n' "$status" "$output" >&2; return 1; }
-  expect 0 "^agent-mailbox: can't read mailbox/inbox/bob/20200101T000022Z-alice-review\.md \(consume it to list the rest\)$" printf '%s\n' "$output"
+  expect 0 "^agent-mailbox: can't read mailbox/inbox/bob/20200101T000022Z-alice-review\.md: check its permissions or, in a synced folder, that it has downloaded \(list with no options shows every name" printf '%s\n' "$output"
 }
 
 @test "and a filtered list, rather than leaving it out" {
@@ -249,7 +249,13 @@ unreadable() { local f=$1; shift
 @test "and a filtered read, as it stops a plain read" {
   unreadable 20200101T000022Z-alice-review.md read --from carol
   [ "$status" -eq 1 ] || { printf 'exit %s\n%s\n' "$status" "$output" >&2; return 1; }
-  expect 0 "^agent-mailbox: can't read mailbox/inbox/bob/20200101T000022Z-alice-review\.md \(consume it, or pass --except" printf '%s\n' "$output"
+  expect 0 "^agent-mailbox: can't read mailbox/inbox/bob/20200101T000022Z-alice-review\.md: check its permissions or, in a synced folder, that it has downloaded \(add --except 20200101T000022Z-alice-review\.md to read the rest\)$" printf '%s\n' "$output"
+}
+
+@test "and read of just that message, which has no rest to read" {
+  unreadable 20200101T000022Z-alice-review.md read 20200101T000022Z-alice-review.md
+  [ "$status" -eq 1 ] || { printf 'exit %s\n%s\n' "$status" "$output" >&2; return 1; }
+  expect 0 "alice-review\.md: check its permissions or, in a synced folder, that it has downloaded$" printf '%s\n' "$output"
 }
 
 @test "plain list doesn't read messages, so it still lists one it can't read" {

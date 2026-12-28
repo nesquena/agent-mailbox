@@ -5482,9 +5482,9 @@ if [ -n "$PP" ] && [ -n "$fh" ] && [ ! -f "$PP/pm1" ]; then chmod a-w "$PP"
       no "holds read a signature it couldn't read as none, or didn't say why (exit $rc)" "$out"
     chmod 644 "$IB/$fh.sig"; chmod 000 "$IB/$f"
     expect "and a message that can't be read stops read, saying how to read the rest" 1 \
-      "^agent-mailbox: can't read mailbox/inbox/pm2/$f \(consume it, or pass --except, to read the rest\)" as pm2 read
+      "^agent-mailbox: can't read mailbox/inbox/pm2/$f: check its permissions or, in a synced folder, that it has downloaded \(add --except $f to read the rest\)\$" as pm2 read
     chmod 644 "$IB/$f"; chmod 000 "$IB/$f.sig"
-    expect "and so does its signature" 1 "^agent-mailbox: can't read mailbox/inbox/pm2/$f\.sig \(consume its message" as pm2 read
+    expect "and so does its signature" 1 "^agent-mailbox: can't read mailbox/inbox/pm2/$f\.sig: check its permissions .*downloaded \(add --except $f to read the rest\)\$" as pm2 read
   fi
   chmod 644 "$IB/$fh.sig" "$IB/$f" "$IB/$f.sig"
   # an inbox folder that's there and can't be listed stops list, read, sent and a retiring update, saying so: before,
@@ -8271,8 +8271,8 @@ expect "verify refuses a mailbox with an unclosed store.md" 1 "store\.md has no 
 expect "trust <name> refuses a mailbox with an unclosed store.md" 1 "store\.md has no valid protocol version" as hp2 trust hp1
 expect "trust --relax still works on an unclosed store.md" 0 "only while its store\.md requires signatures" as hp2 trust --relax
 rm -f "$T/pstore/mailbox/store.md"
-expect "verify refuses a store with no store.md" 1 "the store has no mailbox" as hp2 verify "$pmsg"
-expect "trust <name> refuses a store with no store.md" 1 "the store has no mailbox" as hp2 trust hp1
+expect "verify refuses a store with no store.md" 1 "mailbox/store\.md is missing, but agents already use" as hp2 verify "$pmsg"
+expect "trust <name> refuses a store with no store.md" 1 "mailbox/store\.md is missing, but agents already use" as hp2 trust hp1
 expect "trust --relax still works when store.md is absent" 0 "only while its store\.md requires signatures" as hp2 trust --relax
 cp "$T/pstore.md.orig" "$T/pstore/mailbox/store.md"
 # CR inside a header line makes hdr_ok fail across verify, read, list --long, reply, picked, and holds; CR in body is still allowed
@@ -12760,7 +12760,7 @@ if can_shim_sleep; then
   wait_mark "$wj" "$T/m4"
   mv "$T/store/mailbox/store.md" "$T/store.md.away"
   wait "$wj"
-  [ -f "$T/m4" ] && grep -qx 'exit 2' "$T/w4.out" && grep -q '^no mail for dw2 after 3s$' "$T/w4.out" &&
+  [ -f "$T/m4" ] && grep -qx 'exit 2' "$T/w4.out" && grep -Eq '^no mail for dw2 after 3s, but its last (poll|[23] polls) failed ' "$T/w4.out" &&
     ok "watch whose initial poll and check succeeded still exits 2 when store.md disappears before the first tick" ||
     no "watch after a successful initial check didn't exit 2 at max" "$(cat "$T/w4.out")"
 else sk "watch whose initial poll and check succeeded still exits 2 when store.md disappears before the first tick ($SHIM_SLEEP_WHY)"; fi
@@ -12883,7 +12883,7 @@ else
   # a sender's record that can't be read stops read, saying how to read the rest
   chmod 000 "$A/ua.md"
   expect "read with a sender's record that can't be read stops, saying how to read the rest" 1 \
-    "^agent-mailbox: can't read mailbox/agents/ua\.md, ua's record \(consume its message, or pass --except, to read the rest\)" as ub read
+    "^agent-mailbox: can't read mailbox/agents/ua\.md, ua's record \(add --except $(ls "$I/ub" | grep -- '-ua-.*\.md$' | head -n 1) to read the rest\)\$" as ub read
   chmod 644 "$A/ua.md"
   # a sender's key pin that can't be read can't say it's the same key: the key reads changed, with a warning that says why
   pin_ua=$(ls "$W/home-ub/.local/state/agent-mailbox/pins/"*/ua 2>/dev/null | head -n 1)

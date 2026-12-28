@@ -54,7 +54,7 @@ protocol() { edit_store store.md "s/^protocol: .*/protocol: $1/" "protocol $1"; 
   [ "$(git --git-dir="$T/s.git" rev-parse main)" = "$before" ]
 }
 
-@test "a missing store.md passes the protocol check and need_store reports the missing mailbox" {
+@test "a missing store.md passes the protocol check and need_store reports the missing file" {
   local e="$T/edit"
   git clone -q "$T/s.git" "$e"
   git -C "$e" rm -q mailbox/store.md
@@ -62,7 +62,7 @@ protocol() { edit_store store.md "s/^protocol: .*/protocol: $1/" "protocol $1"; 
   git -C "$e" push -q origin HEAD:main
   run as al agents
   [ "$status" -eq 1 ] || { printf 'exit %s\n%s\n' "$status" "$output" >&2; return 1; }
-  printf '%s\n' "$output" | grep -q "the store has no mailbox at 'mailbox/' yet"
+  printf '%s\n' "$output" | grep -q "mailbox/store\.md is missing, but agents already use this mailbox"
   if printf '%s\n' "$output" | grep -Eq "can't read mailbox/store\.md|no valid protocol"; then
     printf 'unexpected protocol error:\n%s\n' "$output" >&2; return 1
   fi
