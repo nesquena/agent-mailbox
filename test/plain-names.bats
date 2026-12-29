@@ -84,3 +84,25 @@ plant() {
   git add -A -f; git -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -qm x --no-verify; git push -q origin HEAD:main
   expect 5 "skipped 1 file in mailbox/inbox/gil .*ann-t\?x\.md" as gil holds pr-1 --version 2
 }
+
+# (as with a protocol this client doesn't speak: mail left by an earlier command waits)
+@test "a git store with such a value gets nothing an earlier command left" {
+  git init -q --bare "$T/r.git"
+  HOME="$T/home-gil" "$SH" "$CLI" setup --store "$T/r.git" --name gil >/dev/null
+  as gil init >/dev/null 2>&1; as gil register --kind t --about t --no-key >/dev/null 2>&1
+  printf 'hi\n' > "$T/body.md"
+  # a push the store refuses leaves the mail in gil's copy
+  printf '#!/bin/sh\nexit 1\n' > "$T/r.git/hooks/pre-receive"; chmod +x "$T/r.git/hooks/pre-receive"
+  run as gil send gil late "$T/body.md"; [ "$status" = 4 ]
+  rm "$T/r.git/hooks/pre-receive"
+  git clone -q "$T/r.git" "$T/w" 2>/dev/null; cd "$T/w"; git checkout -q main 2>/dev/null || :
+  sed 's/^require_signatures: false$/require_signatures: True/' mailbox/store.md > s.tmp; mv s.tmp mailbox/store.md
+  git -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -qam x --no-verify; git push -q origin HEAD:main
+  local tip; tip=$(git rev-parse HEAD)
+  expect 1 "must be exactly true or false .*, not 'True'" as gil list
+  [ "$(git --git-dir="$T/r.git" rev-parse main)" = "$tip" ]
+  # corrected, it goes out
+  sed 's/^require_signatures: True$/require_signatures: false/' mailbox/store.md > s.tmp; mv s.tmp mailbox/store.md
+  git -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -qam y --no-verify; git push -q origin HEAD:main
+  expect 0 "gil-late\.md" as gil list
+}

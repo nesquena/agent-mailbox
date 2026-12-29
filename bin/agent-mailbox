@@ -734,13 +734,22 @@ no_settings() {
   [ -z "$ns_u" ] || [ -f "$M/store.md" ] ||
     die "$ROOT/store.md is missing, but agents already use this mailbox: if the folder is still syncing, wait for it; otherwise ask your human to restore store.md, which says whether the mailbox requires signatures"
 }
-# known_protocol: stop when store.md names a protocol this client doesn't speak (a store without store.md passes). An
-# adapter calls it before publishing what an earlier command left, so nothing goes out in a form the store has left behind
+# known_protocol: stop when store.md names a protocol this client doesn't speak, or has a require_signatures value that's
+# neither true nor false (a store without store.md passes). An adapter calls it before publishing what an earlier command left, so nothing goes out in a form the store has left behind
 known_protocol() {
   no_link "$M/store.md" read; [ -f "$M/store.md" ] || return 0
   v=$(field protocol "$M/store.md" 2>/dev/null) || die "can't read $(rel "$M/store.md")"
   case "$v" in ''|0*|*[!0-9]*) die "store.md has no valid protocol version" ;; esac
   [ "$v" -le "$PROTOCOL" ] || die "this mailbox uses protocol $v; this client speaks $PROTOCOL (upgrade agent-mailbox)"
+  sig_setting
+}
+# sig_setting: sets rs_v to store.md's require_signatures and a line "." (the "." alone when there's no such line, which
+# means false). Another value, such as True or yes, stops the command: read as false, it would turn signatures off
+# without a word
+sig_setting() {
+  rs_v=$(field require_signatures "$M/store.md" all 2>/dev/null && echo .) || die "can't read $(rel "$M/store.md")"
+  case "$rs_v" in ("true$NL."|"false$NL."|.) return 0 ;; esac
+  die "store.md's require_signatures must be exactly true or false (no quotes, capitals, or spaces around it), not '$(printf '%s\n' "${rs_v%"$NL."}" | clean "$CAP")': ask your human to correct $ROOT/store.md"
 }
 # a store seen requiring signatures stays strict for this reader (pinned like a key), so an edit to store.md can't
 # turn signatures off; `trust --relax` lifts the pin after checking with the store's owner.
@@ -748,11 +757,7 @@ known_protocol() {
 # command that opens the store has seen it, whether or not it goes on to ask require_sigs
 says_strict() {
   pin="$STATE/pins/$STORE_ID/.strict"
-  # (the "." tells no such line, which reads as false, from one with no value)
-  rs_v=$(field require_signatures "$M/store.md" all 2>/dev/null && echo .) || die "can't read $(rel "$M/store.md")"
-  # (another value, such as True or yes, stops the command: read as false, it would turn signatures off without a word)
-  case "$rs_v" in ("true$NL.") ;; ("false$NL."|.) return 1 ;;
-    (*) die "store.md's require_signatures must be exactly true or false (no quotes, capitals, or spaces around it), not '$(printf '%s\n' "${rs_v%"$NL."}" | clean "$CAP")': ask your human to correct $ROOT/store.md" ;; esac
+  sig_setting; [ "$rs_v" = "true$NL." ] || return 1
   # (made in a subshell: a failed redirection on : ends dash, where it should say why)
   [ -n "$NO_PIN" ] || [ -f "$pin" ] || { mkdir -p "$STATE/pins/$STORE_ID" 2>/dev/null && ( : > "$pin" ) 2>/dev/null; } ||
     die "can't record that this store requires signatures ($pin): check that the state folder can be written and searched"
