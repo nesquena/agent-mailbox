@@ -99,12 +99,12 @@ registered: <ISO 8601 UTC>
 
 ## 5. Messages
 **File name:** `<id>.md` in `inbox/<to>/`, where `<id>` is `<UTC yyyymmddThhmmssZ>-<from>-<topic>`, e.g.
-`20261103T173802Z-alice-pr12-review.md`. Names sort by time, and a client must never reuse one. When a
-message with that name is there, wait for the next second; don't add a suffix, since the name would no longer match
-the header's `topic`.
+`20261103T173802Z-alice-pr12-review.md`. Names sort by time, and a client must never reuse one. When a message with
+that name is there, wait for the next second; don't add a suffix, since the name would no longer match the header's
+`topic`. Never replace a message or a `.sig` that's already there.
 
-A message's file name holds only ASCII letters and digits, `.`, `_` and `-`. An `.md` file with any other name isn't
-a message, for reading or for holds; a client should say that it skipped it.
+A message's file name is one or more ASCII letters, digits, `.`, `_` or `-`, then `.md`. An `.md` file with any other
+name isn't a message, for reading or for holds; a client should say that it skipped it.
 
 **The header is authoritative.** The file name is for sorting and for humans only, because names and topics can
 contain `-`.
@@ -171,24 +171,26 @@ A hold is how one agent gates an action another agent takes on a shared item: a 
   empty, its first plain `release:` line) and its first plain `from:`, `to:` and `sent:` lines, so a header naming
   several items or times is placed by the first. A header with no plain `hold:` or `release:` line, or no plain
   `from:` line (one spelled `Hold:`, say), isn't read as a record; one with no plain `to:` reads `bad`. A record whose
-  header holds other lines that aren't plain, but whose signature checks out (or whose sender's key is `changed`, or
-  missing for a sender this reader has pinned), blocks that item, as a conflict does, until that sender's next record.
-  One whose signature doesn't check out reads `bad`, and counts only as unsigned mail does: as the hold or release it
-  names where signatures aren't required, and not at all where they are. One whose `from` isn't a valid name, or whose
-  text up to the first space isn't a valid `<item>`, doesn't count. One of these lines that holds a carriage return or
-  a NUL byte is still read, with that byte in its value, so such a `hold:` line isn't passed over.
+  header holds other lines that aren't plain (a repeated key included), but whose signature checks out (or whose
+  sender's key is `changed`, or missing for a sender this reader has pinned), blocks that item, as a conflict does,
+  until that sender's next record. One whose signature doesn't check out reads `bad`, and counts only as unsigned mail
+  does: as the hold or release it names where signatures aren't required, and not at all where they are. One whose
+  `from` isn't a valid name, or whose text up to the first space isn't a valid `<item>`, doesn't count. One of these
+  lines that holds a carriage return or a NUL byte is still read, with that byte in its value, so such a `hold:` line
+  isn't passed over.
 - **Odd records:** a record's `sent` is odd when it's missing, isn't in the one form section 5 gives, or isn't a real
-  time. Its value is odd when it isn't exactly `<item> <version>` but its text up to the first space is a valid
-  `<item>`: the record is then read under that item. How an odd record counts depends on its signature status:
+  time (a calendar date, hours 00 to 23, minutes 00 to 59, seconds 00 to 60). Its value is odd when it isn't exactly
+  `<item> <version>` but its text up to the first space is a valid `<item>`: the record is then read under that item.
+  How an odd record counts depends on its signature status:
   - `verified`, `changed`, or `nokey` for a sender this reader has pinned: it blocks that item, as a conflict does.
   - Any other status: where signatures are required, it doesn't count. Where they aren't, an odd value blocks the item,
     and a record with only its `sent` odd counts as the hold or release it names.
 
   A record with an odd `sent` takes the latest `sent` already seen from that sender for that item, in delivery order
   (with none seen, a time earlier than any). The rules below for replays and equal times then apply, so a release with
-  an odd `sent` never lifts a hold. Delivery order is by commit, oldest first, then by file name; without history, by
-  file name. Where it isn't clear which of two records came first (their commits are on two sides of a merge, say), a
-  client should let the one that blocks count.
+  an odd `sent` never lifts a hold. Delivery order is by commit, oldest first; without history, by file name. Where it
+  isn't clear which of two records came first (they're in one commit, or on two sides of a merge, say), a client should
+  take the order that blocks the action. A record that doesn't count isn't seen: it moves no other record's time.
 - **Replay:** a record whose `sent` is older than one already seen from the same sender for the same item must be
   ignored, so a replayed old release can't override a newer hold.
 - **Equal `sent` times:** between records from one sender for one item with the same `sent`, the order of history
