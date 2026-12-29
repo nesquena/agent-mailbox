@@ -24,8 +24,8 @@ during a leftover publish still exits 130 instead of 4). It can call these CLI f
 stderr and exit 1), `warn` (print a warning to stderr), `clean` (a stdin-to-stdout filter that spells out control
 characters; its optional argument is a sed script such as `"$CAP"`, not text), `field <key> <file>` (read a header field
 from a mailbox file), `known_protocol` (stop when `store.md` names a protocol this client doesn't speak, has a damaged
-protocol line, or has a `require_signatures` that's neither `true` nor `false`; a store without `store.md` passes), `matches <ere> <text>` (test whether a single-line string matches an
-extended regular expression), `phys <dir>` (print a directory's canonical physical path), `session_id_read` (print the
+protocol line, or has a `require_signatures` that's neither `true` nor `false`; a store without `store.md` passes),
+`matches <ere> <text>` (test whether a single-line string matches an extended regular expression), `phys <dir>` (print a directory's canonical physical path), `session_id_read` (print the
 16-hex session id of this state folder for this store and name, if the folder has one, writing nothing),
 `session_id_ensure` (the same, creating the folder's random id first when there is none), and `word <text>` (shell-quote
 a value for printing in a command). When sourced, it sets `AD_HISTORY`: `full` when `ad_history` lists every version of
