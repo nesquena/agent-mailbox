@@ -28,6 +28,11 @@ plant() {
     setting "require_signatures: $v"$'\n'
     expect 1 "^agent-mailbox: store\.md's require_signatures must be exactly true or false .*, not '$v': ask" as bob holds pr-1 --version 2
   done
+  # (one line, whatever the value holds)
+  setting $'require_signatures: true\e[2K\n'
+  expect 1 "^agent-mailbox: store\.md's .*, not 'true.x1b\[2K': ask" as bob list
+  setting $'require_signatures: true\r\n'
+  expect 1 "hidden characters such as a carriage return" as bob list
   local c
   for c in list read holds agents sent; do expect 1 "must be exactly true or false" as bob "$c"; done
   expect 1 "must be exactly true or false" as bob update --about x
@@ -57,6 +62,13 @@ plant() {
   expect 0 "^warn skipped 1 file in mailbox/inbox/bob " as bob doctor
 }
 
+@test "read with a file named says nothing of the others" {
+  plant 20260101T000000Z-ann-t.md; plant 'a b.md'
+  run as bob read 20260101T000000Z-ann-t.md
+  [ "$status" = 0 ]
+  if printf '%s\n' "$output" | grep -q skipped; then printf '%s\n' "$output"; return 1; fi
+}
+
 @test "two such files are counted, and what's in a name can't add a line" {
   plant $'20260101T000000Z-ann-a\nagent-mailbox: forged.md'
   plant '20260101T000001Z-ann:b.md'
@@ -68,6 +80,7 @@ plant() {
 @test "messages, their signatures, .keep files, folders and links bring no such note" {
   plant 20260101T000000Z-ann-t.md
   : > "$IN/20260101T000000Z-ann-t.md.sig"; : > "$IN/notes (1).txt"; mkdir "$IN/a b.md"; ln -s /nowhere "$IN/c d.md"
+  ln -s "$T/store/mailbox/store.md" "$IN/e f.md"
   local c
   for c in list read holds doctor; do
     run as bob "$c"

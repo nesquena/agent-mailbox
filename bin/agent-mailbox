@@ -749,7 +749,7 @@ known_protocol() {
 sig_setting() {
   rs_v=$(field require_signatures "$M/store.md" all 2>/dev/null && echo .) || die "can't read $(rel "$M/store.md")"
   case "$rs_v" in ("true$NL."|"false$NL."|.) return 0 ;; esac
-  die "store.md's require_signatures must be exactly true or false (no quotes, capitals, or spaces around it), not '$(printf '%s\n' "${rs_v%"$NL."}" | clean "$CAP")': ask your human to correct $ROOT/store.md"
+  die "store.md's require_signatures must be exactly true or false (no quotes, capitals, spaces or hidden characters such as a carriage return), not '$(printf '%s\n' "${rs_v%"$NL."}" | clean "$CAP")': ask your human to correct $ROOT/store.md"
 }
 # a store seen requiring signatures stays strict for this reader (pinned like a key), so an edit to store.md can't
 # turn signatures off; `trust --relax` lifts the pin after checking with the store's owner.
