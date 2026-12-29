@@ -846,8 +846,13 @@ mailbox/inbox/bob/20200101T000017Z-alice-y2000.md to bob age old stale"
   mkdir -p "$T/proj"; echo "PROJECT ONLY" > "$T/proj/notes.md"
   tamper 'echo x > "mailbox/inbox/alice/x
 notes.md"'
-  # (each gives its normal answer too, naming alice's other mail: one that failed at once would list nothing either)
+  # (each gives its normal answer too, naming alice's other mail: one that failed at once would list nothing either; and
+  # one line saying what it skipped, with a ? for the line break)
   for c in read list; do out=$(in_dir "$T/proj" as alice $c 2>&1); rc=$?
+    [ "$(printf '%s\n' "$out" | grep -c '^agent-mailbox: skipped 1 file in .*: x?notes\.md\. ')" = 1 ] &&
+      ok "$c names a file whose name has a line break in it, on one line" ||
+      no "$c doesn't name the file it skipped" "$out"
+    out=$(printf '%s\n' "$out" | grep -v '^agent-mailbox: skipped 1 file in ')
     case $out in (*"PROJECT ONLY"*|*notes.md*) no "$c lists a file outside the inbox" "$out" ;;
       (*) [ "$rc" = 0 ] && printf '%s\n' "$out" | grep -q 'mailbox/inbox/alice/[0-9]' && ok "$c skips a file name with a line break in it" ||
             no "$c with a file name with a line break in its inbox didn't list the rest (exit $rc)" "$out" ;; esac; done
