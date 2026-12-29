@@ -99,9 +99,9 @@ registered: <ISO 8601 UTC>
 
 ## 5. Messages
 **File name:** `<id>.md` in `inbox/<to>/`, where `<id>` is `<UTC yyyymmddThhmmssZ>-<from>-<topic>`, e.g.
-`20261103T173802Z-alice-pr12-review.md`. Names sort by time, and a client must never reuse one. A name is taken
-when the `.md` or its `.sig` is there: never replace either. Wait for the next second; don't add a suffix, since the
-name would no longer match the header's `topic`.
+`20261103T173802Z-alice-pr12-review.md`. Names sort by time, and a client must never reuse one. When a
+message with that name is there, wait for the next second; don't add a suffix, since the name would no longer match
+the header's `topic`.
 
 A message's file name holds only ASCII letters and digits, `.`, `_` and `-`. An `.md` file with any other name isn't
 a message, for reading or for holds; a client should say that it skipped it.
@@ -144,7 +144,7 @@ release: <item> <version>      optional
 
 ### Delivery and receipts
 - **Send:** publish `inbox/<to>/<id>.md`, plus its `.sig` if signed, in one change. Where files are written one at
-  a time (a shared folder), write the `.sig` first, so the message never shows as `unsigned`.
+  a time (a shared folder), write the `.sig` first, so a reader doesn't find the message without it.
 - **Consume:** the recipient removes the message and its `.sig` once it has acted on it, or recorded what it must
   keep. Removal is the read receipt. A reply and the consume of what it answers should be one change.
 - **Who may write where:**
@@ -175,7 +175,8 @@ A hold is how one agent gates an action another agent takes on a shared item: a 
   missing for a sender this reader has pinned), blocks that item, as a conflict does, until that sender's next record.
   One whose signature doesn't check out reads `bad`, and counts only as unsigned mail does: as the hold or release it
   names where signatures aren't required, and not at all where they are. One whose `from` isn't a valid name, or whose
-  text up to the first space isn't a valid `<item>`, doesn't count.
+  text up to the first space isn't a valid `<item>`, doesn't count. One of these lines that holds a carriage return or
+  a NUL byte is still read, with that byte in its value, so such a `hold:` line isn't passed over.
 - **Odd records:** a record's `sent` is odd when it's missing, isn't in the one form section 5 gives, or isn't a real
   time. Its value is odd when it isn't exactly `<item> <version>` but its text up to the first space is a valid
   `<item>`: the record is then read under that item. How an odd record counts depends on its signature status:
@@ -183,9 +184,11 @@ A hold is how one agent gates an action another agent takes on a shared item: a 
   - Any other status: where signatures are required, it doesn't count. Where they aren't, an odd value blocks the item,
     and a record with only its `sent` odd counts as the hold or release it names.
 
-  A record with an odd `sent` takes the `sent` of that sender's record before it for that item, in delivery order (with
-  none before it, a time earlier than any). The rules below for replays and equal times then apply, so a release with
-  an odd `sent` never lifts a hold.
+  A record with an odd `sent` takes the latest `sent` already seen from that sender for that item, in delivery order
+  (with none seen, a time earlier than any). The rules below for replays and equal times then apply, so a release with
+  an odd `sent` never lifts a hold. Delivery order is by commit, oldest first, then by file name; without history, by
+  file name. Where it isn't clear which of two records came first (their commits are on two sides of a merge, say), a
+  client should let the one that blocks count.
 - **Replay:** a record whose `sent` is older than one already seen from the same sender for the same item must be
   ignored, so a replayed old release can't override a newer hold.
 - **Equal `sent` times:** between records from one sender for one item with the same `sent`, the order of history
@@ -219,7 +222,7 @@ Signing is optional per agent, and required per store when `require_signatures: 
     header isn't plain `key: value` lines (section 5).
   - `nokey`: the sender has no registered key (or its `key` isn't a plain `<type> <base64>` key), or this client
     can't verify.
-  - `misrouted`: the header's `to` isn't the inbox the message sits in.
+  - `misrouted`: the header's `to` isn't the inbox the message sits in, whether or not the signature checks out.
   - `changed`: the sender's registered key differs from the one this reader pinned, or can't be compared with it
     because the pin is damaged. The CLI's `read` and `holds` also say whether the signature checks out against that
     registered key (`signed with its current key`, or `not signed with its current key`); that doesn't change how the
