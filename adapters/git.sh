@@ -1147,8 +1147,8 @@ ad_ro_sync() {
 # adds or updates only <msg>.md.sig also lists <msg>.md at that commit when it exists there. A pattern (git
 # log -G, an extended regex, searching every file as plain text) narrows only the added versions, whose whole content
 # is in the diff; a rewritten version is always listed, since its diff shows only the lines that changed. A commit comes
-# after its parents, whatever their dates (--topo-order), and one that adds a version again lists it again, since a
-# record with no usable time counts from its place in this order. A merge lists only what no earlier row has (the same
+# after its parents, whatever their dates (--date-order: only commits on separate branches go by date), and one that
+# adds a version again lists it again, since a record with no usable time counts from its place in this order. A merge lists only what no earlier row has (the same
 # path, content and signature, the <path>.sig at that commit), so merges can't multiply the work, and no copy of a file
 # under another signature can stand in for it; the CLI checks every listed file. A history it can't
 # read in full (a failed fetch, which also means the store can't be reached, or a failed git log), is reported as the
@@ -1166,7 +1166,7 @@ ad_history() {
   fi
   AD_ROWS=$({ if [ -n "${2:-}" ]; then ad_git -c log.diffMerges=separate log --full-history -m --no-renames --diff-filter=A --raw --no-abbrev \
       --format='C %H' --text --no-textconv "-G$2" "$tip" -- "$1/" 2>/dev/null || echo '!'; fi | sed 's/^/G /'
-    ad_git -c log.diffMerges=separate log --reverse --topo-order --full-history -m --no-renames --diff-filter=AMT --raw --no-abbrev \
+    ad_git -c log.diffMerges=separate log --reverse --date-order --full-history -m --no-renames --diff-filter=AMT --raw --no-abbrev \
       --format='C %H %P' "$tip" -- "$1/" 2>/dev/null || echo '!'; } |
     awk -v g="${2:+1}" -v bl="${AD_BLOBS:-}" '
       function flush(  j, b, k) {

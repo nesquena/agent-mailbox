@@ -269,3 +269,33 @@ at() {
   at 18 merge -q --no-edit "$main"; git -C "$W" push -q origin HEAD:main
   expect 0 "o/r#30 released by bob at v2" as alice holds "o/r#30" --version v2
 }
+
+@test "a hold and a release on two branches count by date, whichever branch is merged into the other" {
+  [ -z "$NO_SSH_Y" ] || skip "ssh-keygen -Y is required (OpenSSH 8.1+)"
+  local base side n=40 way
+  for way in release hold; do
+    n=$((n + 1)); base=$(git -C "$W" rev-parse HEAD)
+    rec "20260401T190000Z-bob-$n.md" 2026-04-01T19:00:00Z release "o/r#$n v1"
+    at 19 add -A; at 19 commit -q -m release; side=$(git -C "$W" rev-parse HEAD)
+    at 20 checkout -q --detach "$base"
+    rec "20260401T200000Z-bob-$n.md" none hold "o/r#$n v2"
+    at 20 add -A; at 20 commit -q -m hold
+    [ "$way" = hold ] || { base=$side side=$(git -C "$W" rev-parse HEAD); at 21 checkout -q --detach "$base"; }
+    at 21 merge -q --no-edit "$side"; git -C "$W" push -q origin HEAD:main
+    expect 5 "o/r#$n has a record from bob whose sent: time doesn't parse" as alice holds "o/r#$n" --version v1
+  done
+}
+
+@test "a message added again counts at the commit that adds its signature" {
+  [ -z "$NO_SSH_Y" ] || skip "ssh-keygen -Y is required (OpenSSH 8.1+)"
+  local f="$W/mailbox/inbox/alice/20260401T220000Z-bob-t.md"
+  rec "${f##*/}" none hold "o/r#50 v2"; cp "$f" "$T/again"; cp "$f.sig" "$T/again.sig"
+  at 22 add -A; at 22 commit -q -m hold
+  rec 20260401T221000Z-bob-t.md 2026-04-01T22:10:00Z release "o/r#50 v1"
+  at 22 add -A; at 22 commit -q -m release; git -C "$W" push -q origin HEAD:main
+  expect 0 "o/r#50 released by bob at v1" as alice holds "o/r#50" --version v1
+  at 22 rm -q "$f" "$f.sig"; at 22 commit -q -m removed
+  cp "$T/again" "$f"; at 22 add -A; at 22 commit -q -m again
+  cp "$T/again.sig" "$f.sig"; at 22 add -A; at 22 commit -q -m "its signature"; git -C "$W" push -q origin HEAD:main
+  expect 5 "o/r#50 has a record from bob whose sent: time doesn't parse" as alice holds "o/r#50" --version v1
+}
