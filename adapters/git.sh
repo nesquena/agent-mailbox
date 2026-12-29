@@ -1146,14 +1146,15 @@ ad_ro_sync() {
 # --no-renames counts a renamed file as added; A, M and T count added, rewritten and retyped files, and a commit that
 # adds or updates only <msg>.md.sig also lists <msg>.md at that commit when it exists there. A pattern (git
 # log -G, an extended regex, searching every file as plain text) narrows only the added versions, whose whole content
-# is in the diff; a rewritten version is always listed, since its diff shows only the lines that changed. A commit comes
-# after its parents, whatever their dates (--date-order: only commits on separate branches go by date), and one that
-# adds a version again lists it again, since a record with no usable time counts from its place in this order. A merge lists only what no earlier row has (the same
-# path, content and signature, the <path>.sig at that commit), so merges can't multiply the work, and no copy of a file
-# under another signature can stand in for it; the CLI checks every listed file. A history it can't
-# read in full (a failed fetch, which also means the store can't be reached, or a failed git log), is reported as the
-# single row "! !", never as fewer rows: holds stops
-# on it rather than decide from part of the history. A gitlink isn't a file, so it's never listed.
+# is in the diff; a rewritten version is always listed, since its diff shows only the lines that changed. A commit
+# comes after its parents, whatever their dates (--date-order; commits on separate branches have no order of their
+# own, and come in the one git gives them by date), and one that adds a version again lists it again, since a record
+# with no usable time counts from its place in this order. A merge lists only what no earlier row has (the same path,
+# content and signature, the <path>.sig at that commit), so merges can't multiply the work, and no copy of a file
+# under another signature can stand in for it; the CLI checks every listed file. A history it can't read in full (a
+# failed fetch, which also means the store can't be reached, or a failed git log), is reported as the single row
+# "! !", never as fewer rows: holds stops on it rather than decide from part of the history. A gitlink isn't a file,
+# so it's never listed.
 ad_history() {
   # a fetch of its own proves the store is reachable, and the walk reads what it fetched (never a stale HEAD). It
   # fetches into a ref of its own, as ad_peek does, so the clone's tracking ref still says where the clone last synced:

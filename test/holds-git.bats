@@ -203,7 +203,7 @@ rec() {
 at() {
   local d="2026-04-01T$1:00:00Z"; shift
   GIT_AUTHOR_DATE=$d GIT_COMMITTER_DATE=$d git -C "$W" -c user.name=tester -c user.email=tester@example.invalid \
-    -c commit.gpgsign=false -c core.hooksPath=/dev/null "$@"
+    -c commit.gpgsign=false -c core.hooksPath=/dev/null -c merge.ff=true "$@"
 }
 
 @test "a hold with no sent time counts from its commit's place in history, whatever the commit dates" {
@@ -289,13 +289,20 @@ at() {
 @test "a message added again counts at the commit that adds its signature" {
   [ -z "$NO_SSH_Y" ] || skip "ssh-keygen -Y is required (OpenSSH 8.1+)"
   local f="$W/mailbox/inbox/alice/20260401T220000Z-bob-t.md"
+  local hold main
   rec "${f##*/}" none hold "o/r#50 v2"; cp "$f" "$T/again"; cp "$f.sig" "$T/again.sig"
-  at 22 add -A; at 22 commit -q -m hold
+  at 22 add -A; at 22 commit -q -m hold; hold=$(git -C "$W" rev-parse HEAD)
   rec 20260401T221000Z-bob-t.md 2026-04-01T22:10:00Z release "o/r#50 v1"
   at 22 add -A; at 22 commit -q -m release; git -C "$W" push -q origin HEAD:main
   expect 0 "o/r#50 released by bob at v1" as alice holds "o/r#50" --version v1
   at 22 rm -q "$f" "$f.sig"; at 22 commit -q -m removed
   cp "$T/again" "$f"; at 22 add -A; at 22 commit -q -m again
   cp "$T/again.sig" "$f.sig"; at 22 add -A; at 22 commit -q -m "its signature"; git -C "$W" push -q origin HEAD:main
+  expect 5 "o/r#50 has a record from bob whose sent: time doesn't parse" as alice holds "o/r#50" --version v1
+
+  # and after a merge of a branch that starts at the hold
+  main=$(git -C "$W" rev-parse HEAD)
+  at 23 checkout -q --detach "$hold"; at 23 commit -q --allow-empty -m side; hold=$(git -C "$W" rev-parse HEAD)
+  at 23 checkout -q --detach "$main"; at 23 merge -q --no-edit "$hold"; git -C "$W" push -q origin HEAD:main
   expect 5 "o/r#50 has a record from bob whose sent: time doesn't parse" as alice holds "o/r#50" --version v1
 }
