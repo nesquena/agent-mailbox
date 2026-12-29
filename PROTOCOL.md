@@ -166,9 +166,9 @@ A hold is how one agent gates an action another agent takes on a shared item: a 
   may proceed only if there is at least one record for the item, and every sender's latest is a `release` naming the
   version about to be acted on. With no record, nothing has been released.
 - **Reading history (git):** a record is read from each commit on the branch that adds or changes the message or its
-  `.sig`, both sides of a merge included, with the message and the `.sig` as they were in that commit. The same
-  content and signature at the same path again may be read once, where it first appears. When the full, latest history
-  can't be read, that's an error, never fewer records.
+  `.sig`, both sides of a merge included, with the message and the `.sig` as they were in that commit. A commit that
+  adds the same content and signature at the same path again counts again, at its own place; a merge may leave out
+  what was already read. When the full, latest history can't be read, that's an error, never fewer records.
 - **Reading a record:** a hold or release is read by its first plain `hold:` line (or, when there's none or it's
   empty, its first plain `release:` line) and its first plain `from:`, `to:` and `sent:` lines, so a header naming
   several items or times is placed by the first. A header with no plain `hold:` or `release:` line, or no plain
@@ -190,9 +190,10 @@ A hold is how one agent gates an action another agent takes on a shared item: a 
 
   A record with an odd `sent` takes the latest `sent` already seen from that sender for that item, in delivery order
   (with none seen, a time earlier than any). The rules below for replays and equal times then apply, so a release with
-  an odd `sent` never lifts a hold. Delivery order is by commit, oldest first; without history, by file name. Where it
-  isn't clear which of two records came first (they're in one commit, or on two sides of a merge, say), a client should
-  take the order that blocks the action. A record that doesn't count isn't seen: it moves no other record's time.
+  an odd `sent` never lifts a hold. Delivery order is by commit, a commit after its parents whatever their dates;
+  without history, by file name. Where it isn't clear which of two records came first (they're in one commit, or on
+  two sides of a merge, say), a client should take the order that blocks the action. A record that doesn't count isn't
+  seen: it moves no other record's time.
 - **Replay:** a record whose `sent` is older than one already seen from the same sender for the same item must be
   ignored, so a replayed old release can't override a newer hold.
 - **Equal `sent` times:** between records from one sender for one item with the same `sent`, the order of history

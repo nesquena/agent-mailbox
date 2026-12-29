@@ -1146,12 +1146,15 @@ ad_ro_sync() {
 # --no-renames counts a renamed file as added; A, M and T count added, rewritten and retyped files, and a commit that
 # adds or updates only <msg>.md.sig also lists <msg>.md at that commit when it exists there. A pattern (git
 # log -G, an extended regex, searching every file as plain text) narrows only the added versions, whose whole content
-# is in the diff; a rewritten version is always listed, since its diff shows only the lines that changed. Rows are
-# unique per path, content and signature (the <path>.sig at that commit), so merges can't multiply the work and no
-# copy of a file under another signature can stand in for it; the CLI checks every listed file. A history it can't
-# read in full (a failed fetch, which also means the store can't be reached, or a failed git log), is reported as the
-# single row "! !", never as fewer rows: holds stops
-# on it rather than decide from part of the history. A gitlink isn't a file, so it's never listed.
+# is in the diff; a rewritten version is always listed, since its diff shows only the lines that changed. A commit
+# comes after its parents, whatever their dates (--date-order; commits on separate branches have no order of their
+# own, and come in the one git gives them by date), and one that adds a version again lists it again, since a record
+# with no usable time counts from its place in this order. A merge lists only what no earlier row has (the same path,
+# content and signature, the <path>.sig at that commit), so merges can't multiply the work, and no copy of a file
+# under another signature can stand in for it; the CLI checks every listed file. A history it can't read in full (a
+# failed fetch, which also means the store can't be reached, or a failed git log), is reported as the single row
+# "! !", never as fewer rows: holds stops on it rather than decide from part of the history. A gitlink isn't a file,
+# so it's never listed.
 ad_history() {
   # a fetch of its own proves the store is reachable, and the walk reads what it fetched (never a stale HEAD). It
   # fetches into a ref of its own, as ad_peek does, so the clone's tracking ref still says where the clone last synced:
@@ -1164,23 +1167,23 @@ ad_history() {
   fi
   AD_ROWS=$({ if [ -n "${2:-}" ]; then ad_git -c log.diffMerges=separate log --full-history -m --no-renames --diff-filter=A --raw --no-abbrev \
       --format='C %H' --text --no-textconv "-G$2" "$tip" -- "$1/" 2>/dev/null || echo '!'; fi | sed 's/^/G /'
-    ad_git -c log.diffMerges=separate log --reverse --full-history -m --no-renames --diff-filter=AMT --raw --no-abbrev \
-      --format='C %H' "$tip" -- "$1/" 2>/dev/null || echo '!'; } |
+    ad_git -c log.diffMerges=separate log --reverse --date-order --full-history -m --no-renames --diff-filter=AMT --raw --no-abbrev \
+      --format='C %H %P' "$tip" -- "$1/" 2>/dev/null || echo '!'; } |
     awk -v g="${2:+1}" -v bl="${AD_BLOBS:-}" '
       function flush(  j, b, k) {
-        for (j = 1; j <= ns; j++) { b = sigp[j]; if (!(b in ct) && !seen[c " " b]++) print c "\t" b "\t?" }
+        for (j = 1; j <= ns; j++) { b = sigp[j]; if (!(b in ct) && !seen[c " " b]++) print c "\t" b "\t?\t" mg }
         ns = 0; for (k in ct) delete ct[k]
       }
       $1 == "!" || ($1 == "G" && $2 == "!") { print "!"; next }
       $1 == "G" { if ($2 == "C") c = $3; else if ($2 ~ /^:/) { i = index($0, "\t"); m[c " " substr($0, i + 1)] = 1 }; next }
-      $1 == "C" && NF == 2 { flush(); c = $2; next }
+      $1 == "C" { flush(); c = $2; mg = NF > 3; next }
       /^:/ { i = index($0, "\t"); p = substr($0, i + 1); split(substr($0, 1, i - 1), f, " ")
              if (f[2] == "160000") next
              ct[p] = 1
              if (bl && f[2] !~ /^100/) next
              if (p ~ /\.md\.sig$/) { sigp[++ns] = substr(p, 1, length(p) - 4); next }
              if (g && f[5] == "A" && !((c " " p) in m)) next
-             if (!seen[c " " p]++) print c "\t" p "\t" f[4] }
+             if (!seen[c " " p]++) print c "\t" p "\t" f[4] "\t" mg }
       END { flush() }')
   [ -n "$AD_ROWS" ] || return 0
   # every row starts with a commit id, so a row starting with "!" is a failure marker: report it, and nothing else
@@ -1196,11 +1199,11 @@ ad_history() {
       !s { if ($0 == "=") s = 1; else r[++m] = $0; next }
       pending { pending = 0; if (f[3] == "") next
                 b = ($0 ~ /^blob [0-9a-f]+$/) ? substr($0, 6) : "-"
-                if (bl || !seen[f[2] "\t" f[3] "\t" b]++) emit(); next }
+                if (!seen[f[2] "\t" f[3] "\t" b]++ || bl || !f[4]) emit(); next }
       { split(r[++n], f, "\t")
         if (f[3] == "?") { f[3] = ($0 ~ /^blob [0-9a-f]+$/) ? substr($0, 6) : ""; pending = 1; next }
         b = ($0 ~ /^blob [0-9a-f]+$/) ? substr($0, 6) : "-"
-        if (bl || !seen[f[2] "\t" f[3] "\t" b]++) emit() }
+        if (!seen[f[2] "\t" f[3] "\t" b]++ || bl || !f[4]) emit() }
       END { if (pending) { print "! !"; exit }
             while (n < m) { split(r[++n], f, "\t"); if (f[3] == "?" || bl) { print "! !"; exit }; print f[1], f[2] } }'
   [ -z "${AD_BLOBS:-}" ] || { ad_git ls-tree -r "$tip" -- "$1/" 2>/dev/null || echo '!'; } | awk -F'\t' '
