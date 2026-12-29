@@ -99,11 +99,12 @@ registered: <ISO 8601 UTC>
 
 ## 5. Messages
 **File name:** `<id>.md` in `inbox/<to>/`, where `<id>` is `<UTC yyyymmddThhmmssZ>-<from>-<topic>`, e.g.
-`20261103T173802Z-alice-pr12-review.md`. Names sort by time, and a client must never reuse one. If the name is taken,
-wait for the next second; don't add a suffix, since the name would no longer match the header's `topic`.
+`20261103T173802Z-alice-pr12-review.md`. Names sort by time, and a client must never reuse one. A name is taken
+when the `.md` or its `.sig` is there: never replace either. Wait for the next second; don't add a suffix, since the
+name would no longer match the header's `topic`.
 
-A message's file name holds only letters, digits, `.`, `_` and `-`. An `.md` file with any other name isn't a message,
-for reading or for holds; a client should say that it skipped it.
+A message's file name holds only ASCII letters and digits, `.`, `_` and `-`. An `.md` file with any other name isn't
+a message, for reading or for holds; a client should say that it skipped it.
 
 **The header is authoritative.** The file name is for sorting and for humans only, because names and topics can
 contain `-`.
@@ -163,39 +164,45 @@ A hold is how one agent gates an action another agent takes on a shared item: a 
   may proceed only if there is at least one record for the item, and every sender's latest is a `release` naming the
   version about to be acted on. With no record, nothing has been released.
 - **Reading history (git):** a record is read from each commit on the branch that adds or changes the message or its
-  `.sig`, both sides of a merge included, with the message and the `.sig` as they were in that commit. When the full,
-  latest history can't be read, that's an error, never fewer records.
-- **Reading a record:** a hold or release is read by its first plain `hold:` line (or, without one, its first plain
-  `release:` line) and its first plain `from:`, `to:` and `sent:` lines, so a header naming several items or times is
-  placed by the first. A header with no plain `hold:` or `release:` line, or no plain `from:` line (one spelled `Hold:`,
-  say), isn't read as a record; one with no plain `to:` reads `bad`. A record whose header holds other lines that aren't
-  plain, but whose signature checks out (or whose sender's key is `changed`, or missing for a sender this reader has
-  pinned), blocks that item, as a conflict does, until that sender's next record. One whose signature doesn't check out
-  reads `bad`, and counts only as unsigned mail does: as the hold or release it names where signatures aren't required,
-  and not at all where they are. A record whose `sent` is missing or isn't in the one form section 5 gives, or whose
-  value isn't exactly `<item> <version>` but whose text up to the first space is a valid `<item>`, is placed under that
-  item in delivery order. If its signature checks out (or the sender's key is `changed` or missing, as above), it blocks
-  that item until that sender's next record with a later `sent`. If not, neither kind counts where signatures are
-  required; where they aren't, one whose value isn't `<item> <version>` blocks the same way, and one with only its
-  `sent` wrong counts as the hold or release it names. A record whose `from` isn't a valid name, or whose text up to
-  the first space isn't a valid `<item>`, doesn't count.
+  `.sig`, both sides of a merge included, with the message and the `.sig` as they were in that commit. The same
+  content and signature at the same path again may be read once, where it first appears. When the full, latest history
+  can't be read, that's an error, never fewer records.
+- **Reading a record:** a hold or release is read by its first plain `hold:` line (or, when there's none or it's
+  empty, its first plain `release:` line) and its first plain `from:`, `to:` and `sent:` lines, so a header naming
+  several items or times is placed by the first. A header with no plain `hold:` or `release:` line, or no plain
+  `from:` line (one spelled `Hold:`, say), isn't read as a record; one with no plain `to:` reads `bad`. A record whose
+  header holds other lines that aren't plain, but whose signature checks out (or whose sender's key is `changed`, or
+  missing for a sender this reader has pinned), blocks that item, as a conflict does, until that sender's next record.
+  One whose signature doesn't check out reads `bad`, and counts only as unsigned mail does: as the hold or release it
+  names where signatures aren't required, and not at all where they are. One whose `from` isn't a valid name, or whose
+  text up to the first space isn't a valid `<item>`, doesn't count.
+- **Odd records:** a record's `sent` is odd when it's missing, isn't in the one form section 5 gives, or isn't a real
+  time. Its value is odd when it isn't exactly `<item> <version>` but its text up to the first space is a valid
+  `<item>`: the record is then read under that item. How an odd record counts depends on its signature status:
+  - `verified`, `changed`, or `nokey` for a sender this reader has pinned: it blocks that item, as a conflict does.
+  - Any other status: where signatures are required, it doesn't count. Where they aren't, an odd value blocks the item,
+    and a record with only its `sent` odd counts as the hold or release it names.
+
+  A record with an odd `sent` takes the `sent` of that sender's record before it for that item, in delivery order (with
+  none before it, a time earlier than any). The rules below for replays and equal times then apply, so a release with
+  an odd `sent` never lifts a hold.
 - **Replay:** a record whose `sent` is older than one already seen from the same sender for the same item must be
   ignored, so a replayed old release can't override a newer hold.
 - **Equal `sent` times:** between records from one sender for one item with the same `sent`, the order of history
   (under a store writer's control) mustn't decide. A hold counts over a release. Two releases from one sender with
   the same `sent` and different versions conflict, and a conflict blocks like a hold until a later record from that
-  sender.
+  sender. A record that blocks counts over a release too.
 - **Strict stores:** where signatures are required, only `verified` records count, with two exceptions that fail
   closed: a hold whose sender's key is `changed`, or missing (`nokey`) for a sender whose key this reader has pinned,
-  still holds, since a registry edit mustn't open the gate; and a record whose header isn't plain (section 5) but
-  whose signature checks out, the same way, blocks. Until the reader accepts a changed key, the first brings back
-  every hold the sender ever sent, even one it has since released (its releases read `changed` too, and are dropped).
-  Once the reader accepts it, mail signed with the old key, holds included, no longer counts, so before accepting a
-  changed key, the reader should ask the sender to re-send every hold it still means, on any item, and to say which,
-  and wait until each of those has arrived signed with the sender's current key, since accepting the key applies to
-  all of the sender's mail at once, for every agent that shares the reader's key pins (a re-sent hold reads `changed`
-  until the reader accepts the key, and still holds). A reader that has seen a store require signatures keeps treating
-  it as strict, even if `store.md` later says otherwise, until its human decides to stop.
+  still holds, since a registry edit mustn't open the gate; and a record that's odd (above), or whose header isn't
+  plain (section 5), but whose signature checks out, the same way, blocks. Until the reader accepts a changed key, the
+  first brings back every hold the sender ever sent, even one it has since released (its releases read `changed` too,
+  and are dropped). Once the reader accepts it, mail signed with the old key, holds included, no longer counts, so
+  before accepting a changed key, the reader should ask the sender to re-send every hold it still means, on any item,
+  and to say which, and wait until each of those has arrived signed with the sender's current key, since accepting the
+  key applies to all of the sender's mail at once, for every agent that shares the reader's key pins (a re-sent hold
+  reads `changed` until the reader accepts the key, and still holds). A reader that has seen a store require
+  signatures keeps treating it as strict, even if `store.md` later says otherwise, until its human decides to stop.
 
 ## 6. Signatures
 Signing is optional per agent, and required per store when `require_signatures: true`.
