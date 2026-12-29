@@ -188,3 +188,84 @@ EOF
 
   expect 5 "o/r#3 is held by bob" as alice holds "o/r#3" --version v1
 }
+
+# rec <file> <sent, or none> <hold|release> <record>: a message from bob to alice, signed, in $W
+rec() {
+  local f="$W/mailbox/inbox/alice/$1"
+  mkdir -p "${f%/*}"
+  { printf -- '---\nprotocol: 1\nfrom: bob\nto: alice\ntopic: t\n'
+    [ "$2" = none ] || printf 'sent: %s\n' "$2"
+    printf '%s: %s\n---\n\nx\n' "$3" "$4"; } > "$f"
+  sign_file "$BOB_KEY" "$f"
+}
+
+# at <hour> <git command...>: git in $W, any commit it makes dated that hour
+at() {
+  local d="2026-04-01T$1:00:00Z"; shift
+  GIT_AUTHOR_DATE=$d GIT_COMMITTER_DATE=$d git -C "$W" -c user.name=tester -c user.email=tester@example.invalid \
+    -c commit.gpgsign=false -c core.hooksPath=/dev/null "$@"
+}
+
+@test "a hold with no sent time counts from its commit's place in history, whatever the commit dates" {
+  [ -z "$NO_SSH_Y" ] || skip "ssh-keygen -Y is required (OpenSSH 8.1+)"
+  local rel
+  rec 20260401T100000Z-bob-t.md 2026-04-01T10:00:00Z release "o/r#10 v1"
+  at 10 add -A; at 10 commit -q -m release; rel=$(git -C "$W" rev-parse HEAD)
+  # the hold's commit follows the release's, and is dated before it
+  rec 20260401T110000Z-bob-t.md none hold "o/r#10 v2"
+  at 09 add -A; at 09 commit -q -m hold
+  git -C "$W" push -q origin HEAD:main
+  expect 5 "o/r#10 has a record from bob whose sent: time doesn't parse" as alice holds "o/r#10" --version v1
+
+  # a merge of a branch that starts at the release changes nothing
+  at 12 checkout -q -b side "$rel"; at 12 commit -q --allow-empty -m side
+  at 13 checkout -q -; at 13 merge -q --no-edit side; at 13 branch -q -D side
+  git -C "$W" push -q origin HEAD:main
+  expect 5 "o/r#10 has a record from bob whose sent: time doesn't parse" as alice holds "o/r#10" --version v1
+
+  # a later release still clears it
+  rec 20260401T140000Z-bob-t.md 2026-04-01T14:00:00Z release "o/r#10 v2"
+  at 14 add -A; at 14 commit -q -m release2; git -C "$W" push -q origin HEAD:main
+  expect 0 "o/r#10 released by bob at v2" as alice holds "o/r#10" --version v2
+}
+
+@test "a message added again on another branch counts at each commit that adds it" {
+  [ -z "$NO_SSH_Y" ] || skip "ssh-keygen -Y is required (OpenSSH 8.1+)"
+  local base main n=20 way with m f
+  # with: the messages the other branch adds, in order (1: the hold, 0: the release); way: which side
+  # of the merge is its first parent
+  for with in "1" "1 0"; do for way in ours theirs; do
+    n=$((n + 1))
+    base=$(git -C "$W" rev-parse HEAD)
+    rec "20260401T100000Z-bob-$n.md" 2026-04-01T10:00:00Z release "o/r#$n v1"
+    at 10 add -A; at 10 commit -q -m release
+    rec "20260401T110000Z-bob-$n.md" none hold "o/r#$n v2"
+    at 11 add -A; at 11 commit -q -m hold
+    main=$(git -C "$W" rev-parse HEAD)
+    at 08 checkout -q -b side "$base"
+    for m in $with; do
+      f=mailbox/inbox/alice/20260401T1${m}0000Z-bob-$n.md
+      at 08 checkout -q "$main" -- "$f" "$f.sig"; at 08 commit -q -m "add $f"
+    done
+    case $way in
+      (ours) at 12 checkout -q --detach "$main"; at 12 merge -q --no-edit side ;;
+      (theirs) at 12 checkout -q --detach side; at 12 merge -q --no-edit "$main" ;;
+    esac
+    at 12 branch -q -D side
+    git -C "$W" push -q origin HEAD:main
+    expect 5 "o/r#$n has a record from bob whose sent: time doesn't parse" as alice holds "o/r#$n" --version v1
+  done; done
+}
+
+@test "a merge that brings a hold's file to an older branch doesn't bring back a hold released since" {
+  [ -z "$NO_SSH_Y" ] || skip "ssh-keygen -Y is required (OpenSSH 8.1+)"
+  local base; base=$(git -C "$W" rev-parse HEAD)
+  rec 20260401T150000Z-bob-t.md none hold "o/r#30 v1"
+  at 15 add -A; at 15 commit -q -m hold
+  rec 20260401T160000Z-bob-t.md 2026-04-01T16:00:00Z release "o/r#30 v2"
+  at 16 add -A; at 16 commit -q -m release
+  local main; main=$(git -C "$W" rev-parse HEAD)
+  at 17 checkout -q --detach "$base"; at 17 commit -q --allow-empty -m side
+  at 18 merge -q --no-edit "$main"; git -C "$W" push -q origin HEAD:main
+  expect 0 "o/r#30 released by bob at v2" as alice holds "o/r#30" --version v2
+}
