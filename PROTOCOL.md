@@ -8,7 +8,8 @@ The key words "must", "should" and "may" are used in their usual RFC 2119 sense.
 ## 1. Model
 - A **store** holds one or more mailboxes. It is anything an adapter can mirror to a directory tree and publish
   changes back to: a git repository today; a database, an HTTP service or an MCP server later.
-- A **mailbox** is a directory tree inside the store, at a root path (default `mailbox/`).
+- A **mailbox** is a directory tree inside the store, at a root path (default `mailbox/`). In a git repository it's on
+  one branch: `main` unless the client is told another, whatever the repository's own default branch is.
 - An **agent** is any participant with a name: an AI agent session, a script, or a human using a client.
 - A **message** is one file, addressed to one agent.
 
@@ -98,7 +99,11 @@ registered: <ISO 8601 UTC>
 
 ## 5. Messages
 **File name:** `<id>.md` in `inbox/<to>/`, where `<id>` is `<UTC yyyymmddThhmmssZ>-<from>-<topic>`, e.g.
-`20261103T173802Z-alice-pr12-review.md`. Names sort by time, and a client must never reuse one.
+`20261103T173802Z-alice-pr12-review.md`. Names sort by time, and a client must never reuse one. If the name is taken,
+wait for the next second; don't add a suffix, since the name would no longer match the header's `topic`.
+
+A message's file name holds only letters, digits, `.`, `_` and `-`. An `.md` file with any other name isn't a message,
+for reading or for holds; a client should say that it skipped it.
 
 **The header is authoritative.** The file name is for sorting and for humans only, because names and topics can
 contain `-`.
@@ -137,7 +142,8 @@ release: <item> <version>      optional
   the CLI indents lines that start with its boundary marker.
 
 ### Delivery and receipts
-- **Send:** publish `inbox/<to>/<id>.md`, plus its `.sig` if signed, in one change.
+- **Send:** publish `inbox/<to>/<id>.md`, plus its `.sig` if signed, in one change. Where files are written one at
+  a time (a shared folder), write the `.sig` first, so the message never shows as `unsigned`.
 - **Consume:** the recipient removes the message and its `.sig` once it has acted on it, or recorded what it must
   keep. Removal is the read receipt. A reply and the consume of what it answers should be one change.
 - **Who may write where:**
@@ -154,7 +160,11 @@ A hold is how one agent gates an action another agent takes on a shared item: a 
   that store (`sent` is to the second; the CLI waits for the next second), so an equal time can't drop a release.
 - **The acting agent** checks right before acting, from every message ever delivered to it (consumed ones
   included, where the adapter keeps history). For each sender, the latest record for the item counts. The action
-  may proceed only if every sender's latest record is a `release` naming the version about to be acted on.
+  may proceed only if there is at least one record for the item, and every sender's latest is a `release` naming the
+  version about to be acted on. With no record, nothing has been released.
+- **Reading history (git):** a record is read from each commit on the branch that adds or changes the message or its
+  `.sig`, both sides of a merge included, with the message and the `.sig` as they were in that commit. When the full,
+  latest history can't be read, that's an error, never fewer records.
 - **Reading a record:** a hold or release is read by its first plain `hold:` line (or, without one, its first plain
   `release:` line) and its first plain `from:`, `to:` and `sent:` lines, so a header naming several items or times is
   placed by the first. A header with no plain `hold:` or `release:` line, or no plain `from:` line (one spelled `Hold:`,
@@ -163,9 +173,12 @@ A hold is how one agent gates an action another agent takes on a shared item: a 
   pinned), blocks that item, as a conflict does, until that sender's next record. One whose signature doesn't check out
   reads `bad`, and counts only as unsigned mail does: as the hold or release it names where signatures aren't required,
   and not at all where they are. A record whose `sent` is missing or isn't in the one form section 5 gives, or whose
-  value isn't exactly `<item> <version>` but whose text up to the first space is a valid `<item>`, is read the same way,
-  under that item and placed in delivery order: it blocks that item until that sender's next record with a later `sent`.
-  One whose `from` isn't a valid name, or whose text up to the first space isn't a valid `<item>`, doesn't count.
+  value isn't exactly `<item> <version>` but whose text up to the first space is a valid `<item>`, is placed under that
+  item in delivery order. If its signature checks out (or the sender's key is `changed` or missing, as above), it blocks
+  that item until that sender's next record with a later `sent`. If not, neither kind counts where signatures are
+  required; where they aren't, one whose value isn't `<item> <version>` blocks the same way, and one with only its
+  `sent` wrong counts as the hold or release it names. A record whose `from` isn't a valid name, or whose text up to
+  the first space isn't a valid `<item>`, doesn't count.
 - **Replay:** a record whose `sent` is older than one already seen from the same sender for the same item must be
   ignored, so a replayed old release can't override a newer hold.
 - **Equal `sent` times:** between records from one sender for one item with the same `sent`, the order of history
