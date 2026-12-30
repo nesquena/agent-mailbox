@@ -2877,9 +2877,10 @@ doctor)
   [ -z "$ME" ] || [ -z "$sok" ] || { sk_t=$( AGENT_MAILBOX_LOCK_WAIT=5; export AGENT_MAILBOX_LOCK_WAIT
       { load_adapter && inbox_ok "$ME"; } >/dev/null 2>&1 && skipped_note ) && [ -n "$sk_t" ] && echo "warn $sk_t"; }
   # (with its fingerprint, read from this machine: the side an agent's human compares with what others see)
+  nk="without it you can't send in a store that requires signatures, and elsewhere your mail is unsigned"
   if [ -n "$KEY" ]; then { [ -f "$KEY" ] && { kf=""; ! have_ssh || kf=$(fpnote "$(own_pub)")
-      printf 'ok   signing key at %s%s\n' "$KEY" "${kf:+ ($kf)}"; } || printf 'warn no signing key at %s (mail will be unsigned)\n' "$KEY"; }
-  elif [ -n "$ME" ]; then echo "warn no signing key path: set AGENT_MAILBOX_KEY, the config's key, XDG_CONFIG_HOME or HOME (mail will be unsigned)"; fi
+      printf 'ok   signing key at %s%s\n' "$KEY" "${kf:+ ($kf)}"; } || printf 'warn no signing key at %s: %s (register makes one for a new name; if yours is lost, see JOIN.md, "Replacing your key")\n' "$KEY" "$nk"; }
+  elif [ -n "$ME" ]; then echo "warn no signing key path: set AGENT_MAILBOX_KEY, the config's key, XDG_CONFIG_HOME or HOME ($nk)"; fi
   # record signatures (read-only: never creates or changes a pin or .strict mark). In a strict store, own non-verified
   # fails and others' non-verified warn; elsewhere unsigned is not a warning (bad, nokey and changed still warn)
   # (and own bad, nokey or changed on a record that names this machine's key only needs update: a replacement that
