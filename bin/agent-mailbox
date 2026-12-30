@@ -705,6 +705,8 @@ load_adapter() {
   ad_lock() { :; }; ad_unlock() { :; }
   # (an adapter without cross-machine session tracking leaves this as a no-op; adapters/git.sh overrides it)
   ad_other_session() { return 1; }
+  # (an adapter without this one vouches for its rows' order, except between two rows of one ref)
+  ad_after() { [ "$1" != "$2" ]; }
   # shellcheck source=/dev/null
   . "$LIB_DIR/$ADAPTER.sh"
   ad_open
@@ -1318,6 +1320,11 @@ if [ "$cmd" = reply ]; then
   [ -n "$keep" ] || set -- --consume "$rf" "$@"
   set -- "$rfrom" "$rtopic" "$rbody" --in-reply-to "$rf" "$@"; cmd=send
 fi
+# eh_after "? <ref>... / <ref>...": whether each ref before the / comes after each one behind it (and there is one)
+eh_after() {
+  ea_n=${1%% / *}; ea_n=${ea_n#\?}; [ -n "$ea_n" ] || return 1
+  for ea_r in $ea_n; do for ea_o in ${1#* / }; do ad_after "$ea_r" "$ea_o" || return 1; done; done
+}
 # eval_holds <inbox|empty> [<item>]: the latest hold or release per item and sender in one inbox, or in every inbox:
 # "<sent> <kind> <item> <version> <from> <file> <status>[ (<note>)]" a line, with "<inbox> " before it for every inbox.
 # holds decides on it, and export lists it. The caller sets strict (whether the store requires signatures) first
@@ -1386,7 +1393,7 @@ eval_holds() {
         { [ "$v" = nokey ] && there "$STATE/pins/$STORE_ID/$from"; }; }; } || continue
       # (a changed key's record is listed with whether it's signed with the sender's current key, after its 7 columns)
       kn=""; if [ "$v" = changed ]; then [ -n "$NO_PIN" ] || pin_warn "$eh_tmpd/m"; kn=$(key_note "$eh_tmpd/m") && [ -n "$kn" ] || exit 1; kn=" ($kn)"; fi
-      echo "$inb $sent $kind $rec $from $(basename "$p") $v$kn"
+      echo "$ref $inb $sent $kind $rec $from $(basename "$p") $v$kn"
     done) || { rm -rf "$eh_tmpd"; exit 1; }
   # (as in read: each record ends with an echo or a continue, so only a stop in the loop fails it, and holds never
   # decides on the records before it)
@@ -1394,22 +1401,35 @@ eval_holds() {
   case "$NL$eh_recs$NL" in (*"$NL!$NL"*) die "can't read this store's full, latest history (check that the store is reachable), so holds can't decide" ;; esac
   # items and versions are compared as text throughout, never as numbers (awk's ($x "") forces a string comparison),
   # and reach awk through the environment, which, unlike -v, takes them as they are, backslashes included
-  [ -z "$eh_item" ] || eh_recs=$(printf '%s\n' "$eh_recs" | HOLDS_ITEM=$eh_item awk '($4 "") == (ENVIRON["HOLDS_ITEM"] "")')
+  [ -z "$eh_item" ] || eh_recs=$(printf '%s\n' "$eh_recs" | HOLDS_ITEM=$eh_item awk '($5 "") == (ENVIRON["HOLDS_ITEM"] "")')
   # the latest record per item and sender, in delivery order; a record whose (signed) sent time is older than one
   # already seen from that sender for that item is a replay and is ignored. A store writer controls history order, so
   # order mustn't decide between records with an equal sent time: a hold wins, a record whose header isn't plain
   # blocks, and two releases naming different versions conflict (neither counts). A record whose sent isn't in its
   # one form (-) takes the time of the one before it from that sender for that item, in delivery order, so it counts
-  # as of then, until that sender's next record
+  # as of then, until that sender's next record. Where its place isn't clear (it shares a commit with the release that
+  # would lift it, or they're on two sides of a merge), it still blocks: so a release that wins over such a record is
+  # printed with the refs of both, "? <release's refs> / <record's refs>" and the record's line before its own, and
+  # counts only when each of its refs comes after each of the record's (ad_after). A folder store has no refs (-)
   printf '%s\n' "$eh_recs" | awk -v one="${eh_inb:+1}" 'function note(  i) { i = index($0, " ("); return i ? substr($0, i) : "" }
-    NF { k = $1 " " $4 " " $6; s = $2; if (s == "-") s = (k in t) ? t[k] : ""
+    NF { ref = $1; sub(/^[^ ]+ /, ""); k = $1 " " $4 " " $6
+      if ($2 != "-") { if ($3 == "release") rr[k " " $2 " " $5] = rr[k " " $2 " " $5] " " ref }
+      else if ($3 != "release" && ref != "-") { odd[k] = odd[k] " " ref; ol[k] = $0 }
+      s = $2; if (s == "-") s = (k in t) ? t[k] : ""
       if (!(k in t) || s > t[k]) { t[k] = s; kind[k] = $3; v[k] = $5; last[k] = $0; next }
       if (s < t[k] || kind[k] == "hold") next
       if ($3 == "hold") { kind[k] = "hold"; v[k] = $5; last[k] = $0; next }
       if ($3 == "malformed") { kind[k] = "malformed"; last[k] = $0; next }
       if (kind[k] == "malformed") next
       if (kind[k] == "release" && ($5 "") != (v[k] "")) { kind[k] = "conflict"; last[k] = $1 " " $2 " conflict " $4 " " v[k] "," $5 " " $6 " " $7 " " $8 note() } }
-    END { for (k in last) { l = last[k]; if (one) sub(/^[^ ]+ /, "", l); print l } }' |
+    function out(l) { if (one) sub(/^[^ ]+ /, "", l); print l }
+    END { for (k in last) { if (kind[k] == "release" && k in odd) { print "?" rr[k " " t[k] " " v[k]] " /" odd[k]; out(ol[k]) }
+          out(last[k]) } }' |
+    while IFS= read -r eh_l; do
+      case "$eh_l" in ("? "*) eh_r=""; IFS= read -r eh_o; IFS= read -r eh_r
+        if [ -n "$eh_r" ] && eh_after "$eh_l" </dev/null; then eh_l=$eh_r; else eh_l=$eh_o; fi ;; esac
+      printf '%s\n' "$eh_l"
+    done |
     if [ -n "$eh_inb" ]; then sort -k3,3 -k1,1; else sort -k1,1 -k4,4 -k2,2; fi
 }
 # JS_ESC: esc(<text>) for awk: that text for a quoted string in a script. Every special character is written \u00XX, so

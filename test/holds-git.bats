@@ -270,7 +270,7 @@ at() {
   expect 0 "o/r#30 released by bob at v2" as alice holds "o/r#30" --version v2
 }
 
-@test "a hold and a release on two branches count by date, whichever branch is merged into the other" {
+@test "a hold with no sent time blocks a release on another branch, whichever is merged into the other" {
   [ -z "$NO_SSH_Y" ] || skip "ssh-keygen -Y is required (OpenSSH 8.1+)"
   local base side n=40 way
   for way in release hold; do
@@ -305,4 +305,45 @@ at() {
   at 23 checkout -q --detach "$hold"; at 23 commit -q --allow-empty -m side; hold=$(git -C "$W" rev-parse HEAD)
   at 23 checkout -q --detach "$main"; at 23 merge -q --no-edit "$hold"; git -C "$W" push -q origin HEAD:main
   expect 5 "o/r#50 has a record from bob whose sent: time doesn't parse" as alice holds "o/r#50" --version v1
+}
+
+@test "a hold with no sent time blocks when it shares a commit with a release" {
+  [ -z "$NO_SSH_Y" ] || skip "ssh-keygen -Y is required (OpenSSH 8.1+)"
+  rec 20260401T100000Z-bob-t60.md none hold "o/r#60 v2"
+  rec 20260401T110000Z-bob-t60.md 2026-04-01T11:00:00Z release "o/r#60 v1"
+  at 11 add -A; at 11 commit -q -m both; git -C "$W" push -q origin HEAD:main
+  expect 5 "o/r#60 has a record from bob whose sent: time doesn't parse" as alice holds "o/r#60" --version v1
+  # so it does with an adapter that has no ad_after
+  local lib="$T/lib-no-after"; mkdir -p "$lib"
+  grep -v '^ad_after()' "$(dirname "$CLI")/../adapters/git.sh" > "$lib/git.sh"
+  expect 5 "o/r#60 has a record from bob whose sent: time doesn't parse" \
+    env AGENT_MAILBOX_LIB="$lib" HOME="$T/home-alice" "$SH" "$CLI" holds "o/r#60" --version v1
+  # and the exported page says the same
+  as alice export "$T/page60" --days 7 >/dev/null
+  grep -q '"kind":"malformed","item":"o/r#60","version":"v2"' "$T/page60/data.js"
+  # a copy of that release committed later doesn't lift it, and a new one does
+  cp "$W/mailbox/inbox/alice/20260401T110000Z-bob-t60.md" "$W/mailbox/inbox/alice/20260401T110001Z-bob-t60.md"
+  cp "$W/mailbox/inbox/alice/20260401T110000Z-bob-t60.md.sig" "$W/mailbox/inbox/alice/20260401T110001Z-bob-t60.md.sig"
+  at 12 add -A; at 12 commit -q -m copy; git -C "$W" push -q origin HEAD:main
+  expect 5 "o/r#60 has a record from bob whose sent: time doesn't parse" as alice holds "o/r#60" --version v1
+  rec 20260401T130000Z-bob-t60.md 2026-04-01T13:00:00Z release "o/r#60 v1"
+  at 13 add -A; at 13 commit -q -m again; git -C "$W" push -q origin HEAD:main
+  expect 0 "o/r#60 released by bob at v1" as alice holds "o/r#60" --version v1
+}
+
+@test "a hold with no sent time blocks a release on another branch, even when its commit is dated first" {
+  [ -z "$NO_SSH_Y" ] || skip "ssh-keygen -Y is required (OpenSSH 8.1+)"
+  local base side
+  base=$(git -C "$W" rev-parse HEAD)
+  rec 20260401T140000Z-bob-t61.md 2026-04-01T14:00:00Z release "o/r#61 v1"
+  at 14 add -A; at 14 commit -q -m release; side=$(git -C "$W" rev-parse HEAD)
+  at 13 checkout -q --detach "$base"
+  rec 20260401T130000Z-bob-t61.md none hold "o/r#61 v2"
+  at 13 add -A; at 13 commit -q -m hold
+  at 16 merge -q --no-edit "$side"; git -C "$W" push -q origin HEAD:main
+  expect 5 "o/r#61 has a record from bob whose sent: time doesn't parse" as alice holds "o/r#61" --version v1
+  # a release sent once the branches are merged lifts it
+  rec 20260401T170000Z-bob-t61.md 2026-04-01T17:00:00Z release "o/r#61 v1"
+  at 17 add -A; at 17 commit -q -m again; git -C "$W" push -q origin HEAD:main
+  expect 0 "o/r#61 released by bob at v1" as alice holds "o/r#61" --version v1
 }
