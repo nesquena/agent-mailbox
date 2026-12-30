@@ -109,7 +109,7 @@ mail() {
     mail "$d" 20260401T110000Z-bob-c.md "sent: 2026-04-01T11:00:00Z" "release: c#1 v1"
   done
   # (an unsigned release with no sent time blocks nothing)
-  mail "$w/mailbox/inbox/alice" 20260401T100000Z-bob-e.md "" "release: e#1 v1"
+  mail "$w/mailbox/inbox/alice" 20260401T100000Z-bob-e.md "" "release: e#1 v2"
   mail "$w/mailbox/inbox/alice" 20260401T110000Z-bob-e.md "sent: 2026-04-01T11:00:00Z" "release: e#1 v1"
   git -C "$w" add -A
   git -C "$w" -c user.name=tester -c user.email=tester@example.invalid -c commit.gpgsign=false \
