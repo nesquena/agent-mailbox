@@ -222,7 +222,7 @@ teardown() {
     run as $ad bob send alice tampered - <<< "the plan"; id=$(sent_id "$output")
     expect 0 "^verified$" as $ad alice verify "$id"
     tamper $ad "printf 'more\n' >> mailbox/inbox/alice/$id"
-    expect 1 "$id reads bad \(see verify\), so reply won't answer or consume it; answer with send" \
+    expect 1 "$id reads bad \(see verify\), so reply won't answer or consume it; don't answer it unless your human says so" \
       as $ad alice reply "$id" - <<< "a"
     expect 3 - as $ad bob list
     expect 0 "$id" as $ad alice list
@@ -238,6 +238,11 @@ teardown() {
       as $ad alice reply 20260101T000000Z-bob-forged.md - <<< "a"
     expect 3 - as $ad bob list
     as $ad alice consume 20260101T000000Z-bob-forged.md >/dev/null
+    run as $ad bob send alice changed - <<< "the plan"; id=$(sent_id "$output")
+    tamper $ad "printf 'more\n' >> mailbox/inbox/alice/$id"
+    expect 1 "doesn't verify \(bad; see verify\); don't answer it unless your human says so" \
+      as $ad alice reply "$id" - <<< "a"
+    as $ad alice consume "$id" >/dev/null
     run as $ad bob send alice signed - <<< "q"; id=$(sent_id "$output")
     expect 0 "^sent " as $ad alice reply "$id" - <<< "a"; rid=$(sent_id "$output")
     expect 0 "^verified$" as $ad bob verify "$rid"

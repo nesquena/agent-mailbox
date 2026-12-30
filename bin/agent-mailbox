@@ -1292,7 +1292,7 @@ if [ "$cmd" = reply ]; then
   ib=$(inbox_files "$ME") || exit 1
   in_inbox "$ib" "$rf" || die "not in your inbox: $rf"
   cat -- "$rp" >/dev/null 2>&1 || die "can't read $(rel "$rp")"
-  hdr_ok "$rp" || die "$rf has a header that isn't plain (verify reads it bad), so reply can't tell who sent it; answer with send if you mean to"
+  hdr_ok "$rp" || die "$rf has a header that isn't plain (verify reads it bad), so reply can't tell who sent it; don't answer it unless your human says so"
   rfrom=$(field from "$rp") rtopic=$(field topic "$rp")
   matches "$NAME_RE" "$rfrom" || die "$rf has no valid from: header, so reply can't tell who sent it"
   matches "$NAME_RE" "$rtopic" || die "$rf has no valid topic: header to reply on"
@@ -1306,12 +1306,13 @@ if [ "$cmd" = reply ]; then
   # message that verifies. Elsewhere a message that reads bad, changed or misrouted is refused too, since consuming it
   # would remove the sign of tampering unseen; unsigned and nokey are answered, with the status said
   v=$(verify_file "$rp" "$ME") && [ -n "$v" ] || exit 1; [ "$v" != changed ] || pin_warn "$rp"
+  ra="answer with send if you mean to"; [ "$v" != bad ] || ra="don't answer it unless your human says so"
   if require_sigs; then
-    [ "$v" = verified ] || die "this store requires signatures, and $rf doesn't verify ($v; see verify); answer with send if you mean to"
+    [ "$v" = verified ] || die "this store requires signatures, and $rf doesn't verify ($v; see verify); $ra"
   else case "$v" in
     (verified) ;;
     (unsigned|nokey) warn "$rf reads $v (see verify); answering it anyway, as this store doesn't require signatures" ;;
-    (*) die "$rf reads $v (see verify), so reply won't answer or consume it; answer with send if you mean to" ;;
+    (*) die "$rf reads $v (see verify), so reply won't answer or consume it; $ra" ;;
   esac; fi
   [ -n "$keep" ] || set -- --consume "$rf" "$@"
   set -- "$rfrom" "$rtopic" "$rbody" --in-reply-to "$rf" "$@"; cmd=send
