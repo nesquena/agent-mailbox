@@ -378,3 +378,17 @@ at() {
   expect 0 "o/r#71 released by bob" as alice holds "o/r#71" --version v1
   expect 5 "o/r#71 has a record from bob" env PATH="$T/cut:$PATH" HOME="$T/home-alice" "$SH" "$CLI" holds "o/r#71" --version v1
 }
+
+@test "holds stops with an error when git can't say which of two commits came first" {
+  [ -z "$NO_SSH_Y" ] || skip "ssh-keygen -Y is required (OpenSSH 8.1+)"
+  rec 20260401T100000Z-bob-t80.md none hold "o/r#80 v1"
+  at 10 add -A; at 10 commit -q -m hold
+  rec 20260401T110000Z-bob-t80.md 2026-04-01T11:00:00Z release "o/r#80 v1"
+  at 11 add -A; at 11 commit -q -m release; git -C "$W" push -q origin HEAD:main
+  expect 0 "o/r#80 released by bob at v1" as alice holds "o/r#80" --version v1
+  local real; real=$(command -v git); mkdir -p "$T/nogit"
+  printf '#!/bin/sh\ncase "$*" in (*"merge-base --is-ancestor"*) exit 128 ;; esac\nexec "%s" "$@"\n' "$real" > "$T/nogit/git"
+  chmod +x "$T/nogit/git"
+  expect 1 "can't tell the order of this store's records" \
+    env PATH="$T/nogit:$PATH" HOME="$T/home-alice" "$SH" "$CLI" holds "o/r#80" --version v1
+}
