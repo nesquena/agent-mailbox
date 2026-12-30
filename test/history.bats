@@ -92,3 +92,56 @@ says() { printf '%s\n' "$out" | grep -Eq -- "$1" || { printf "stdout didn't matc
   split as dir-alice holds "a#1" --version v1
   code 5; says "nothing recorded for a#1"; warns dir "keeps no history"
 }
+
+# mail <inbox folder> <file> <sent line or ""> <hold or release line>: an unsigned message from bob, written by hand
+mail() {
+  { printf -- '---\nprotocol: 1\nfrom: bob\nto: alice\ntopic: t\n'
+    [ -z "$3" ] || printf '%s\n' "$3"
+    printf '%s\n---\n\nx\n' "$4"; } > "$1/$2"
+}
+
+@test "with no signatures, a hold with no sent time blocks a release in its commit, and goes by file name on dir" {
+  local w="$T/work" d
+  git clone -q -b main -c core.autocrlf=false "$T/store.git" "$w"
+  for d in "$w/mailbox/inbox/alice" "$T/store-dir/mailbox/inbox/alice"; do
+    mkdir -p "$d"
+    mail "$d" 20260401T100000Z-bob-c.md "" "hold: c#1 v2"
+    mail "$d" 20260401T110000Z-bob-c.md "sent: 2026-04-01T11:00:00Z" "release: c#1 v1"
+  done
+  # (an unsigned release with no sent time blocks nothing)
+  mail "$w/mailbox/inbox/alice" 20260401T100000Z-bob-e.md "" "release: e#1 v2"
+  mail "$w/mailbox/inbox/alice" 20260401T110000Z-bob-e.md "sent: 2026-04-01T11:00:00Z" "release: e#1 v1"
+  git -C "$w" add -A
+  git -C "$w" -c user.name=tester -c user.email=tester@example.invalid -c commit.gpgsign=false \
+    -c core.hooksPath=/dev/null commit -q -m both
+  git -C "$w" push -q origin HEAD:main
+  split as git-alice holds "c#1" --version v1
+  code 5; says "c#1 is held by bob at v2"
+  split as git-alice holds "e#1" --version v1
+  code 0; says "e#1 released by bob at v1"
+  split as dir-alice holds "c#1" --version v1
+  code 0; says "c#1 released by bob at v1"
+}
+
+@test "an adapter with refs of its own goes by the order of its rows" {
+  local d="$T/store-refs/mailbox/inbox/alice" ref
+  { cat "$ROOTDIR/adapters/dir.sh"; cat <<'EOF'
+AD_HISTORY=full
+ad_history() { ad_peek "$1" | while IFS= read -r l; do printf '%s %s\n' "$REF" "$l"; done; }
+ad_show() { if [ -f "$AD_DIR/$2" ]; then cat -- "$AD_DIR/$2"; else return 1; fi; }
+EOF
+  } > "$LIB/refs.sh"
+  as refs-alice setup --store "$T/store-refs" --adapter refs --name alice >/dev/null
+  as refs-alice init >/dev/null
+  as refs-alice register --kind tester --about "history test" --no-key >/dev/null
+  mkdir -p "$d"
+  mail "$d" 20260401T100000Z-bob-hold.md "" "hold: d#1 v2"
+  mail "$d" 20260401T110000Z-bob-rel.md "sent: 2026-04-01T11:00:00Z" "release: d#1 v1"
+  mail "$d" 20260404T110000Z-bob-hold.md "sent: 2026-04-04T11:00:00Z" "hold: d#2 v1"
+  for ref in '' 7g deadbeef 'C:\temp\c' "$(printf 'a\tb')" '*'; do
+    REF=$ref split as refs-alice holds "d#1" --version v1
+    code 0; says "d#1 released by bob at v1"
+    REF=$ref split as refs-alice holds "d#2" --version v1
+    code 5; says "d#2 is held by bob at v1"
+  done
+}

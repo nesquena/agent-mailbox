@@ -1137,6 +1137,8 @@ ad_ro_sync() {
     ferr=$( ( ad_git symbolic-ref HEAD "refs/heads/$BRANCH" && ad_git reset -q --hard "$tip" && ad_git clean -fdqx ) 2>&1 ) ||
     { printf "can't update the export's copy of the store: %s\n" "$(printf '%s\n' "$ferr" | ad_gist)" >&2; return 1; }
   printf '%s\n' "$tip"; }
+# ad_after <commit> <other>: whether <commit> was made on top of <other>, going by parents, never dates
+ad_after() { [ "$1" != "$2" ] && ad_git merge-base --is-ancestor "$2" "$1" 2>/dev/null; }
 # ad_history <dir> [<ERE>]: "<ref> <path>" (or "<ref> <msg_blob> <sig_blob> <path>" when AD_BLOBS=1, with a version
 # listed again when it comes back, then the files there now, their ref =)
 # for every version of every file that was ever under <dir>, oldest first
