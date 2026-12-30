@@ -1425,8 +1425,9 @@ eval_holds() {
     function out(l) { if (one) sub(/^[^ ]+ /, "", l); print l }
     END { for (k in last) { if (kind[k] == "release" && k in odd) { print "?" rr[k " " t[k] " " v[k]] " /" odd[k]; out(ol[k]) }
           out(last[k]) } }' |
-    while IFS= read -r eh_l; do
-      case "$eh_l" in ("? "*) eh_r=""; IFS= read -r eh_o; IFS= read -r eh_r
+    # (a last line cut short, as when awk is killed, still counts, and a release cut short lifts nothing)
+    while IFS= read -r eh_l || [ -n "$eh_l" ]; do
+      case "$eh_l" in ("? "*) eh_o="" eh_r=""; IFS= read -r eh_o; IFS= read -r eh_r || eh_r=""
         if [ -n "$eh_r" ] && eh_after "$eh_l" </dev/null; then eh_l=$eh_r; else eh_l=$eh_o; fi ;; esac
       printf '%s\n' "$eh_l"
     done |

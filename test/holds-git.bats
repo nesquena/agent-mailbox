@@ -347,3 +347,32 @@ at() {
   at 17 add -A; at 17 commit -q -m again; git -C "$W" push -q origin HEAD:main
   expect 0 "o/r#61 released by bob at v1" as alice holds "o/r#61" --version v1
 }
+
+@test "a release has to come after every hold with no sent time, not only the last" {
+  [ -z "$NO_SSH_Y" ] || skip "ssh-keygen -Y is required (OpenSSH 8.1+)"
+  local base side n=62 way
+  for way in other-first other-last; do
+    n=$((n + 1)); base=$(git -C "$W" rev-parse HEAD)
+    rec "20260401T100000Z-bob-other$n.md" none hold "o/r#$n v2"
+    at "$([ "$way" = other-first ] && echo 10 || echo 15)" add -A
+    at "$([ "$way" = other-first ] && echo 10 || echo 15)" commit -q -m "other hold"; side=$(git -C "$W" rev-parse HEAD)
+    at 11 checkout -q --detach "$base"
+    rec "20260401T110000Z-bob-hold$n.md" none hold "o/r#$n v2"
+    at 11 add -A; at 11 commit -q -m hold
+    rec "20260401T200000Z-bob-rel$n.md" 2026-04-01T20:00:00Z release "o/r#$n v1"
+    at 20 add -A; at 20 commit -q -m release
+    at 21 merge -q --no-edit "$side"; git -C "$W" push -q origin HEAD:main
+    expect 5 "o/r#$n has a record from bob whose sent: time doesn't parse" as alice holds "o/r#$n" --version v1
+  done
+}
+
+@test "a record still counts when the last line of holds' list is cut short" {
+  [ -z "$NO_SSH_Y" ] || skip "ssh-keygen -Y is required (OpenSSH 8.1+)"
+  rec 20260401T100000Z-bob-t70.md 2026-04-01T10:00:00Z hold "o/r#70 v1"
+  at 10 add -A; at 10 commit -q -m hold; git -C "$W" push -q origin HEAD:main
+  # an awk that leaves out the newline at the end of that list
+  local real; real=$(command -v awk); mkdir -p "$T/cut"
+  printf '#!/bin/sh\ncase "$*" in (*"function note("*) printf %%s "$("%s" "$@")" ;; (*) exec "%s" "$@" ;; esac\n' \
+    "$real" "$real" > "$T/cut/awk"; chmod +x "$T/cut/awk"
+  expect 5 "o/r#70 is held by bob at v1" env PATH="$T/cut:$PATH" HOME="$T/home-alice" "$SH" "$CLI" holds "o/r#70" --version v1
+}
