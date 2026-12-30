@@ -1147,3 +1147,22 @@ EOF
     has "^FAIL can't record that this store requires signatures \(rel/pins/[^/]+/\.strict\): check that"
   fi
 }
+
+@test "with no signing key, doctor says what that stops and points at the way out" {
+  have_ssh || skip "this ssh-keygen has no -Y"
+  local st="$T/no-key" shome="$T/no-key-home"
+  mkdir -p "$st" "$shome"
+  HOME="$shome" "$SH" "$CLI" setup --store "$st" --adapter dir --name alice >/dev/null
+  HOME="$shome" "$SH" "$CLI" init --require-signatures >/dev/null
+  HOME="$shome" "$SH" "$CLI" register --kind t --about a >/dev/null
+  rm "$shome/.config/agent-mailbox/keys/alice" "$shome/.config/agent-mailbox/keys/alice.pub"
+  run env -u AGENT_MAILBOX_KEY -u XDG_CONFIG_HOME -u XDG_STATE_HOME HOME="$shome" "$SH" "$CLI" doctor
+  [ "$status" -eq 0 ] || { printf 'exit %s\n%s\n' "$status" "$output" >&2; return 1; }
+  has "^warn no signing key at .*/keys/alice: without it you can't send in a store that requires signatures"
+  has 'register makes one for a new name; if yours is lost or you registered without one, see JOIN.md, "Replacing your key"'
+  # and the store does refuse the mail
+  echo hi > "$T/no-key.md"
+  run env -u AGENT_MAILBOX_KEY -u XDG_CONFIG_HOME -u XDG_STATE_HOME HOME="$shome" "$SH" "$CLI" send alice hi "$T/no-key.md"
+  [ "$status" -eq 1 ]
+  has 'this store requires signatures, and no usable key is at '
+}
