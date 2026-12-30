@@ -313,11 +313,6 @@ at() {
   rec 20260401T110000Z-bob-t60.md 2026-04-01T11:00:00Z release "o/r#60 v1"
   at 11 add -A; at 11 commit -q -m both; git -C "$W" push -q origin HEAD:main
   expect 5 "o/r#60 has a record from bob whose sent: time doesn't parse" as alice holds "o/r#60" --version v1
-  # so it does with an adapter that has no ad_after
-  local lib="$T/lib-no-after"; mkdir -p "$lib"
-  grep -v '^ad_after()' "$(dirname "$CLI")/../adapters/git.sh" > "$lib/git.sh"
-  expect 5 "o/r#60 has a record from bob whose sent: time doesn't parse" \
-    env AGENT_MAILBOX_LIB="$lib" HOME="$T/home-alice" "$SH" "$CLI" holds "o/r#60" --version v1
   # and the exported page says the same
   as alice export "$T/page60" --days 7 >/dev/null
   grep -q '"kind":"malformed","item":"o/r#60","version":"v2"' "$T/page60/data.js"

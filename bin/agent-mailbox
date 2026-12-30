@@ -705,8 +705,8 @@ load_adapter() {
   ad_lock() { :; }; ad_unlock() { :; }
   # (an adapter without cross-machine session tracking leaves this as a no-op; adapters/git.sh overrides it)
   ad_other_session() { return 1; }
-  # (an adapter without this one vouches for its rows' order, except between two rows of one ref)
-  ad_after() { [ "$1" != "$2" ]; }
+  # (adapters/git.sh's own: with any other adapter, holds goes by the order of the rows)
+  ad_after() { :; }
   # shellcheck source=/dev/null
   . "$LIB_DIR/$ADAPTER.sh"
   ad_open
@@ -1321,7 +1321,7 @@ if [ "$cmd" = reply ]; then
   set -- "$rfrom" "$rtopic" "$rbody" --in-reply-to "$rf" "$@"; cmd=send
 fi
 # eh_after "? <ref>... / <ref>...": whether each ref before the / comes after each one behind it (and there is one). 1
-# when one doesn't, and more when an adapter can't tell
+# when one doesn't, and more when git can't tell
 eh_after() {
   ea_n=${1%% / *}; ea_n=${ea_n#\?}; [ -n "$ea_n" ] || return 1
   for ea_r in $ea_n; do for ea_o in ${1#* / }; do ad_after "$ea_r" "$ea_o" || return $?; done; done
@@ -1341,8 +1341,7 @@ eval_holds() {
   eh_rows=${AD_HOLDS_ROWS:-}; [ -n "$AD_HOLDS_ROWS" ] || eh_rows=$(ad_history "$eh_hd" '^(hold|release):')
   eh_recs=$(printf '%s\n' "$eh_rows" | while IFS= read -r p; do [ -n "$p" ] || continue
       ref=${p%% *} p=${p#* }
-      # (a ref with a tab or the like in it would shift the columns of its row below)
-      case "$ref" in ('!'|*[[:space:]]*) echo '!'; continue ;; esac
+      [ "$ref" != '!' ] || { echo '!'; continue; }
       case "$p" in (*.md) ;; (*) continue ;; esac
       if [ -n "$eh_inb" ]; then
         case "${p#"$eh_hd/"}" in (*/*) continue ;; esac
@@ -1395,8 +1394,9 @@ eval_holds() {
         { [ "$v" = nokey ] && there "$STATE/pins/$STORE_ID/$from"; }; }; } || continue
       # (a changed key's record is listed with whether it's signed with the sender's current key, after its 7 columns)
       kn=""; if [ "$v" = changed ]; then [ -n "$NO_PIN" ] || pin_warn "$eh_tmpd/m"; kn=$(key_note "$eh_tmpd/m") && [ -n "$kn" ] || exit 1; kn=" ($kn)"; fi
-      # (printf, not echo: a ref is the adapter's own, and dash's echo reads backslash escapes)
-      printf '%s\n' "$ref $inb $sent $kind $rec $from $(basename "$p") $v$kn"
+      # (only a git commit's id says which record came first; any other ref goes by the order of the rows, as -)
+      case "$ref" in (*[!0-9a-f]*|'') ref=- ;; esac
+      echo "$ref $inb $sent $kind $rec $from $(basename "$p") $v$kn"
     done) || { rm -rf "$eh_tmpd"; exit 1; }
   # (as in read: each record ends with an echo or a continue, so only a stop in the loop fails it, and holds never
   # decides on the records before it)
@@ -1432,7 +1432,7 @@ eval_holds() {
     # (a last line cut short, as when awk is killed, still counts, and a release cut short lifts nothing)
     while IFS= read -r eh_l || [ -n "$eh_l" ]; do
       case "$eh_l" in ("? "*) eh_o="" eh_r=""; IFS= read -r eh_o; IFS= read -r eh_r || eh_r=""
-        [ -n "$eh_r" ] && ( set -f; eh_after "$eh_l" ) </dev/null >/dev/null
+        [ -n "$eh_r" ] && ( eh_after "$eh_l" ) </dev/null >/dev/null
         case $? in (0) eh_l=$eh_r ;; (1) eh_l=$eh_o ;; (*) exit 1 ;; esac ;; esac
       printf '%s\n' "$eh_l"
     done; echo .; })
