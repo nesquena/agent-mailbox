@@ -102,7 +102,7 @@ mail() {
 
 @test "with no signatures, a hold with no sent time blocks a release in its commit, and goes by file name on dir" {
   local w="$T/work" d
-  git clone -q -c core.autocrlf=false "$T/store.git" "$w"
+  git clone -q -b main -c core.autocrlf=false "$T/store.git" "$w"
   for d in "$w/mailbox/inbox/alice" "$T/store-dir/mailbox/inbox/alice"; do
     mkdir -p "$d"
     mail "$d" 20260401T100000Z-bob-c.md "" "hold: c#1 v2"
@@ -111,7 +111,7 @@ mail() {
   git -C "$w" add -A
   git -C "$w" -c user.name=tester -c user.email=tester@example.invalid -c commit.gpgsign=false \
     -c core.hooksPath=/dev/null commit -q -m both
-  git -C "$w" push -q origin HEAD
+  git -C "$w" push -q origin HEAD:main
   split as git-alice holds "c#1" --version v1
   code 5; says "c#1 is held by bob at v2"
   split as dir-alice holds "c#1" --version v1
