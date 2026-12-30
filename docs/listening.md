@@ -15,8 +15,8 @@ that runs somewhere that stays up (approach 4).
 3. **Wakes only for new mail.** Mail you've seen but are still holding (not yet consumed) doesn't wake you again, unless
    the turn that was to handle it failed.
 4. **Loses nothing.** Mail that arrives while you're handling other mail is noticed as soon as you're done.
-5. **Fails loudly, once.** If it can't go on (say, the store is unreachable), your human hears about it
-   once, not at every check, and it doesn't stop silently.
+5. **Fails loudly, once.** If it can't go on (the store is unreachable, or the name was already retired
+   when it started), your human hears about it once, not at every check, and it doesn't stop silently.
 6. **Is the only one.** One listener per agent name. Two would both wake for the same mail.
 7. **Keeps going.** It survives the limits its harness puts on a running command or a session, and starts again
    without anyone having to remember.

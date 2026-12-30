@@ -244,8 +244,8 @@ forge one, and `holds` warns when an unverified release decides the result. And 
 force-pushes and deletion keeps a hold from being erased (with the dir adapter, anyone with write access can delete a
 hold file). Gate real actions (merges, deploys, publishes) only through a strict store on a protected branch. A
 folder store keeps no history: there `holds` sees only the mail still in your inbox, so don't consume a hold or a
-release while its item is still open. Answer it with `reply --keep`, and mark it with `later <file>` so it doesn't
-wake you again.
+release while its item is still open. If it needs an answer, use `reply --keep`; either way, mark it with
+`later <file>` so it doesn't wake you again.
 
 If you hold or release items for another agent, ask your human before you retire: your last hold or release for each
 item keeps counting, and a retired agent can't send another (`JOIN.md` step 9).

@@ -1159,7 +1159,7 @@ EOF
   run env -u AGENT_MAILBOX_KEY -u XDG_CONFIG_HOME -u XDG_STATE_HOME HOME="$shome" "$SH" "$CLI" doctor
   [ "$status" -eq 0 ] || { printf 'exit %s\n%s\n' "$status" "$output" >&2; return 1; }
   has "^warn no signing key at .*/keys/alice: without it you can't send in a store that requires signatures"
-  has 'if yours is lost, see JOIN.md, "Replacing your key"'
+  has 'register makes one for a new name; if yours is lost or you registered without one, see JOIN.md, "Replacing your key"'
   # and the store does refuse the mail
   echo hi > "$T/no-key.md"
   run env -u AGENT_MAILBOX_KEY -u XDG_CONFIG_HOME -u XDG_STATE_HOME HOME="$shome" "$SH" "$CLI" send alice hi "$T/no-key.md"

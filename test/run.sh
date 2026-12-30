@@ -8304,7 +8304,7 @@ fi
 expect "read marks a message with CR inside a header value as [bad]" 0 "crhdr\.md \[bad\]" as hp2 read "$crf"
 expect "list --long marks a message with CR inside a header value as header not plain" 0 "crhdr\.md from \? topic \? age \? header not plain" as hp2 list --long
 expect "list --from skips a message with CR inside a header value" 3 "no mail for hp2 from hp1 on topic crhdr" as hp2 list --from hp1 --topic crhdr
-expect "reply refuses a message with CR inside a header value" 1 "header that isn't plain .*don't answer it unless your human says so" sh -c "echo ans | HOME='$W/home-hp2' '$SH' '$CLI' reply '$crf' -"
+expect "reply refuses a message with CR inside a header value" 1 "header that isn't plain .*not one that reads bad unless your human says so" sh -c "echo ans | HOME='$W/home-hp2' '$SH' '$CLI' reply '$crf' -"
 # sent checks hdr_ok: non-plain headers (CR in header, malformed header line) report "header not plain" with age ? and no parsed needs
 badhdrf="20260102T000003Z-hp1-badhdr.md"
 printf -- '---\nprotocol: 1\nfrom: hp1\nto: hp2\ntopic: badhdr\ncontext: general\nsent: 2020-01-01T00:00:00Z\nnot a plain line\nin_reply_to: none\nneeds: leaked\n---\n\nhi\n' > "$T/pstore/mailbox/inbox/hp2/$badhdrf"

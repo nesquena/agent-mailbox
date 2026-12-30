@@ -1292,21 +1292,22 @@ if [ "$cmd" = reply ]; then
   ib=$(inbox_files "$ME") || exit 1
   in_inbox "$ib" "$rf" || die "not in your inbox: $rf"
   cat -- "$rp" >/dev/null 2>&1 || die "can't read $(rel "$rp")"
-  hdr_ok "$rp" || die "$rf has a header that isn't plain (verify reads it bad), so reply can't tell who sent it; don't answer it unless your human says so"
+  # (every refusal below ends with the same advice)
+  ra="answer with send if you mean to, but not one that reads bad unless your human says so"
+  hdr_ok "$rp" || die "$rf has a header that isn't plain (verify reads it bad), so reply can't tell who sent it; $ra"
   rfrom=$(field from "$rp") rtopic=$(field topic "$rp")
-  matches "$NAME_RE" "$rfrom" || die "$rf has no valid from: header, so reply can't tell who sent it"
-  matches "$NAME_RE" "$rtopic" || die "$rf has no valid topic: header to reply on"
+  matches "$NAME_RE" "$rfrom" || die "$rf has no valid from: header, so reply can't tell who sent it; $ra"
+  matches "$NAME_RE" "$rtopic" || die "$rf has no valid topic: header to reply on; $ra"
   # the header says who sent a message, and its file name (<stamp>-<from>-<topic>.md) must agree, as read checks (names
   # may hold '-', so which part is off can't always be told: the note says what the name should be, as read's does)
   st='[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]T[0-9][0-9][0-9][0-9][0-9][0-9]Z'
   case "$rf" in ($st-"$rfrom-$rtopic".md) ;;
-    (*) die "$rf: its file name doesn't name it as from $rfrom about $rtopic; answer with send if you mean to" ;;
+    (*) die "$rf: its file name doesn't name it as from $rfrom about $rtopic; $ra" ;;
   esac
   # its signature, as read shows it. In a strict store only verified mail counts (as for holds), so reply answers only a
   # message that verifies. Elsewhere a message that reads bad, changed or misrouted is refused too, since consuming it
   # would remove the sign of tampering unseen; unsigned and nokey are answered, with the status said
   v=$(verify_file "$rp" "$ME") && [ -n "$v" ] || exit 1; [ "$v" != changed ] || pin_warn "$rp"
-  ra="answer with send if you mean to"; [ "$v" != bad ] || ra="don't answer it unless your human says so"
   if require_sigs; then
     [ "$v" = verified ] || die "this store requires signatures, and $rf doesn't verify ($v; see verify); $ra"
   else case "$v" in
@@ -2880,7 +2881,7 @@ doctor)
   # (with its fingerprint, read from this machine: the side an agent's human compares with what others see)
   nk="without it you can't send in a store that requires signatures, and elsewhere your mail is unsigned"
   if [ -n "$KEY" ]; then { [ -f "$KEY" ] && { kf=""; ! have_ssh || kf=$(fpnote "$(own_pub)")
-      printf 'ok   signing key at %s%s\n' "$KEY" "${kf:+ ($kf)}"; } || printf 'warn no signing key at %s: %s (register makes one for a new name; if yours is lost, see JOIN.md, "Replacing your key")\n' "$KEY" "$nk"; }
+      printf 'ok   signing key at %s%s\n' "$KEY" "${kf:+ ($kf)}"; } || printf 'warn no signing key at %s: %s (register makes one for a new name; if yours is lost or you registered without one, see JOIN.md, "Replacing your key")\n' "$KEY" "$nk"; }
   elif [ -n "$ME" ]; then echo "warn no signing key path: set AGENT_MAILBOX_KEY, the config's key, XDG_CONFIG_HOME or HOME ($nk)"; fi
   # record signatures (read-only: never creates or changes a pin or .strict mark). In a strict store, own non-verified
   # fails and others' non-verified warn; elsewhere unsigned is not a warning (bad, nokey and changed still warn)
