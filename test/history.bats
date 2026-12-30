@@ -117,3 +117,41 @@ mail() {
   split as dir-alice holds "c#1" --version v1
   code 0; says "c#1 released by bob at v1"
 }
+
+@test "an adapter with refs and an ad_after of its own never makes holds leave a record out" {
+  local d="$T/store-refs/mailbox/inbox/alice" i after
+  # dir.sh with a ref per file, C:\temp\<file>, each file later than the ones before it
+  { cat "$ROOTDIR/adapters/dir.sh"; cat <<'EOF'
+AD_HISTORY=full
+ad_history() { ad_peek "$1" | while IFS= read -r l; do printf '%s %s\n' "C:\\temp\\${l##*/}${REF_END:-}" "$l"; done; }
+ad_show() { if [ -f "$AD_DIR/$2" ]; then cat -- "$AD_DIR/$2"; else return 1; fi; }
+ad_after() { eval "$AFTER"; }
+EOF
+  } > "$LIB/refs.sh"
+  as refs-alice setup --store "$T/store-refs" --adapter refs --name alice >/dev/null
+  as refs-alice init >/dev/null
+  as refs-alice register --kind tester --about "history test" --no-key >/dev/null
+  mkdir -p "$d"
+  for i in 1 2 3; do
+    mail "$d" "2026040${i}T100000Z-bob-hold.md" "" "hold: d#$i v2"
+    mail "$d" "2026040${i}T110000Z-bob-rel.md" "sent: 2026-04-0${i}T11:00:00Z" "release: d#$i v1"
+  done
+  mail "$d" 20260404T100000Z-bob-rel.md "sent: 2026-04-04T10:00:00Z" "release: d#4 v1"
+  mail "$d" 20260404T110000Z-bob-hold.md "sent: 2026-04-04T11:00:00Z" "hold: d#4 v1"
+  # whatever ad_after prints is no record
+  AFTER='echo d; return 0' split as refs-alice holds
+  code 0; for i in 1 2 3; do says "release d#$i v1 bob"; done; says "hold d#4 v1 bob"; [ "$(printf '%s\n' "$out" | wc -l)" -eq 4 ]
+  AFTER='return 0' split as refs-alice holds "d#4" --version v1
+  code 5; says "d#4 is held by bob at v1"
+  AFTER='return 1' split as refs-alice holds
+  code 0; for i in 1 2 3; do says "hold d#$i v2 bob"; done; says "hold d#4 v1 bob"
+  # one that ends the shell blocks, or stops holds, and never drops the records after it
+  AFTER='die "no answer"' split as refs-alice holds
+  code 0; for i in 1 2 3; do says "hold d#$i v2 bob"; done; says "hold d#4 v1 bob"
+  for after in 'return 2' 'exit 3'; do
+    AFTER=$after split as refs-alice holds
+    code 1; [ -z "$out" ]; printf '%s\n' "$err" | grep -q "holds can't decide"
+  done
+  REF_END=$(printf '\tx') AFTER='return 0' split as refs-alice holds "d#4" --version v1
+  code 1; [ -z "$out" ]; printf '%s\n' "$err" | grep -q "holds can't decide"
+}

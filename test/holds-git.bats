@@ -375,4 +375,11 @@ at() {
   printf '#!/bin/sh\ncase "$*" in (*"function note("*) printf %%s "$("%s" "$@")" ;; (*) exec "%s" "$@" ;; esac\n' \
     "$real" "$real" > "$T/cut/awk"; chmod +x "$T/cut/awk"
   expect 5 "o/r#70 is held by bob at v1" env PATH="$T/cut:$PATH" HOME="$T/home-alice" "$SH" "$CLI" holds "o/r#70" --version v1
+  # and a release in that line lifts nothing
+  rec 20260401T110000Z-bob-t71.md none hold "o/r#71 v1"
+  at 11 add -A; at 11 commit -q -m hold
+  rec 20260401T120000Z-bob-t71.md 2026-04-01T12:00:00Z release "o/r#71 v1"
+  at 12 add -A; at 12 commit -q -m release; git -C "$W" push -q origin HEAD:main
+  expect 0 "o/r#71 released by bob" as alice holds "o/r#71" --version v1
+  expect 5 "o/r#71 has a record from bob" env PATH="$T/cut:$PATH" HOME="$T/home-alice" "$SH" "$CLI" holds "o/r#71" --version v1
 }
