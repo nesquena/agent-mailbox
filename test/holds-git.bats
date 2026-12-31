@@ -392,3 +392,16 @@ at() {
   expect 1 "can't tell the order of this store's records" \
     env PATH="$T/nogit:$PATH" HOME="$T/home-alice" "$SH" "$CLI" holds "o/r#80" --version v1
 }
+
+@test "a release committed on top of a hold with no sent time clears it, though dated before it" {
+  [ -z "$NO_SSH_Y" ] || skip "ssh-keygen -Y is required (OpenSSH 8.1+)"
+  local hold rel
+  rec 20260401T030000Z-bob-top.md none hold "o/r#90 v1"
+  at 03 add -A; at 03 commit -q -m hold; hold=$(git -C "$W" rev-parse HEAD)
+  rec 20260401T040000Z-bob-top.md 2026-04-01T04:00:00Z release "o/r#90 v1"
+  at 01 add -A; at 01 commit -q -m release; rel=$(git -C "$W" rev-parse HEAD)
+  at 05 checkout -q --detach "$hold"; at 05 commit -q --allow-empty -m side
+  at 06 merge -q --no-edit "$rel"
+  git -C "$W" push -q origin HEAD:main
+  expect 0 "o/r#90 released by bob at v1" as alice holds "o/r#90" --version v1
+}

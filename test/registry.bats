@@ -269,3 +269,24 @@ setup_file() {
   done
   [ "$n" -gt 2 ]
 }
+
+@test "watch stops at once for a name that's retired or isn't registered, rather than wait for mail" {
+  as w1 setup --store "$T/w-store" --adapter dir --name w1 >/dev/null; as w1 init >/dev/null
+  expect 1 "'w1' \(you\) isn't registered in this mailbox" as w1 watch 1 1
+  as w1 register --kind t --about t --no-key >/dev/null
+  expect 2 "no mail for w1" as w1 watch 1 1
+  as w1 update --status retired >/dev/null
+  expect 1 "'w1' \(you\) is retired in this mailbox" as w1 watch 1 1
+}
+
+@test "retiring one name keeps the session's marker for another, and retiring that one drops it" {
+  local a m="$T/home-n1/.local/state/agent-mailbox/sessions/two-names"
+  as n1 setup --store "$T/n-store" --adapter dir --name n1 >/dev/null; as n1 init >/dev/null
+  for a in n1 n2; do as n1 --as $a register --kind t --about t --no-key >/dev/null; done
+  AGENT_MAILBOX_SESSION=two-names expect 2 "no mail for n1" as n1 watch 1 1
+  expect 0 "^n1$" cat "$m"
+  AGENT_MAILBOX_SESSION=two-names expect 0 "update: n2 \(retired\)" as n1 --as n2 update --status retired
+  expect 0 "^n1$" cat "$m"
+  AGENT_MAILBOX_SESSION=two-names expect 0 "update: n1 \(retired\)" as n1 --as n1 update --status retired
+  [ ! -e "$m" ] || fails "retiring n1 kept its marker" "$(cat "$m")"
+}

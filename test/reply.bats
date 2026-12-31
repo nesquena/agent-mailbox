@@ -133,6 +133,20 @@ teardown() {
   done
 }
 
+@test "reply refuses a secret file and a private key's text, as send does, and keeps the message" {
+  local ad id
+  for ad in git dir; do
+    run as $ad bob send alice secrets - <<< "q"; id=$(sent_id "$output")
+    mkdir -p "$T/$ad/home-alice/.ssh"; echo "Host x" > "$T/$ad/home-alice/.ssh/config"
+    expect 1 "refusing to send .*/\.ssh/config: it's in " as $ad alice reply "$id" "$T/$ad/home-alice/.ssh/config"
+    expect 1 "refusing to send: the body holds a private key's text" as $ad alice reply "$id" - \
+      <<< "-----BEGIN OPENSSH PRIVATE KEY-----"
+    expect 0 "$id" as $ad alice list
+    expect 3 "no mail for bob" as $ad bob list
+    as $ad alice consume "$id" >/dev/null
+  done
+}
+
 @test "a message that isn't in your inbox is refused" {
   for ad in git dir; do
     expect 1 "not in your inbox: 20260101T000000Z-bob-none\.md" as $ad alice reply 20260101T000000Z-bob-none.md - <<< "a"
