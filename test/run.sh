@@ -10190,6 +10190,9 @@ ln -s "$T/realdir2" "$T/dlink2"; ln -s "$T/dlink2/" "$H/.ssh/trail"
 refused "or a file under a folder a link in ~/.ssh leads to through a trailing / and another link" "$T/realdir2/f"
 # the CLI's config file by another name: a hard link to it
 ln "$C/config" "$T/hl-config" && refused "or a hard link to the CLI's config file" "$T/hl-config"
+echo x > "$T/cfg-target"; ln -s "$T/cfg-target" "$C/linked"
+refused "or the file a link in the CLI's config folder leads to, named directly" "$T/cfg-target"
+rm -f "$C/linked"
 # the account's own ~/.ssh when HOME is elsewhere, as it is here: its known_hosts, if it has one
 an=$(id -un 2>/dev/null); ah=""
 case "$an" in (''|*[!A-Za-z0-9._-]*|[-]*) ;; (*) eval "ah=~$an" ;; esac
@@ -10225,6 +10228,7 @@ pk='-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAA\n-----END OPEN
 expect "send refuses a private key on stdin" 1 "holds a private key" sh -c "printf -- '$pk' | HOME='$H' '$SH' '$CLI' send sec2 sec-stdin -"
 printf 'here it is:\n\n-----BEGIN RSA PRIVATE KEY-----\nMIIEow\n-----END RSA PRIVATE KEY-----\n' > "$T/rsa.md"
 refused "or in a body file" "$T/rsa.md"
+printf -- '-----BEGIN PGP PRIVATE KEY BLOCK-----\n\nlQOYBF\n' > "$T/pgp.md"; refused "or a PGP private key" "$T/pgp.md"
 # a key whose first line was read off before send (a partly read file on stdin, or a pipe) is still refused
 printf -- "$pk" > "$T/k.pem"
 n=$((n+1)); expect "or a key file on stdin whose first line was already read" 1 "holds a private key" \

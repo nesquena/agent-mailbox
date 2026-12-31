@@ -145,6 +145,8 @@ setup_file() {
     expect 1 "still holds 1 message" as "$a" register --replace --key "$T/$tag-new1.pub" --status retired
     if [ "$ad" = dir ]; then
       expect 0 "replaced key for $a \(retired\)" as "$a" register --replace --status retired --force --key "$T/$tag-new1.pub"
+      # nothing else is left beside the records and their signatures
+      run ls -A "$st/mailbox/agents"; lacks '\.bak'
     else
       expect 0 "replaced key for $a \(retired\)" as "$a" register --force --replace --status retired --key "$T/$tag-new1.pub"
     fi

@@ -200,6 +200,25 @@ rewake_pty() {
   [ "$(cat "$run_d/backoff")" = 2 ]
 }
 
+@test "with no settings, the hook looks for mail every 2 minutes and retries 5 minutes after a failed turn" {
+  need_pty
+  local s="sf-defaults" h="$STATE/run/alice@$SID1.health"
+  local run_d="$STATE/rewake/alice/$s@$SID1"
+  printf '%s alice %s\n' "$SID1" "$CFG1" > "$STATE/session-stores/$s"
+  rm -rf "$run_d"
+  send1 defaults
+  expect 2 "new mail for alice \(1 new message\)" \
+    rewake_pty "{\"session_id\":\"$s\",\"hook_event_name\":\"Stop\",\"prompt_id\":\"pd0\"}"
+  rm -f "$h"
+  rewake_pty "{\"session_id\":\"$s\",\"hook_event_name\":\"StopFailure\",\"error\":\"rate_limit\"}" \
+    AGENT_MAILBOX_REWAKE_INTERVAL= AGENT_MAILBOX_REWAKE_RETRY= AGENT_MAILBOX_REWAKE_RETRY_MAX= \
+    AGENT_MAILBOX_REWAKE_MAX= > /dev/null 2>&1 3>&- &
+  BG_PIDS="$BG_PIDS $!"
+  within 10 grep -qs '^interval ' "$h"
+  expect 0 "^interval 120$" cat "$h"
+  expect 0 "^300$" cat "$run_d/backoff"
+}
+
 @test "new mail wakes at once during StopFailure backoff" {
   need_pty
   local s="sf-newmail" out="$T/sf-newmail.out" t0 t1 dt
