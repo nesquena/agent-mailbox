@@ -272,14 +272,31 @@ EOF
   case "$output" in (*'alice:'*) echo "$output" >&2; return 1 ;; esac
 
   # the same for an address git calls invalid (here, a / before the @)
-  HOME="$hc" "$SH" "$CLI" setup --store "https://alice:abc/def@ghi@example.invalid/org/store.git" >/dev/null 2>&1
-  for c in export agents; do
-    [ "$c" = agents ] || set -- "$out-2"
-    run env HOME="$hc" "$SH" "$CLI" "$c" "$@"
-    set --
-    [ "$status" -eq 1 ]
-    case "$output" in (*alice:*|*abc*|*def*|*ghi*) echo "$output" >&2; return 1 ;; esac
-    printf '%s\n' "$output" | grep -q '//example.invalid/org/store.git' || { echo "$output" >&2; return 1; }
+  for u in "alice:abc/def@ghi@" "alice@corp.invalid:abc/def@" "alice:1abc/def@"; do
+    HOME="$hc" "$SH" "$CLI" setup --store "https://${u}example.invalid/org/store.git" >/dev/null 2>&1
+    for c in export agents; do
+      [ "$c" = agents ] || set -- "$out-2"
+      run env HOME="$hc" "$SH" "$CLI" "$c" "$@"
+      set --
+      [ "$status" -eq 1 ]
+      case "$output" in (*alice*|*corp*|*abc*|*def*|*ghi*) echo "$output" >&2; return 1 ;; esac
+      printf '%s\n' "$output" | grep -q '//example.invalid/org/store.git' || { echo "$output" >&2; return 1; }
+    done
+  done
+}
+
+@test "a valid store address keeps its port and an @ in its path" {
+  local hc="$T/home-port" out="$T/exp-port" u c
+  mkdir -p "$hc"
+  for u in example.invalid:8443/org/team@box.git example.invalid/a:b/team@box.git "[::1]:8443/org/team@box.git"; do
+    for c in "" alice@ alice:tok@; do
+      HOME="$hc" "$SH" "$CLI" setup --store "https://$c$u" >/dev/null 2>&1
+      expect 0 "^$" env HOME="$hc" GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.$T/bare.git.insteadOf" \
+        GIT_CONFIG_VALUE_0="https://$c$u" "$SH" "$CLI" export "$out"
+      load_export "$out/data.js" "$out/status.js" "
+        if (data.store.address !== 'https://$u') throw new Error('unexpected address: ' + data.store.address);
+      "
+    done
   done
 }
 

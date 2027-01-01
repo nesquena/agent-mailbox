@@ -1460,7 +1460,7 @@ JS_ESC='function esc(s,  i) { if (s !~ /[\001-\037"\\<\377]/) return s
 js() { js_o=$(printf '%s' "$1" | LC_ALL=C tr '\000' '\377' | LC_ALL=C awk "$JS_ESC"'
   BEGIN { printf "\"" } { printf "%s%s", (NR > 1 ? "\\u000a" : ""), esc($0) } END { printf "\"" }')
   case "$js_o" in (\"*\") printf '%s' "$js_o" ;; (*) return 1 ;; esac; }
-ex_redact() { printf '%s' "$1" | sed -E 's#([A-Za-z][A-Za-z0-9+.-]*://)[^/:@[:space:]]*:[^[:space:]]*@#\1#g; s#([A-Za-z][A-Za-z0-9+.-]*://)[^/[:space:]]*@#\1#g; s#(^|[[:space:]'"'"'"])[^/:@[:space:]'"'"'"]+@([^/:[:space:]'"'"'"]+:)#\1\2#g'; }
+ex_redact() { printf '%s' "$1" | sed -E 's#([A-Za-z][A-Za-z0-9+.-]*://)[^][/:[:space:]]*:[0-9]*[^0-9/@[:space:]][^/@[:space:]]*/[^[:space:]]*@#\1#g; s#([A-Za-z][A-Za-z0-9+.-]*://)[^/[:space:]]*@#\1#g; s#(^|[[:space:]'"'"'"])[^/:@[:space:]'"'"'"]+@([^/:[:space:]'"'"'"]+:)#\1\2#g'; }
 ex_put() ( umask 077; ep_f=$1 ep_t="${1%/*}/.${1##*/}.tmp.$$"; rm -f "$ep_t" 2>/dev/null; [ ! -L "$ep_f" ] && [ ! -d "$ep_f" ] || exit 1
   ( trap '' XFSZ; set -C; cat > "$ep_t" ) 2>/dev/null && plain "$ep_t" && [ "$(tail -c 4 "$ep_t")" = '});' ] && mv -f "$ep_t" "$ep_f" 2>/dev/null || { rm -f "$ep_t" 2>/dev/null; exit 1; } )
 # ex_whole <file>: it was written to its end. Every piece of data.js ends with its only line break (in text, a line break
