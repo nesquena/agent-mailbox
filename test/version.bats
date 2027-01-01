@@ -129,6 +129,13 @@ setup_file() {
   printf '%s\n' "$output" | grep -q '^ .*`later`'
 }
 
+@test "--help with other arguments isn't a request for help" {
+  local arg
+  for arg in -h --help; do
+    expect 1 "unknown option $arg" env HOME="$T" "$SH" "$CLI" --as alice holds "$arg" --version v1
+  done
+}
+
 @test "an unknown command with --help is still refused" {
   expect 1 "unknown command 'nope'" env HOME="$T" "$SH" "$CLI" nope --help
   expect 1 "unknown command '[|]'" env HOME="$T" "$SH" "$CLI" '|' --help
