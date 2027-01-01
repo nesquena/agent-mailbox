@@ -88,18 +88,7 @@ LIMIT='-o ConnectTimeout=60 -o ServerAliveInterval=15 -o ServerAliveCountMax=20'
   ! grep -v '^own-ssh|' "$T/got" || return 1
 }
 
-@test "an ssh failure shows ssh's own reason" {
-  printf '#!/bin/sh\nprintf "Connection to host timed out\\r\\n\\nsecond line\\n" >&2\nexit 255\n' > "$T/bin/no-ssh"
-  chmod +x "$T/bin/no-ssh"
-  export GIT_SSH=no-ssh
-  run mail list
-  echo "$output"
-  [ "$status" -eq 1 ]
-  [[ "$output" == *"Connection to host timed out"* ]] || return 1
-  [[ "$output" != *"access rights"* && "$output" != *x0d* ]] || return 1
-}
-
-# limits <url>: list, then send, and print the http limits git then has for that address, as <bytes a second>/<seconds>
+# limits <url>: list, watch and send, and print the http limits git then has for that address, as <bytes a second>/<seconds>
 limits() {
   cat > "$T/bin/git" <<'EOF'
 #!/bin/sh
@@ -113,6 +102,7 @@ exec "$RG" "$@"
 EOF
   chmod +x "$T/bin/git"; rm -f "$T/http"; echo hi > "$T/m"
   U=$1 mail list >/dev/null 2>&1 || :
+  U=$1 mail watch 1 2 >/dev/null 2>&1 || :
   U=$1 mail send alice note "$T/m" >/dev/null 2>&1
   rm "$T/bin/git"
   sort -u "$T/http" | tr '\n' ' '

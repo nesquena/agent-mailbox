@@ -49,12 +49,8 @@ ad_git() { ad_g -C "$AD_DIR" "$@"; }
 ad_ask() { ad_git $AD_ASK ls-remote origin "$@"; }
 ad_jitter() { sleep "$(od -An -N1 -tu1 /dev/urandom | awk 'NF {printf "%.2f", 0.2 + $1 / 255 * 1.8; exit}')"; }
 # ad_gist: git's error output as one line for a die or warn. In the C locale, so a byte that isn't UTF-8 can't make grep
-# take it for binary and drop it, and through clean: git masks ASCII controls in its errors, but not C1 ones. Without
-# the advice git ends any ssh failure with, which would push out ssh's own reason, and the carriage returns ssh adds
-ad_gist() { ( LC_ALL=C && export LC_ALL && sed -E 's#//[^/[:space:]]*@#//#g' |
-  grep -v -e '^hint:' -e '^Please make sure you have the correct access rights$' -e '^and the repository exists\.$' \
-    -e '^$' |
-  tail -n 3 | tr -d '\r' | tr '\n' ' ' | clean ); }
+# take it for binary and drop it, and through clean: git masks ASCII controls in its errors, but not C1 ones
+ad_gist() { ( LC_ALL=C && export LC_ALL && sed -E 's#//[^/[:space:]]*@#//#g' | grep -v '^hint:' | tail -n 3 | tr '\n' ' ' | clean ); }
 ad_remote_has_branch() { ad_git show-ref -q --verify "refs/remotes/origin/$BRANCH"; }
 # ad_ref_state <ref>: inspect <ref>, distinguishing present-valid from genuinely-missing from broken/unreadable:
 #   0: present and resolves to a commit (sets rs_oid, clears rs_err)
@@ -341,10 +337,10 @@ ad_attrs() {
 # not know these options.
 # ceiling: a server or line so slow that nothing comes in that time is taken for silent; curl's own 300 s while an https
 # connection is being set up; a push that alone gets no answer is tried 10 times; the ssh options outrank ~/.ssh/config,
-# count the time someone takes to answer a jump host's prompt, and need git 2.10. Nothing limits a credential program or
-# prompt that waits, a git:// store, or ssh on a connection that's already shared or whose server answers while the git
-# on it hangs. A first clone has no ssh limit, and may miss a user's http one: its own config (an includeIf for its
-# folder, say) can't be read yet
+# count the time a jump host or ProxyCommand takes, prompts included, and need git 2.10. Nothing limits a credential
+# program or prompt that waits, a git:// store, or ssh on a connection that's already shared or whose server answers
+# while the git on it hangs. A first clone has no ssh limit, and may miss a user's http one: its own config (an
+# includeIf for its folder, say) can't be read yet
 ad_limits() {
   li_d=$AD_DIR AD_HTTP="" AD_ASK="" AD_SSH=""; [ -d "$li_d/.git" ] || li_d=$STATE/checkouts
   li_c=" $(ad_g -C "$li_d" config --name-only --get-regexp \
