@@ -395,7 +395,8 @@ end_tree() { et_k=$(pgrep -P "$1" 2>/dev/null); kill "$1" 2>/dev/null
 # in the foreground, so a Ctrl-C reaches it as always. The guard goes by the clock, so time a machine spent asleep
 # counts.
 # ceiling: no limit where TM_OK is empty (timed_ok), and a clock set back lengthens one by as much. A subshell that
-# can't be stopped, held up on a network folder that's gone, say, is waited for still
+# can't be stopped, held up on a network folder that's gone, say, is waited for still. A fetch stopped part-way leaves
+# what it had in the clone (objects/pack/tmp_pack_*), as one stopped by a Ctrl-C does
 timed() { tm_n=$1; shift
   [ -n "${TM_OK:-}" ] && tm_t=$(exec sh -c 'echo "$PPID"') && [ -n "$tm_t" ] || { "$@"; return; }
   tm_e=$(( $(date +%s) + tm_n ))
@@ -2661,9 +2662,9 @@ EOF_OTHER
   # but have 15 s even then, so a slow one isn't cut off
   lim() { [ "$max" -eq 0 ] || { lm=$(( max - $(date +%s) + start )); [ "$lm" -ge 15 ] || lm=15
       [ "$lm" -ge "$1" ] || { echo "$lm"; return; }; }; echo "$1"; }
-  # (some shells say "Terminated" of one that was stopped: for a check, only that is hidden, not what it says itself)
+  # (some shells say "Terminated" of one that was stopped. A check's isn't hidden, since what it says itself must show)
   poll() { { pl=$(timed "$(lim 120)" ad_poll "$ROOT/inbox/$ME"); } 2>/dev/null && [ -n "$pl" ]; }
-  look() { { mail=$(timed "$(lim $((300 * (fails + 1))))" check 2>&4); } 4>&2 2>/dev/null; }
+  look() { mail=$(timed "$(lim $((300 * (fails + 1))))" check); }
   polled=0 start=$hs
   inbox_ok "$ME"; poll && polled=1 last=$pl || last=""
   llat=$(later_read)

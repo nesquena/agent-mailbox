@@ -78,13 +78,14 @@ hangs_at() {
   cat "$T/out"
   [ "$rc" -eq 0 ]
   grep -q -- "-bob-late-$1\.md$" "$T/out"
+  # (the watch says nothing of a poll it stopped, nor of processes as it starts; what a check says shows, its end too)
+  if [ "$1" = ls-remote ] && grep -i terminated "$T/out"; then return 1; fi
   none_left
 }
-# none_left: every helper has ended, and the watch said nothing of the processes it stopped
+# none_left: every helper has ended
 none_left() {
   local p
   for p in $(cat "$T/helpers"); do until_ok 2 gone "$p" || { echo "helper $p was left"; return 1; }; done
-  if grep -i terminated "$T/out"; then return 1; fi
 }
 
 @test "a poll that never answers is given up, and the next one finds the mail" { hangs_at ls-remote; }
@@ -136,6 +137,14 @@ EOF
   none_left
   ! gone "$(cat "$T/other")" || { echo "the other process was stopped"; return 1; }
   kill "$(cat "$T/other")"
+}
+
+@test "a watch started with no stderr reports waiting mail" {
+  # (with /bin/sh as dash, busybox or bash 3.2, a redirection that copies a closed stderr fails what it's on)
+  rm "$BIN/date"
+  run_as bob send alice closed "$T/msg.md"
+  HOME="$T/alice" "$SH" "$CLI" watch 1 1 > "$T/out" 2>&-
+  grep -q -- '-bob-closed\.md$' "$T/out"
 }
 
 @test "a watch started with TERM ignored reports waiting mail at once" {
