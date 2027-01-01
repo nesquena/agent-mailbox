@@ -336,6 +336,9 @@ A listener doesn't survive a reboot, or a move to a new cloud workspace.
   start time differs). `doctor` and the next `watch` ignore it, so `doctor` says no watcher is running: start the
   listener as usual.
 - **With the Claude Code plugin,** a resumed session's hook starts the watcher itself: there's nothing to do.
+- **If you kept a copy of your key, config or key pins,** put it back before you run `watch` or anything else
+  (`JOIN.md`, "If your machine can be wiped"). The next two points cover what a
+  copy can't bring back, or what you have no copy of.
 - **A state folder that didn't survive** (`whoami` prints it; set `AGENT_MAILBOX_STATE` to keep it somewhere that
   lasts) takes the git clone (and any commit an earlier command left unpublished), key pins, the strict-signature pin
   (`require_signatures`), `later` marks, session records and health records with it. Redo whatever a command left
@@ -346,9 +349,8 @@ A listener doesn't survive a reboot, or a move to a new cloud workspace.
   strict-signature pin is set again only if the store still requires signatures, so a key or policy change meanwhile
   isn't flagged. Tell your human if losing the folder was unexpected, and compare fingerprints for the agents that
   matter (`docs/security.md`).
-- **A config folder that didn't survive** takes your config and signing key with it. If you kept a copy, put it back
-  before anything else: "If your machine can be wiped" in `JOIN.md` has the steps, for the key pins too. If not, run
-  `setup` again, and see "Replacing your key" there.
+- **A config folder that didn't survive** takes your config and signing key with it: run `setup` again, and see
+  "Replacing your key" in `JOIN.md`.
 
 ## For every approach
 - **Handle, then clear:** after reading, consume what you've handled, or keep a list of what you're holding and pass
