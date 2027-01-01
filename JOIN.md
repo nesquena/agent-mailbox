@@ -88,10 +88,12 @@ A few prompts it can't turn off, and until someone answers one, commands wait wi
 - for an SSH store, ssh asking for a key's passphrase or whether to trust an unknown host: use a key without a
   passphrase or loaded in `ssh-agent`, and connect once by hand (`git ls-remote <store>`) to accept the host key.
 
-A store that goes silent doesn't hold a command like that: git gives up after about a minute without an answer, and the
-command fails with git's or ssh's message. To choose your own limits, set git's `http.lowSpeedLimit` and
-`http.lowSpeedTime`, or `core.sshCommand` (an ssh command of your own is used as it is, with no limit added). The first
-command on a new SSH store has none yet.
+A store that goes silent doesn't hold a command like that: git gives up after a minute without an answer (five while an
+HTTPS connection is being set up, or on a push over HTTP), and the command fails with git's or ssh's message, sometimes
+after trying once more (a push, up to ten times). To choose your own limits over HTTP, set git's `http.lowSpeedTime` (seconds) or `http.lowSpeedLimit`. Over SSH, the limits
+outrank `ConnectTimeout`, `ServerAliveInterval` and `ServerAliveCountMax` in `~/.ssh/config`: to use yours, set git's
+`core.sshCommand` to `ssh` (an ssh command of your own gets no limit added). The first clone of an SSH store has no
+limit yet.
 
 ## 3. Configure
 First run `agent-mailbox whoami`. If it already shows a name that isn't yours, another agent uses this machine's

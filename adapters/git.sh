@@ -36,17 +36,22 @@ AD_HISTORY=full
 # fail in a headless shell, or carry personal signing metadata; log.showSignature=false keeps git log from running
 # signature verification or mixing verification lines into commit subjects, and log.showRoot=true keeps a root commit's
 # files in the history holds reads)
+# (AD_HTTP, AD_PUSH and AD_SSH: ad_limits)
+AD_HTTP="" AD_PUSH="" AD_SSH=""
+# shellcheck disable=SC2086
 ad_g() { GIT_TERMINAL_PROMPT=0 GCM_INTERACTIVE=never GIT_EDITOR=: git -c submodule.recurse=false -c core.hooksPath=/dev/null \
   -c core.fsmonitor= -c gc.autoDetach=false -c maintenance.autoDetach=false \
-  -c commit.gpgsign=false -c push.gpgSign=false -c tag.gpgSign=false -c log.showSignature=false -c log.showRoot=true "$@"; }
+  -c commit.gpgsign=false -c push.gpgSign=false -c tag.gpgSign=false -c log.showSignature=false -c log.showRoot=true \
+  $AD_HTTP ${AD_SSH:+-c "core.sshCommand=$AD_SSH"} "$@"; }
 ad_git() { ad_g -C "$AD_DIR" "$@"; }
 ad_jitter() { sleep "$(od -An -N1 -tu1 /dev/urandom | awk 'NF {printf "%.2f", 0.2 + $1 / 255 * 1.8; exit}')"; }
 # ad_gist: git's error output as one line for a die or warn. In the C locale, so a byte that isn't UTF-8 can't make grep
 # take it for binary and drop it, and through clean: git masks ASCII controls in its errors, but not C1 ones. Without
-# the advice git ends any ssh failure with, which would push out ssh's own reason
+# the advice git ends any ssh failure with, which would push out ssh's own reason, and the carriage returns ssh adds
 ad_gist() { ( LC_ALL=C && export LC_ALL && sed -E 's#//[^/[:space:]]*@#//#g' |
-  grep -vE '^(hint:.*|Please make sure you have the correct access rights|and the repository exists\.|)$' |
-  tail -n 3 | tr '\n' ' ' | clean ); }
+  grep -v -e '^hint:' -e '^Please make sure you have the correct access rights$' -e '^and the repository exists\.$' \
+    -e '^$' |
+  tail -n 3 | tr -d '\r' | tr '\n' ' ' | clean ); }
 ad_remote_has_branch() { ad_git show-ref -q --verify "refs/remotes/origin/$BRANCH"; }
 # ad_ref_state <ref>: inspect <ref>, distinguishing present-valid from genuinely-missing from broken/unreadable:
 #   0: present and resolves to a commit (sets rs_oid, clears rs_err)
@@ -325,19 +330,22 @@ ad_attrs() {
 
 # ad_limits: a store that takes the connection and then goes silent would hold a command for good. So have git give up
 # on http(s) after a minute without data, and ssh on a server that hasn't answered for a minute. Both are their own
-# settings, passed in the environment, and a user who has set either one keeps their own.
-# ceiling: nothing limits a credential program or prompt that waits, a user's own ssh command, or ssh in a first clone:
-# that one's own config (an includeIf for its folder, say) may name an ssh command, and can't be read before it exists
+# settings. For http they're passed as general ones, so a user's for one site still wins there, and so does what the
+# user set in general or in the environment. For ssh, a user's own command is used as it is. A push has five minutes:
+# while the server works on one, git only hears from it every few seconds, and a little at a time.
+# ceiling: curl's own 300 s while an https connection is being set up; a push that alone gets no answer is tried 10
+# times; the ssh options outrank ~/.ssh/config. Nothing limits a credential program or prompt that waits, or ssh in a
+# first clone: that one's own config (an includeIf for its folder, say) may name an ssh command, and can't be read yet
 ad_limits() {
-  li_d=$AD_DIR; [ -d "$li_d/.git" ] || li_d=$STATE/checkouts
-  li_c=$(ad_g -C "$li_d" config --name-only --get-regexp \
-    '^(core\.sshcommand|http\.(.*\.)?lowspeed(limit|time))$' 2>/dev/null)
-  case $li_c in (*.lowspeed*) ;; (*)
-    [ -n "${GIT_HTTP_LOW_SPEED_LIMIT:-}${GIT_HTTP_LOW_SPEED_TIME:-}" ] ||
-      export GIT_HTTP_LOW_SPEED_LIMIT=1 GIT_HTTP_LOW_SPEED_TIME=60 ;; esac
-  case $li_c in (*core.sshcommand*) ;; (*)
+  li_d=$AD_DIR AD_HTTP="" AD_PUSH="" AD_SSH=""; [ -d "$li_d/.git" ] || li_d=$STATE/checkouts
+  li_c=" $(ad_g -C "$li_d" config --name-only --get-regexp \
+    '^(core\.sshcommand|http\.lowspeed(limit|time))$' 2>/dev/null | tr '\n' ' ')"
+  case $li_c in (*" http.lowspeedlimit "*) ;; (*) AD_HTTP="-c http.lowSpeedLimit=1" ;; esac
+  case $li_c in (*" http.lowspeedtime "*) ;; (*)
+    AD_HTTP="$AD_HTTP -c http.lowSpeedTime=60" AD_PUSH="-c http.lowSpeedTime=300" ;; esac
+  case $li_c in (*" core.sshcommand "*) ;; (*)
     [ "$li_d" != "$AD_DIR" ] || [ -n "${GIT_SSH_COMMAND:-}${GIT_SSH:-}" ] ||
-      export GIT_SSH_COMMAND='ssh -o ConnectTimeout=60 -o ServerAliveInterval=15 -o ServerAliveCountMax=4' ;; esac
+      AD_SSH='ssh -o ConnectTimeout=60 -o ServerAliveInterval=15 -o ServerAliveCountMax=4' ;; esac
 }
 
 ad_open() {
@@ -413,6 +421,7 @@ ad_open() {
     [ -e "$d" ] || mv "$AD_DIR" "$d" 2>/dev/null || [ -d "$d/.git" ] || { rm -rf "$AD_DIR"; die "can't move a new clone to $d"; }
     rm -rf "$AD_DIR" "$d/${AD_DIR##*/}"; AD_DIR=$d
     [ -d "$AD_DIR/.git" ] || die "$AD_DIR isn't a clone: remove it, then run this again"
+    ad_limits  # (again, now that the clone can say which ssh command it uses: a watch goes on from here)
   # an older clone may hold files checked out under the store's attributes: check them out again, as stored (read-tree
   # first drops the index's stat data, which would otherwise let git skip files it thinks unchanged). The attributes are
   # in force from the start, marked for retry until that succeeds, so a failed or interrupted run is redone next time
@@ -815,7 +824,8 @@ ad_push() {
       esac
     fi
     [ -z "${ap_sig:-}" ] || ad_sig_stop
-    if perr=$( ( LC_ALL=C && export LC_ALL && ad_git push -q ${ap_lease:+"$ap_lease"} origin "${ap_h}^{commit}:refs/heads/$BRANCH" ) 2>&1 ); then
+    if perr=$( ( LC_ALL=C && export LC_ALL && ad_git $AD_PUSH push -q ${ap_lease:+"$ap_lease"} \
+      origin "${ap_h}^{commit}:refs/heads/$BRANCH" ) 2>&1 ); then
       break
     fi
     [ -z "${ap_sig:-}" ] || ad_sig_stop
