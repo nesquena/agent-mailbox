@@ -106,33 +106,36 @@ setup_file() {
 }
 
 @test "<command> --help and -h print that command's part of the usage and do nothing else" {
-  local c arg all; all=$("$SH" "$CLI" help)
+  local c arg all want code; all=$("$SH" "$CLI" help)
   for c in setup init register update agents trust send reply list sent read consume later verify holds watch export \
     whoami doctor; do
+    # its lines of the whole usage, without the indent
+    want=$(printf '%s\n' "$all" | awk -v c="$c" '/^  [^ ]/ { on = $1 == c || ($2 == "|" && $3 == c) }
+      on { print substr($0, 3) }')
+    [ -n "$want" ]
+    # (verify's exit 0 means verified)
+    code=0; [ "$c" != verify ] || code=1
     for arg in --help -h; do
       # no state folder, store or name is needed
       run env -u HOME -u XDG_STATE_HOME -u AGENT_MAILBOX_STATE "$(command -v "$SH")" "$CLI" --as alice "$c" "$arg"
-      [ "$status" -eq 0 ] || { printf '%s %s: exit %s\n%s\n' "$c" "$arg" "$status" "$output" >&2; return 1; }
-      # its own entry, whole lines of the usage, and no other command's
-      printf '%s\n' "$output" | awk -v c="$c" '/^[^ ]/ { n++; if ($1 != c && !($2 == "|" && $3 == c)) bad = 1 }
-        END { exit !(n && NR > 0 && !bad) }' || { printf '%s %s:\n%s\n' "$c" "$arg" "$output" >&2; return 1; }
-      [ "${all#*"  ${output%%$'\n'*}"}" != "$all" ] && [ "${all#*"${output##*$'\n'}"}" != "$all" ] ||
-        { printf '%s %s: not from the usage:\n%s\n' "$c" "$arg" "$output" >&2; return 1; }
+      [ "$status" = "$code" ] || { printf '%s %s: exit %s\n%s\n' "$c" "$arg" "$status" "$output" >&2; return 1; }
+      [ "$output" = "$want" ] || { printf '%s %s:\n%s\n' "$c" "$arg" "$output" >&2; return 1; }
     done
   done
-  # one line, several lines, and two lines of the usage for one command
-  run "$SH" "$CLI" consume --help
-  [ "$output" = "$(printf '%s\n' "$all" | grep '^  consume ' | sed 's/^  //')" ]
+  # a command with two entries gets both, and one that shares an entry gets it
   run "$SH" "$CLI" trust --help
   printf '%s\n' "$output" | grep -q '^trust <name> '; printf '%s\n' "$output" | grep -q '^trust --relax '
-  run "$SH" "$CLI" watch --help
-  printf '%s\n' "$output" | grep -q '^ .*`later`'
+  run "$SH" "$CLI" doctor --help
+  printf '%s\n' "$output" | grep -q '^whoami | doctor '
 }
 
-@test "--help with other arguments isn't a request for help" {
-  local arg
+@test "--help never stands in for an answer: beside other arguments, or as a file verify is given" {
+  local arg d="$T/named"; mkdir "$d"
   for arg in -h --help; do
     expect 1 "unknown option $arg" env HOME="$T" "$SH" "$CLI" --as alice holds "$arg" --version v1
+    echo unsigned > "$d/$arg"
+    run sh -c 'cd "$1" && shift && "$@"' - "$d" env HOME="$T" "$(command -v "$SH")" "$CLI" --as alice verify "$arg"
+    [ "$status" -ne 0 ] || { printf 'verify %s: exit 0\n%s\n' "$arg" "$output" >&2; return 1; }
   done
 }
 

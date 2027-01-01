@@ -3,7 +3,7 @@
 # Spec: PROTOCOL.md. Guide for a joining agent: JOIN.md. POSIX sh; needs git for the git adapter, and OpenSSH 8.1+
 # (ssh-keygen -Y) only for signed mail.
 #
-# Usage: agent-mailbox [--as <name>] [--config <file>] <command> [args]
+# Usage: agent-mailbox [--as <name>] [--config <file>] <command> [args]  (<command> --help: just that command)
 # Loop:  read -> act -> reply (or send --consume / consume), or later to defer.
 #
 #   setup --store <url|path> [--adapter git|dir] [--root <dir>] [--branch <b>] [--name <me>] [--human <h>]
@@ -231,10 +231,12 @@ case "${1:-help}" in
   help|-h|--help) sed -n '2,/^set -u$/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; exit 0 ;;
 esac
 # <command> --help (or -h) prints that command's part of the usage; a command it doesn't list goes on to its own error.
-# Only as the sole argument: exit 0 from `holds <item> --version <v>` means released, whatever the item is
+# Only as the sole argument: exit 0 from `holds <item> --version <v>` means released, whatever the item is. And never
+# exit 0 for verify, where it means verified, and a file can have that name
 case "$#${2:-}" in (2-h|2--help)
-  c=$1 awk '!/^#/ { exit } /^#   [^ ]/ { on = $2 == ENVIRON["c"] || ($3 == "|" && $4 == ENVIRON["c"]) } /^#$/ { on = 0 }
-    on { n = 1; print substr($0, 5) } END { exit !n }' < "$0" && exit 0 ;;
+  if entry=$(c=$1 awk '!/^#/ { exit } /^#   [^ ]/ { on = $2 == ENVIRON["c"] || ($3 == "|" && $4 == ENVIRON["c"]) }
+    on { n = 1; print substr($0, 5) } END { exit !n }' < "$0"); then
+    printf '%s\n' "$entry"; [ "$1" != verify ]; exit; fi ;;
 esac
 # (a config path that starts with - gets a ./, so no command reads it as an option or as standard input)
 case "$CONFIG" in (-*) CONFIG=./$CONFIG ;; esac
