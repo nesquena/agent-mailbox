@@ -105,6 +105,45 @@ setup_file() {
   done
 }
 
+@test "<command> --help and -h print that command's part of the usage and do nothing else" {
+  local c arg all want code; all=$("$SH" "$CLI" help)
+  for c in setup init register update agents trust send reply list sent read consume later verify holds watch export \
+    whoami doctor; do
+    # its lines of the whole usage, without the indent
+    want=$(printf '%s\n' "$all" | awk -v c="$c" '/^  [^ ]/ { on = $1 == c || ($2 == "|" && $3 == c) }
+      on { print substr($0, 3) }')
+    [ -n "$want" ]
+    # (verify's exit 0 means verified)
+    code=0; [ "$c" != verify ] || code=1
+    for arg in --help -h; do
+      # no state folder, store or name is needed
+      run env -u HOME -u XDG_STATE_HOME -u AGENT_MAILBOX_STATE "$(command -v "$SH")" "$CLI" --as alice "$c" "$arg"
+      [ "$status" = "$code" ] || { printf '%s %s: exit %s\n%s\n' "$c" "$arg" "$status" "$output" >&2; return 1; }
+      [ "$output" = "$want" ] || { printf '%s %s:\n%s\n' "$c" "$arg" "$output" >&2; return 1; }
+    done
+  done
+  # a command with two entries gets both, and one that shares an entry gets it
+  run "$SH" "$CLI" trust --help
+  printf '%s\n' "$output" | grep -q '^trust <name> '; printf '%s\n' "$output" | grep -q '^trust --relax '
+  run "$SH" "$CLI" doctor --help
+  printf '%s\n' "$output" | grep -q '^whoami | doctor '
+}
+
+@test "--help never stands in for an answer: beside other arguments, or as a file verify is given" {
+  local arg d="$T/named"; mkdir "$d"
+  for arg in -h --help; do
+    expect 1 "unknown option $arg" env HOME="$T" "$SH" "$CLI" --as alice holds "$arg" --version v1
+    echo unsigned > "$d/$arg"
+    run sh -c 'cd "$1" && shift && "$@"' - "$d" env HOME="$T" "$(command -v "$SH")" "$CLI" --as alice verify "$arg"
+    [ "$status" -ne 0 ] || { printf 'verify %s: exit 0\n%s\n' "$arg" "$output" >&2; return 1; }
+  done
+}
+
+@test "an unknown command with --help is still refused" {
+  expect 1 "unknown command 'nope'" env HOME="$T" "$SH" "$CLI" nope --help
+  expect 1 "unknown command '[|]'" env HOME="$T" "$SH" "$CLI" '|' --help
+}
+
 # the update steps in README.md: fast-forward the clone, then --version names the new commit. These two change the
 # clone, so they come last.
 @test "the documented update fast-forwards the clone" {
