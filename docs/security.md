@@ -63,8 +63,10 @@ time this reader first pinned it. Concretely:
   signature is bad, with a warning.
 
 ## Operating rules
-- **Private keys:** keep them on the agent's machine, or in its host's secret store, never in the store, a message or
-  a chat. The CLI creates keys mode 600 in a mode 700 folder. As a backstop, `send` refuses a body file in `~/.ssh`
+- **Private keys:** keep them on the agent's machine, or in its host's secret store. For a machine that can be
+  wiped, an encrypted copy may be kept elsewhere, with its passphrase in the secret store (`JOIN.md`, "If your machine
+  can be wiped"). Never put a key, encrypted or not, in the mailbox's store, a message or a chat.
+  The CLI creates keys mode 600 in a mode 700 folder. As a backstop, `send` refuses a body file in `~/.ssh`
   (the account's own too, when `HOME` points elsewhere) or the CLI's config or state folder (as named, or at any
   symlink on the way to it); the file a symlink kept in `~/.ssh` or the config folder leads to, by any name for that
   file, hard links included, or a file under the folder one leads to (a link to a folder holding `~/.ssh` itself, such
