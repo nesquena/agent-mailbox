@@ -1528,13 +1528,14 @@ setup)
     warn "your pinned keys (and a strict store's pin) stay with the old store settings; for the same mailbox, keep its address as first written"
   fi
   # (a git store's clone goes by those settings and the agent's name, and so does what it holds that isn't published:
-  # no command under the new ones looks there)
+  # no command under the new ones looks there. A push whose answer was lost leaves its change here too, published or not.
+  # ceiling: only this name's clone; another name that uses this config through --as isn't looked up)
   if [ -n "$STORE" ] && [ -n "$ME" ] && [ "$STORE|$ROOT|$BRANCH" != "$store|${root:-mailbox}|${branch:-main}" ] &&
     oid=$(printf '%s' "$STORE|$ROOT|$BRANCH" | sha) && od="$STATE/checkouts/$oid-$ME" && [ -n "$oid" ] && [ -d "$od/.git" ]; then
     # shellcheck disable=SC2046
-    un=$(unset $(git rev-parse --local-env-vars); git -C "$od" rev-list --count HEAD --not --remotes 2>/dev/null) || un=0
+    un=$(unset $(git rev-parse --local-env-vars); git -C "$od" rev-list --count HEAD --not --remotes -- 2>/dev/null) || un=0
     [ "${un:-0}" = 0 ] ||
-      warn "$un change(s) $ME saved but didn't publish stay with the old settings, in $od, and nothing run with the new ones publishes them: go back to the old settings and run agents, or do them again with the new ones"
+      warn "$un change(s) $ME saved stay with the old settings, in $od. They may not be published, and nothing run with the new settings publishes them: go back to the old settings and run agents, or, with the new ones, see what is missing (sent lists mail still waiting) before you do any of them again"
   fi ;;
 init)
   req=false title="agent mailbox" seen=""
@@ -1856,7 +1857,8 @@ end of $$"}
   if [ -n "$replace" ]; then cm="replaces key"; else cm="${cmd}s"; fi
   # (said before it's published, so that one published later, by the next command, has said it too)
   [ -z "$replace" ] || printf 're-send any hold or release you still mean once this is published: in a store that requires signatures, some readers then stop counting the old ones\n'
-  [ -z "$replace" ] || [ -z "$old_pub" ] || [ -n "$samekey" ] || printf 'mail you signed with the old key stops reading verified, unread mail too: run sent once this is published, and send again what is still waiting\n'
+  [ -z "$replace" ] || [ -z "$old_pub" ] || printf '%s stops reading verified, unread mail too: run sent once this is published, and send again what is still waiting\n' \
+    "$([ -n "$samekey" ] && echo 'if this finishes a replacement, mail you signed with the key before this one' || echo 'mail you signed with the old key')"
   AD_UNCHANGED=; ad_commit "mailbox: $ME $cm" $paths
   # (the record and its signature are always written again, so a stale or missing one is replaced; when they come out
   # as they were, the adapter publishes nothing and says so, and so does update, below)

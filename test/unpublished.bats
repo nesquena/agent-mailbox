@@ -77,7 +77,7 @@ protocol() { edit_store store.md "s/^protocol: .*/protocol: $1/" "protocol $1"; 
 }
 
 @test "setup that changes the store's address says what the old copy still holds unpublished, and how to publish it" {
-  local said="1 change\(s\) al saved but didn't publish stay with the old settings, in .*/checkouts/[0-9a-f]+-al,"
+  local said="1 change\(s\) al saved stay with the old settings, in .*/checkouts/[0-9a-f]+-al\\. They may not be published"
   # (the same settings again leave nothing behind)
   run as al setup --store "$T/s.git" --adapter git --name al
   [ "$status" -eq 0 ] && [ "$output" = "wrote $T/h-al/.config/agent-mailbox/config" ] || { echo "$output"; return 1; }

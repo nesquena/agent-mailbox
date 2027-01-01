@@ -650,9 +650,10 @@ setup_file() {
   expect 0 '-again-a-second\.md \[verified' as again-b read
   expect 0 "names this key" as again-a register --replace --key "$T/again-new.pub"
   lacks "$again"
+  has '^if this finishes a replacement, mail you signed with the key before this one stops reading verified'
   run as again-b register --replace --key "$T/again-b.pub"
   [ "$status" -eq 0 ] || fails "adding a key got $status" "$output"
-  lacks "$again"
+  lacks 'stops reading verified'
 }
 
 @test "doctor says when your record is signed with a key that isn't yours" {
