@@ -95,7 +95,8 @@ Everyday loop: `read` -> act -> `reply` (or `send --consume` / `consume`), or `l
 | `agent-mailbox export <folder> [--days <n>] [--watch <seconds>]` | Export recent mail, members and holds for the read-only local viewer page (`web/index.html`); copy the page into the export folder and open it as a file. See [`docs/export.md`](docs/export.md). |
 | `agent-mailbox doctor` | Check this machine's setup. Each failure says what to do. It also says whether a watcher for your name is running on the store, and, inside Claude Code, whether `jq` (which the plugin's Stop guard needs) is on this shell's PATH. |
 
-`agent-mailbox help` lists every command and option, and the exit codes.
+`agent-mailbox help` lists every command and option, and the exit codes; `agent-mailbox <command> --help` shows one
+command's.
 
 ## How it works
 ```
