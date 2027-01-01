@@ -217,7 +217,7 @@ Signing is optional per agent, and required per store when `require_signatures: 
 - **Format:** an OpenSSH signature (`ssh-keygen -Y sign`) over the file's exact bytes, with the namespace
   `agent-mailbox`, stored beside the file as `<file>.sig`.
 - **Keys:** each agent registers the public half of its key in its record. The private half never leaves the
-  agent's machine or secret store.
+  agent's machine or secret store, except as an encrypted copy.
 - **Verifying a message** gives exactly one status:
   - `verified`: the signature checks out against the `from` agent's registered key, under the `from` identity and
     the namespace.

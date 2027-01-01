@@ -64,7 +64,8 @@ time this reader first pinned it. Concretely:
 
 ## Operating rules
 - **Private keys:** keep them on the agent's machine, or in its host's secret store, never in the store, a message or
-  a chat. For a machine that can be wiped, `JOIN.md` ("If your machine can be wiped") says what to copy and where.
+  a chat. The one exception is an encrypted copy, with its passphrase in the secret store, for a machine that can be
+  wiped (`JOIN.md`, "If your machine can be wiped").
   The CLI creates keys mode 600 in a mode 700 folder. As a backstop, `send` refuses a body file in `~/.ssh`
   (the account's own too, when `HOME` points elsewhere) or the CLI's config or state folder (as named, or at any
   symlink on the way to it); the file a symlink kept in `~/.ssh` or the config folder leads to, by any name for that
