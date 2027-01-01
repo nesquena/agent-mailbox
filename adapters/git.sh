@@ -29,7 +29,7 @@ AD_HISTORY=full
 # so a credential that needs one fails at once with git's own message. An askpass program stays on (GIT_ASKPASS,
 # core.askPass, SSH_ASKPASS): many just print a token. credential.interactive=false isn't set: from git 2.47 it turns
 # askpass off too.
-# ceiling: other prompts still wait until someone answers: an askpass program that opens a dialog; a credential helper
+# ceiling: other prompts still wait until someone answers (in a watch, until the poll's time limit): an askpass program that opens a dialog; a credential helper
 # that prompts on its own (after a git upgrade, macOS's git-credential-osxkeychain can make Keychain ask once to let the
 # new helper in); and, for an SSH store, ssh's own prompts (a key's passphrase, an unknown host key)
 # (user git signing settings are turned off too, so mailbox commits, rebases and pushes never prompt for a personal key,

@@ -387,19 +387,24 @@ proc_live() {
   case "${1:-}" in (Z*) return 1 ;; esac
 }
 # end_tree <pid>: stop that process and everything under it (git leaves its ssh or https helper running when it's stopped
-# alone). Without pgrep, only the process itself
+# alone)
 end_tree() { et_k=$(pgrep -P "$1" 2>/dev/null); kill "$1" 2>/dev/null; for et_c in $et_k; do ( end_tree "$et_c" ); done; }
-# timed <seconds> <function> [<arg>...]: run it, and stop it when it takes longer (or this command has gone), with a
-# status above 0. By the clock, so time a machine spent asleep counts. Call it in $(...), with what it prints kept there.
-# ceiling: a process that can't be stopped (on a network folder that's gone, say) is left behind, not waited for
-# (a job in the background ignores a Ctrl-C, so a stop here passes on to it)
-timed() { tm_e=$(( $(date +%s) + $1 )) tm_p=""; shift
-  trap '[ -z "$tm_p" ] || end_tree "$tm_p"; exit 130' INT TERM HUP
-  "$@" & tm_p=$!
-  ( while proc_live "$tm_p"; do
-      [ "$(date +%s)" -lt "$tm_e" ] && kill -0 $$ || { end_tree "$tm_p"; break; }
-      sleep 1; done ) </dev/null >/dev/null 2>&1 & tm_w=$!
-  wait "$tm_p" 2>/dev/null; tm_r=$?; kill "$tm_w" 2>/dev/null; return "$tm_r"; }
+# timed <seconds> <function> [<arg>...]: run it with what it prints kept in TM_OUT, and stop it, with a status above 0,
+# once it has taken that long. It runs in the foreground, so a Ctrl-C reaches it as always; a guard in the background
+# stops what this command runs besides the guard itself. The guard goes by the clock, so time a machine spent asleep
+# counts, and is gone before this returns. In this shell, never in $(...): the guard must be this command's own child.
+# ceiling: without pgrep there's no limit; and a process that can't be stopped (on a network folder that's gone, say) is
+# left behind
+timed() { tm_e=$(( $(date +%s) + $1 )); shift
+  # (no $(...) in the loop: bash 5.2 can miss a TERM while it parses one)
+  ( tm_s=""; trap '[ -z "$tm_s" ] || { kill "$tm_s" && wait "$tm_s"; }; exit 0' TERM
+    while :; do
+      sleep 5 & tm_s=$!; wait "$tm_s"; tm_s=""; kill -0 $$ || exit 0
+      date +%s | { read -r tm_n && [ "$tm_n" -ge "$tm_e" ]; } && break; done
+    trap '' TERM; tm_g=$(exec sh -c 'echo "$PPID"')
+    for tm_k in $(pgrep -P $$); do [ "$tm_k" = "$tm_g" ] || end_tree "$tm_k"; done ) </dev/null >/dev/null 2>&1 & tm_w=$!
+  TM_OUT=$("$@"); tm_r=$?; timed_end; return "$tm_r"; }
+timed_end() { [ -z "${tm_w:-}" ] || { kill "$tm_w" 2>/dev/null; wait "$tm_w" 2>/dev/null; tm_w=""; }; }
 # other_watcher <pid file>: print the pid of a live watcher the file names for this store (not this process): the pid
 # is running, started when the file recorded (when recorded), and its command line (/proc, or ps where there's none, as
 # on macOS) is an agent-mailbox watch. That's stricter than hooks/claude-watch-guard.sh's alive(), which takes any
@@ -2597,7 +2602,7 @@ EOF_OTHER
   # remove the file. The traps are set before the files are written, so a TERM or INT the moment they appear still cleans up)
   sp=""
   unmark() { trap '' INT TERM HUP; um_keep=""
-    [ -z "$sp" ] || { kill "$sp" 2>/dev/null && wait "$sp" 2>/dev/null || :; }
+    [ -z "$sp" ] || { kill "$sp" 2>/dev/null && wait "$sp" 2>/dev/null || :; }; timed_end
     [ -n "$prev_w" ] && other_watcher_line "$prev_w" >/dev/null 2>&1 && um_keep=1
     for pf in "$STATE/run/$ME.pid" "$STATE/run/$ME@$STORE_ID.pid"; do
       plain "$pf" && [ "$(cut -d' ' -f1 "$pf" 2>/dev/null)" = $$ ] || continue
@@ -2642,16 +2647,18 @@ EOF_OTHER
             printf '%s\n' "$files" | while IFS= read -r p; do
               b=${p##*/}; matches "$MSG_RE" "$b"; case $? in (0) ;; (1) continue ;; (*) exit 1 ;; esac
               case " $except $lat " in (*" $b "*) ;; (*) echo "$p" ;; esac; done; }
-  # a store that takes a connection and never answers would hold a poll or a check for good, so each has a time limit, and
-  # one that reaches it has failed. A poll is one round trip; a check may fetch a lot over a slow link, so it has longer,
-  # and longer still after each failure, since a stopped fetch starts again from nothing. Both end soon after max, but have 15 s even then, so a slow one isn't cut off
+  # a store that takes a connection and never answers would hold a poll or a check for good, so each has a time limit,
+  # and one that reaches it has failed. A poll is one round trip; a check may fetch a lot over a slow link, so it has
+  # longer, and longer still after failures, since a stopped fetch starts again from nothing. Both end soon after max,
+  # but have 15 s even then, so a slow one isn't cut off
   lim() { [ "$max" -eq 0 ] || { lm=$(( max - $(date +%s) + start )); [ "$lm" -ge 15 ] || lm=15
       [ "$lm" -ge "$1" ] || { echo "$lm"; return; }; }; echo "$1"; }
-  poll() { timed "$(lim 120)" ad_poll "$ROOT/inbox/$ME" 2>/dev/null; }
+  poll() { timed "$(lim 120)" ad_poll "$ROOT/inbox/$ME" 2>/dev/null && [ -n "$TM_OUT" ]; }
+  look() { timed "$(lim $((300 * (fails + 1))))" check && mail=$TM_OUT; }
   polled=0 start=$(date +%s)
-  inbox_ok "$ME"; last=$(poll) && [ -n "$last" ] && polled=1 || last=""
+  inbox_ok "$ME"; poll && polled=1 last=$TM_OUT || last=""
   llat=$(later_read)
-  if mail=$(timed "$(lim 300)" check); then polled=1 lo=$(date +%s); else last="" mail=""; fi
+  if look; then polled=1 lo=$(date +%s); else last="" mail=""; fi
   hput
   [ -z "$mail" ] || { seen_mail; warn_other_sessions; echo "mail for $ME:"; printf '%s\n' "$mail" | clean; exit 0; }
   # a store it can't reach or read ends the watch loudly after 10 failures in a row, or if max expires without any poll
@@ -2662,13 +2669,13 @@ EOF_OTHER
     again=""
     sleep "$interval" </dev/null >/dev/null 2>&1 & sp=$!; wait "$sp" 2>/dev/null; sp=""
     inbox_ok "$ME"
-    if now=$(poll) && [ -n "$now" ]; then polled=1; else
+    if poll; then polled=1 now=$TM_OUT; else
       fails=$((fails+1)) fail_why="can't reach the store" le="$(date +%s) can't reach the store"; hput
       [ "$fails" -lt 10 ] && continue; die "watch: $fail_why ($fails tries in a row)"
     fi
     nlat=$(later_read)
     [ "$now" != "$last" ] || [ "$nlat" != "$llat" ] || { fails=0 lo=$(date +%s); hput; continue; }
-    if ! mail=$(timed "$(lim $((300 * (fails + 1))))" check); then fails=$((fails+1)) fail_why="can't read the store" le="$(date +%s) can't read the store"; hput
+    if ! look; then fails=$((fails+1)) fail_why="can't read the store" le="$(date +%s) can't read the store"; hput
       [ "$fails" -lt 10 ] && continue; die "watch: $fail_why ($fails tries in a row)"; fi
     polled=1 fails=0 last=$now llat=$nlat lo=$(date +%s); hput
     [ -n "$mail" ] && { seen_mail; warn_other_sessions; echo "mail for $ME:"; printf '%s\n' "$mail" | clean; exit 0; }

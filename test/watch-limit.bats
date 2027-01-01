@@ -18,12 +18,14 @@ setup_file() {
     run_as "$a" register --kind test --about "$a" --no-key
   done
   printf 'hello\n' > "$T/msg.md"
-  # git, with a helper under it, hangs at the command named in hang, and the clock then runs 20 s ahead at each look
+  # git, with a helper under it, hangs at the command named in hang (or takes 7 s at the one in slow); once it hangs, the
+  # clock goes 400 s ahead at each look at it
   cat > "$BIN/git" <<'EOF'
 #!/bin/sh
 h=$(cat "$T/hang" 2>/dev/null)
 case " $* " in
-  (*" ${h:-none} "*) sleep 300 & echo "$!" >> "$T/helpers"; echo "$$" >> "$T/hung"; wait; exit 1 ;;
+  (*" ${h:-none} "*) sh -c 'echo "$$" >> "$T/helpers"; echo "$PPID" >> "$T/hung"; exec sleep 300'; exit 1 ;;
+  (*" $(cat "$T/slow" 2>/dev/null || echo none) "*) sleep 7 ;;
 esac
 exec "$REAL_GIT" "$@"
 EOF
@@ -31,12 +33,13 @@ EOF
 #!/bin/sh
 [ "$*" = +%s ] || exec "$REAL_DATE" "$@"
 [ ! -e "$T/hang" ] && [ ! -e "$T/ahead" ] || echo >> "$T/ahead"
-echo $(( $("$REAL_DATE" +%s) + 20 * $(cat "$T/ahead" 2>/dev/null | wc -l) ))
+echo $(( $("$REAL_DATE" +%s) + 400 * $(cat "$T/ahead" 2>/dev/null | wc -l) ))
 EOF
   chmod +x "$BIN/git" "$T/date"
 }
 
-setup() { WATCH_PID=""; cp "$T/date" "$BIN/date"; rm -f "$T/hang" "$T/ahead" "$T/helpers" "$T/hung" "$T/out"; }
+setup() { WATCH_PID=""; cp "$T/date" "$BIN/date"; rm -f "$T/hang" "$T/slow" "$T/ahead" "$T/helpers" "$T/hung" "$T/out"
+  local m; for m in $(run_as alice list 2>/dev/null | sed -n 's#^mailbox/.*/##p'); do run_as alice consume "$m"; done; }
 
 teardown() {
   local p
@@ -74,34 +77,47 @@ hangs_at() {
   cat "$T/out"
   [ "$rc" -eq 0 ]
   grep -q -- "-bob-late-$1\.md$" "$T/out"
-  local p; for p in $(cat "$T/helpers"); do until_ok 5 gone "$p" || { echo "helper $p was left"; return 1; }; done
-  run_as alice consume "$(run_as alice list | sed 's#.*/##')"
+  none_left
 }
+none_left() { local p; for p in $(cat "$T/helpers"); do until_ok 2 gone "$p" || { echo "helper $p was left"; return 1; }; done; }
 
 @test "a poll that never answers is given up, and the next one finds the mail" { hangs_at ls-remote; }
 
 @test "a check that never answers is given up, and the next one finds the mail" { hangs_at fetch; }
 
-@test "Ctrl-C ends a watch at once while a poll gets no answer" {
+@test "Ctrl-C ends a watch at once while a poll gets no answer, pressed twice too" {
   # (a job of its own, as at a terminal: the signal goes to the whole group, and the clock stays as it is)
   rm "$BIN/date"
   set -m; watch 1 0; set +m
   echo ls-remote > "$T/hang"
   until_ok 30 test -s "$T/hung"
-  kill -INT -- "-$WATCH_PID"
+  kill -INT -- "-$WATCH_PID"; kill -INT -- "-$WATCH_PID" 2>/dev/null || true
   until_ok 10 gone "$WATCH_PID" || { echo "the watch is still waiting"; return 1; }
   local rc=0; wait "$WATCH_PID" || rc=$?; WATCH_PID=""
   [ "$rc" -eq 130 ]
-  local p; for p in $(cat "$T/helpers"); do until_ok 5 gone "$p" || { echo "helper $p was left"; return 1; }; done
+  none_left
 }
 
-@test "a store that never answers ends watch soon after its limit, saying so" {
-  watch 3 30
+@test "a store that stops answering ends watch soon after its limit, saying so" {
+  rm "$BIN/date"
+  watch 1 5
+  until_ok 30 polled
   echo ls-remote > "$T/hang"
-  until_ok 60 gone "$WATCH_PID" || { echo "the watch is still waiting"; return 1; }
+  # (a poll has 15 s past the limit, never its usual 120)
+  until_ok 45 gone "$WATCH_PID" || { echo "the watch is still waiting"; return 1; }
   local rc=0; wait "$WATCH_PID" || rc=$?; WATCH_PID=""
   cat "$T/out"
-  # (1 when no poll had succeeded before it hung, 2 when one had)
-  [ "$rc" -eq 1 ] || [ "$rc" -eq 2 ]
-  grep -q "can't reach the store" "$T/out"
+  [ "$rc" -eq 2 ]
+  grep -q "last poll failed (can't reach the store)" "$T/out"
+  none_left
+}
+
+@test "a poll slower than the watch's own limit isn't cut off" {
+  rm "$BIN/date"
+  run_as bob send alice slow "$T/msg.md"
+  echo ls-remote > "$T/slow"
+  PATH="$BIN:$PATH" run run_as alice watch 1 1
+  echo "$output"
+  [ "$status" -eq 0 ]
+  printf '%s\n' "$output" | grep -q -- '-bob-slow\.md$'
 }
