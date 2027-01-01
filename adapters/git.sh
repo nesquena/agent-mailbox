@@ -36,10 +36,17 @@ AD_HISTORY=full
 # fail in a headless shell, or carry personal signing metadata; log.showSignature=false keeps git log from running
 # signature verification or mixing verification lines into commit subjects, and log.showRoot=true keeps a root commit's
 # files in the history holds reads)
+# (AD_HTTP, AD_ASK and AD_SSH: ad_limits)
+AD_HTTP="" AD_ASK="" AD_SSH=""
+# shellcheck disable=SC2086
 ad_g() { GIT_TERMINAL_PROMPT=0 GCM_INTERACTIVE=never GIT_EDITOR=: git -c submodule.recurse=false -c core.hooksPath=/dev/null \
   -c core.fsmonitor= -c gc.autoDetach=false -c maintenance.autoDetach=false \
-  -c commit.gpgsign=false -c push.gpgSign=false -c tag.gpgSign=false -c log.showSignature=false -c log.showRoot=true "$@"; }
+  -c commit.gpgsign=false -c push.gpgSign=false -c tag.gpgSign=false -c log.showSignature=false -c log.showRoot=true \
+  $AD_HTTP ${AD_SSH:+-c "core.sshCommand=$AD_SSH"} "$@"; }
 ad_git() { ad_g -C "$AD_DIR" "$@"; }
+# ad_ask <ref pattern...>: what the store has for them
+# shellcheck disable=SC2086
+ad_ask() { ad_git $AD_ASK ls-remote origin "$@"; }
 ad_jitter() { sleep "$(od -An -N1 -tu1 /dev/urandom | awk 'NF {printf "%.2f", 0.2 + $1 / 255 * 1.8; exit}')"; }
 # ad_gist: git's error output as one line for a die or warn. In the C locale, so a byte that isn't UTF-8 can't make grep
 # take it for binary and drop it, and through clean: git masks ASCII controls in its errors, but not C1 ones
@@ -240,7 +247,8 @@ ad_fetch_branch() {
   fb_gc=""
   if [ "${1:-}" = --no-gc ]; then fb_gc=1; shift; fi
   fb_dst=$1; shift
-  fb_lb=$( ( LC_ALL=C && export LC_ALL && ad_git ls-remote origin "refs/heads/$BRANCH" ) 2>&1 ) || { printf '%s\n' "$fb_lb"; return 1; }
+  fb_lb=$( ( LC_ALL=C && export LC_ALL && ad_ask "refs/heads/$BRANCH" ) 2>&1 ) ||
+    { printf '%s\n' "$fb_lb"; return 1; }
   fb_want=$(printf '%s\n' "$fb_lb" | awk -F'\t' -v r="refs/heads/$BRANCH" \
     '$2 == r && $1 ~ /^[0-9a-f]+$/ && length($1) >= 40 { print $1; f = 1; exit } END { exit f ? 0 : 2 }') || return 2
   fb_prev=$(ad_ref_oid "$fb_dst") || fb_prev=""
@@ -290,7 +298,7 @@ ad_fetch_branch() {
 
 # ad_ambiguous_refs: store refs that git's refspec abbreviation rules match for refs/heads/$BRANCH, one per line
 ad_ambiguous_refs() {
-  ar_out=$(ad_git ls-remote origin \
+  ar_out=$(ad_ask \
     "refs/refs/heads/$BRANCH" \
     "refs/tags/refs/heads/$BRANCH" \
     "refs/heads/refs/heads/$BRANCH" \
@@ -318,6 +326,31 @@ ad_attrs() {
   [ ! -f "$af" ] || IFS= read -r al < "$af"
   [ "$al" = "$AD_ATTRS" ] && return 1
   ad_attrs_put "${1:-}" || die "can't write $af"
+}
+
+# ad_limits: a store that takes the connection and then goes silent would hold a command for good. So have git and ssh
+# give up on one that gives no first answer for a minute, or nothing for five once it's under way: a server at work on
+# a fetch or a push, or a slow line, can look silent for a while. Over http a git call gets one limit, so the short one
+# is for asking what the store has (AD_ASK), as a fetch does first. All are git's and ssh's own settings. For http
+# they're passed as general ones, so a user's for one site still wins there, and so does what the user set in general or
+# in the environment. For ssh, a user's own command is used as it is, and so is a kind of ssh they've named, which may
+# not know these options.
+# ceiling: a server or line so slow that nothing comes in that time is taken for silent; curl's own 300 s while an https
+# connection is being set up; a push that alone gets no answer is tried 10 times; the ssh options outrank ~/.ssh/config,
+# count the time a jump host or ProxyCommand takes, prompts included, and need git 2.10. Nothing limits a credential
+# program or prompt that waits, a git:// store, or ssh on a connection that's already shared or whose server answers
+# while the git on it hangs. A first clone has no ssh limit, and may miss a user's http one: its own config (an
+# includeIf for its folder, say) can't be read yet
+ad_limits() {
+  li_d=$AD_DIR AD_HTTP="" AD_ASK="" AD_SSH=""; [ -d "$li_d/.git" ] || li_d=$STATE/checkouts
+  li_c=" $(ad_g -C "$li_d" config --name-only --get-regexp \
+    '^(core\.sshcommand|ssh\.variant|http\.lowspeed(limit|time))$' 2>/dev/null | tr '\n' ' ')"
+  case $li_c in (*" http.lowspeedlimit "*) ;; (*) AD_HTTP="-c http.lowSpeedLimit=1" ;; esac
+  case $li_c in (*" http.lowspeedtime "*) ;; (*)
+    AD_HTTP="$AD_HTTP -c http.lowSpeedTime=300" AD_ASK="-c http.lowSpeedTime=60" ;; esac
+  case $li_c in (*" core.sshcommand "*|*" ssh.variant "*) ;; (*)
+    [ "$li_d" != "$AD_DIR" ] || [ -n "${GIT_SSH_COMMAND:-}${GIT_SSH:-}${GIT_SSH_VARIANT:-}" ] ||
+      AD_SSH='ssh -o ConnectTimeout=60 -o ServerAliveInterval=15 -o ServerAliveCountMax=20' ;; esac
 }
 
 ad_open() {
@@ -356,6 +389,7 @@ ad_open() {
     [ "$gd" = .git ] || die "the clone $AD_DIR is damaged: remove it and run again; anything it hadn't published goes with it"
     ad_clean_refs
   fi
+  ad_limits
   if [ ! -d "$AD_DIR/.git" ]; then
     # set the clone up under a temporary name and move it into place once it's complete, so a command cut off
     # part-way never leaves a clone that later commands take as ready. ceiling: that cut-off one's .<id>.<pid> folder
@@ -392,6 +426,7 @@ ad_open() {
     [ -e "$d" ] || mv "$AD_DIR" "$d" 2>/dev/null || [ -d "$d/.git" ] || { rm -rf "$AD_DIR"; die "can't move a new clone to $d"; }
     rm -rf "$AD_DIR" "$d/${AD_DIR##*/}"; AD_DIR=$d
     [ -d "$AD_DIR/.git" ] || die "$AD_DIR isn't a clone: remove it, then run this again"
+    ad_limits  # (again, now that the clone can say which ssh command it uses: a watch goes on from here)
   # an older clone may hold files checked out under the store's attributes: check them out again, as stored (read-tree
   # first drops the index's stat data, which would otherwise let git skip files it thinks unchanged). The attributes are
   # in force from the start, marked for retry until that succeeds, so a failed or interrupted run is redone next time
@@ -794,7 +829,8 @@ ad_push() {
       esac
     fi
     [ -z "${ap_sig:-}" ] || ad_sig_stop
-    if perr=$( ( LC_ALL=C && export LC_ALL && ad_git push -q ${ap_lease:+"$ap_lease"} origin "${ap_h}^{commit}:refs/heads/$BRANCH" ) 2>&1 ); then
+    if perr=$( ( LC_ALL=C && export LC_ALL && ad_git push -q ${ap_lease:+"$ap_lease"} \
+      origin "${ap_h}^{commit}:refs/heads/$BRANCH" ) 2>&1 ); then
       break
     fi
     [ -z "${ap_sig:-}" ] || ad_sig_stop
@@ -1109,7 +1145,7 @@ ad_commit() {
 # own exit). ls-remote matches a pattern against the end of ref names, so refs/heads/x/refs/heads/main matches main too:
 # only the exact name counts
 ad_ls_branch() {
-  lb=$(ad_git ls-remote origin "refs/heads/$BRANCH") || return
+  lb=$(ad_ask "refs/heads/$BRANCH") || return
   printf '%s\n' "$lb" | awk -F'\t' -v r="refs/heads/$BRANCH" \
     '$2 == r && $1 ~ /^[0-9a-f]+$/ && length($1) >= 40 { print $1; f = 1; exit } END { exit f ? 0 : 2 }'
 }
