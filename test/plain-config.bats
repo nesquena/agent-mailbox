@@ -231,6 +231,12 @@ EOF
   run kl setup --name bob
   [ "$status" -eq 0 ]
   printf '%s\n' "$output" | grep -Fq "no longer names the signing key $k" || { echo "$output" >&2; return 1; }
+  # when the line can't be shown, the config stays as it was
+  printf '%s\n' "$line" >> "$c"; cp "$c" "$c.was"
+  mkdir -p "$T/s-nosed"; printf '#!/bin/sh\nexit 1\n' > "$T/s-nosed/sed"; chmod +x "$T/s-nosed/sed"
+  expect 1 "can't work out the config's key line" \
+    env PATH="$T/s-nosed:$PATH" HOME="$h" AGENT_MAILBOX_CONFIG="$c" AGENT_MAILBOX_NAME= "$SH" "$CLI" setup --name carol
+  cmp "$c" "$c.was"
 }
 
 @test "session_name never needs tr" {
