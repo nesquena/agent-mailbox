@@ -4,6 +4,7 @@
 load helpers
 
 setup_file() {
+  export BATS_NO_PARALLELIZE_WITHIN_FILE=true
   export T RG; T=$(workdir) RG=$(command -v git)
   git init -q --bare "$T/store.git"
   git --git-dir="$T/store.git" symbolic-ref HEAD refs/heads/main
