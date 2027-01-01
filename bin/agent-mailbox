@@ -1529,13 +1529,14 @@ setup)
   fi
   # (a git store's clone goes by those settings and the agent's name, and so does what it holds that isn't published:
   # no command under the new ones looks there. A push whose answer was lost leaves its change here too, published or not.
-  # ceiling: only this name's clone; another name that uses this config through --as isn't looked up)
+  # ceiling: only this name's clone, and not when only the adapter changes; another name that uses this config through
+  # --as isn't looked up)
   if [ -n "$STORE" ] && [ -n "$ME" ] && [ "$STORE|$ROOT|$BRANCH" != "$store|${root:-mailbox}|${branch:-main}" ] &&
     oid=$(printf '%s' "$STORE|$ROOT|$BRANCH" | sha) && od="$STATE/checkouts/$oid-$ME" && [ -n "$oid" ] && [ -d "$od/.git" ]; then
     # shellcheck disable=SC2046
-    un=$(unset $(git rev-parse --local-env-vars); git -C "$od" rev-list --count HEAD --not --remotes -- 2>/dev/null) || un=0
+    un=$(unset $(git rev-parse --local-env-vars 2>/dev/null); git -C "$od" rev-list --count HEAD --not --remotes -- 2>/dev/null) || un=0
     [ "${un:-0}" = 0 ] ||
-      warn "$un change(s) $ME saved stay with the old settings, in $od. They may not be published, and nothing run with the new settings publishes them: go back to the old settings and run agents, or, with the new ones, see what is missing (sent lists mail still waiting) before you do any of them again"
+      warn "$un change(s) $ME saved stay with the old settings, in $od. They may not be published, and nothing run with the new settings publishes them: go back to the old settings, run agents, then change them again (if the old address can't push, see JOIN.md, step 2)"
   fi ;;
 init)
   req=false title="agent mailbox" seen=""

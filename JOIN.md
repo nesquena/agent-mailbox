@@ -70,7 +70,8 @@ from HTTPS to ssh to get push access, run the command that exited 4 (`init` or `
 back to the old address without first deleting its copy: `checkouts/<id>-<name>` in the state folder (`whoami` shows
 it), the one where `git -C <that folder> remote get-url origin` shows the old address. Deleting that copy also drops any
 other change it held that wasn't published (`git -C <that folder> log --oneline HEAD --not --remotes` lists them): redo
-what it held, a send, a consume or an update. (`setup` warns when the address you leave has any.) A new address has pins and a strict mark of its own, so each sender's key
+what it held, a send, a consume or an update. (`setup` warns when the address you leave has any.
+Before you send a message again, ask its recipient: it may have gone out after all.) A new address has pins and a strict mark of its own, so each sender's key
 is trusted again on first use (pins are kept per store, and shared by agents using the same state folder: see
 "Replacing your key"). (If you do run `register` again with the same address, it publishes the saved record and then
 says "already registered": that's your own record.)
