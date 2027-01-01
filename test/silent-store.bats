@@ -3,8 +3,11 @@
 
 load helpers
 
+# own_git: git and ssh as they come, without the settings of whoever runs the tests
+own_git() { unset GIT_SSH_COMMAND GIT_SSH GIT_SSH_VARIANT GIT_CONFIG_GLOBAL; export GIT_CONFIG_NOSYSTEM=1; }
+
 setup_file() {
-  unset GIT_SSH_COMMAND GIT_SSH GIT_SSH_VARIANT
+  own_git
   export BATS_NO_PARALLELIZE_WITHIN_FILE=true
   export T RG; T=$(workdir) RG=$(command -v git)
   git init -q --bare "$T/store.git"
@@ -25,13 +28,13 @@ EOF
   cp "$T/calls" "$T/first"
   PATH="$T/bin:$PATH" mail register --kind tester --about alice --no-key >/dev/null
 }
-setup() { unset GIT_SSH_COMMAND GIT_SSH GIT_SSH_VARIANT; rm -f "$T/calls" "$T/home/.gitconfig"; PATH="$T/bin:$PATH"; }
+setup() { own_git; rm -f "$T/calls" "$T/home/.gitconfig"; PATH="$T/bin:$PATH"; }
 
 mail() { HOME="$T/home" "$SH" "$CLI" "$@"; }
 # calls <command...>: run it, and print each call of ssh it made
 calls() { "$@" >/dev/null 2>&1 || :; cat "$T/calls"; }
 
-LIMIT='-o ConnectTimeout=60 -o ServerAliveInterval=15 -o ServerAliveCountMax=4'
+LIMIT='-o ConnectTimeout=60 -o ServerAliveInterval=15 -o ServerAliveCountMax=20'
 
 @test "over ssh, every call to a git store has a time limit" {
   calls mail list > "$T/got"

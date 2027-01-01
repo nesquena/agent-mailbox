@@ -332,17 +332,19 @@ ad_attrs() {
   ad_attrs_put "${1:-}" || die "can't write $af"
 }
 
-# ad_limits: a store that takes the connection and then goes silent would hold a command for good. So have git give up
-# on http(s) when no data comes for five minutes, or for one when it only asks what the store has (AD_ASK), as a fetch
-# does first: a server at work on a fetch or a push sends so little that git can take it for silent. Have ssh give up on
-# a server that hasn't answered for a minute. Both are their own settings. For http they're passed as general ones, so a
-# user's for one site still wins there, and so does what the user set in general or in the environment. For ssh, a
-# user's own command is used as it is, and so is a kind of ssh they've named, which may not know these options.
-# ceiling: curl's own 300 s while an https connection is being set up; a push that alone gets no answer is tried 10
-# times; the ssh options outrank ~/.ssh/config, and count the time someone takes to answer a jump host's prompt. Nothing
-# limits a credential program or prompt that waits, a git:// store, or ssh on a connection that's already shared or whose
-# server answers while the git on it hangs. A first clone has no ssh limit, and may miss a user's http one: its own
-# config (an includeIf for its folder, say) can't be read yet
+# ad_limits: a store that takes the connection and then goes silent would hold a command for good. So have git and ssh
+# give up on one that gives no first answer for a minute, or nothing for five once it's under way: a server at work on
+# a fetch or a push, or a slow line, can look silent for a while. Over http a git call gets one limit, so the short one
+# is for asking what the store has (AD_ASK), as a fetch does first. All are git's and ssh's own settings. For http
+# they're passed as general ones, so a user's for one site still wins there, and so does what the user set in general or
+# in the environment. For ssh, a user's own command is used as it is, and so is a kind of ssh they've named, which may
+# not know these options.
+# ceiling: a server or line so slow that nothing comes in that time is taken for silent; curl's own 300 s while an https
+# connection is being set up; a push that alone gets no answer is tried 10 times; the ssh options outrank ~/.ssh/config,
+# count the time someone takes to answer a jump host's prompt, and need git 2.10. Nothing limits a credential program or
+# prompt that waits, a git:// store, or ssh on a connection that's already shared or whose server answers while the git
+# on it hangs. A first clone has no ssh limit, and may miss a user's http one: its own config (an includeIf for its
+# folder, say) can't be read yet
 ad_limits() {
   li_d=$AD_DIR AD_HTTP="" AD_ASK="" AD_SSH=""; [ -d "$li_d/.git" ] || li_d=$STATE/checkouts
   li_c=" $(ad_g -C "$li_d" config --name-only --get-regexp \
@@ -352,7 +354,7 @@ ad_limits() {
     AD_HTTP="$AD_HTTP -c http.lowSpeedTime=300" AD_ASK="-c http.lowSpeedTime=60" ;; esac
   case $li_c in (*" core.sshcommand "*|*" ssh.variant "*) ;; (*)
     [ "$li_d" != "$AD_DIR" ] || [ -n "${GIT_SSH_COMMAND:-}${GIT_SSH:-}${GIT_SSH_VARIANT:-}" ] ||
-      AD_SSH='ssh -o ConnectTimeout=60 -o ServerAliveInterval=15 -o ServerAliveCountMax=4' ;; esac
+      AD_SSH='ssh -o ConnectTimeout=60 -o ServerAliveInterval=15 -o ServerAliveCountMax=20' ;; esac
 }
 
 ad_open() {

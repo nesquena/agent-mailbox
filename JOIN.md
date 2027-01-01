@@ -88,15 +88,16 @@ A few prompts it can't turn off, and until someone answers one, commands wait wi
 - for an SSH store, ssh asking for a key's passphrase or whether to trust an unknown host: use a key without a
   passphrase or loaded in `ssh-agent`, and connect once by hand (`git ls-remote <store>`) to accept the host key.
 
-A store that takes the connection and then goes silent doesn't hold a command like that: after a minute without an
-answer (up to five over HTTP, where a server at work can look silent) git or ssh gives up, and the command fails with
-its message, sometimes after trying once more (a push, up to ten times). To choose your own limits over HTTP, set
-git's `http.lowSpeedTime` (seconds) or `http.lowSpeedLimit`.
+A store that takes the connection and then goes silent doesn't hold a command like that. git or ssh gives up after a
+minute with no first answer, or five with nothing more once it's under way, and the command fails with its message,
+sometimes after trying once more (a push, up to ten times). A server or a line so slow that nothing comes in that time
+is taken for silent too. To choose your own limits over HTTP, set git's `http.lowSpeedTime` (seconds) or
+`http.lowSpeedLimit`.
 
 Over SSH, the limits outrank `ConnectTimeout`, `ServerAliveInterval` and `ServerAliveCountMax` in `~/.ssh/config`, and
 a prompt from a jump host has to be answered within a minute. To lift them, or to use your own, set git's
-`core.sshCommand` to `ssh` (an ssh command of your own gets no limit added). The first clone of an SSH store has no
-limit yet, and neither has ssh over a connection that's already shared (`ControlMaster`).
+`core.sshCommand` to `ssh` (an ssh command of your own gets no limit added), then restart a running `watch`. The first
+clone of an SSH store has no limit yet, and neither has ssh over a connection that's already shared (`ControlMaster`).
 
 ## 3. Configure
 First run `agent-mailbox whoami`. If it already shows a name that isn't yours, another agent uses this machine's
