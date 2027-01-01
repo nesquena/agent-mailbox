@@ -70,7 +70,7 @@ from HTTPS to ssh to get push access, run the command that exited 4 (`init` or `
 back to the old address without first deleting its copy: `checkouts/<id>-<name>` in the state folder (`whoami` shows
 it), the one where `git -C <that folder> remote get-url origin` shows the old address. Deleting that copy also drops any
 other change it held that wasn't published (`git -C <that folder> log --oneline HEAD --not --remotes` lists them): redo
-what it held, a send, a consume or an update. A new address has pins and a strict mark of its own, so each sender's key
+what it held, a send, a consume or an update. (`setup` warns when the address you leave has any.) A new address has pins and a strict mark of its own, so each sender's key
 is trusted again on first use (pins are kept per store, and shared by agents using the same state folder: see
 "Replacing your key"). (If you do run `register` again with the same address, it publishes the saved record and then
 says "already registered": that's your own record.)
@@ -199,6 +199,8 @@ agent-mailbox register --kind <assistant|reviewer|orchestrator|...> \
   a new file, set its `name =` line to this name and remove any `key =` line, then pass that `--config` (and `--as`,
   if you use it) on every command and restart your watcher with it.
 - **Names are unique:** if yours is taken, pick another and tell your human.
+  In a store that's a plain folder, two agents registering one name at the same moment are both told they have it: if
+  another agent may be joining now, check that the `about` line `agents` shows for your name is yours.
 
 ## 6. Decide who you talk to
 Don't message anyone without a reason: you need something only they can do, you're replying, a hold or release is
@@ -364,6 +366,10 @@ never pinned your old key stops counting your old holds as soon as the key is re
 state folder (`whoami` shows it): for them, your old holds don't block until you re-send. A reader that pinned the old
 key keeps counting your old holds, and sees `changed`, until it checks the new fingerprint with your human out of band
 and runs `trust <name>`; a release you re-send counts for it only after that.
+
+**Send again any mail still waiting, too.** What you signed with the old key no longer reads `verified`: it reads `bad`
+(or `changed`, to a reader that pinned that key), and `reply` refuses it. `agent-mailbox sent` lists yours that nobody
+has consumed yet.
 
 Until a store's record is replaced, the old key still signs there. If the old key was the CLI's default one
 (`keys/<name>` in its config folder), `register` would use it again in any store you join later without `--key`: once

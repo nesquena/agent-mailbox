@@ -631,6 +631,30 @@ setup_file() {
   expect 0 "^ok   fin-a's record signature is verified" as fin-a doctor
 }
 
+@test "register --replace says to send waiting mail again, and only when there was a key to replace" {
+  have_ssh || skip "needs ssh-keygen -Y"
+  local again='^mail you signed with the old key stops reading verified, unread mail too: run sent once this is published, and send again'
+  init_store again dir
+  echo hi > "$T/again.md"
+  as again-a register --kind t --about x >/dev/null
+  as again-b setup --store "$STORE" --adapter dir --name again-b >/dev/null
+  as again-b register --kind t --about y --no-key >/dev/null
+  as again-a send again-b first "$T/again.md" >/dev/null
+  ssh-keygen -q -t ed25519 -N '' -f "$T/again-new"
+  ssh-keygen -q -t ed25519 -N '' -f "$T/again-b"
+  expect 0 "$again" as again-a register --replace --key "$T/again-new.pub"
+  # (what it says holds: the message waits, and no longer reads verified)
+  expect 0 '-again-a-first\.md' as again-a sent
+  expect 0 '-again-a-first\.md \[bad\]' as again-b read
+  as again-a send again-b second "$T/again.md" >/dev/null
+  expect 0 '-again-a-second\.md \[verified' as again-b read
+  expect 0 "names this key" as again-a register --replace --key "$T/again-new.pub"
+  lacks "$again"
+  run as again-b register --replace --key "$T/again-b.pub"
+  [ "$status" -eq 0 ] || fails "adding a key got $status" "$output"
+  lacks "$again"
+}
+
 @test "doctor says when your record is signed with a key that isn't yours" {
   have_ssh || skip "needs ssh-keygen -Y"
   init_store swp dir strict

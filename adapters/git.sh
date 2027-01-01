@@ -1120,9 +1120,11 @@ ad_poll() { ad_ls_branch; pr=$?; [ "$pr" -ne 2 ] || pr=0; return "$pr"; }
 
 # ad_peek <dir>: files under <dir> in the store's latest state, without touching the working tree
 # (no auto-gc/maintenance outside ad_lock: a watcher shouldn't run pack-refs or repack concurrently with lock-holding commands)
+# (it lists the commit its own fetch got, not the ref: another watcher for the name fetches into that too, and can put an
+# older one there in between)
 ad_peek() {
   ad_fetch_branch --no-gc refs/agent-mailbox/peek >/dev/null || return 1
-  pl=$(ad_git ls-tree refs/agent-mailbox/peek "$1/" 2>/dev/null) || return 1
+  pl=$(ad_git ls-tree "$fb_got" "$1/" 2>/dev/null) || return 1
   [ -z "$pl" ] || printf '%s\n' "$pl" | awk -F'\t' '$1 ~ /^100(644|755) blob / { print $2 }'
 }
 

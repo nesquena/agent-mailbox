@@ -1264,7 +1264,7 @@ notes.md"'
     expect "a peek that keeps failing ends watch loudly after 10 tries" 1 "can't read the store \\(10 tries in a row" \
       failpeek all bob watch 1 30
     # (and so does one whose listing fails after its fetch: the listing's own status, never a pipe's)
-    mkdir -p "$W/faillist"; printf '%s\n' '#!/bin/sh' 'case " $* " in (*" ls-tree refs/agent-mailbox/peek "*) exit 128 ;; esac' \
+    mkdir -p "$W/faillist"; printf '%s\n' '#!/bin/sh' 'case " $* " in (*" ls-tree "*" mailbox/inbox/bob/ "*) exit 128 ;; esac' \
       'exec "$REAL_GIT" "$@"' > "$W/faillist/git"; chmod +x "$W/faillist/git"
     faillist() { (REAL_GIT=$real_git PATH="$W/faillist:$PATH"; export REAL_GIT PATH; as "$@"); }
     expect "and so does a peek whose listing keeps failing" 1 "can't read the store \\(10 tries in a row" faillist bob watch 1 30

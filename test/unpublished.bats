@@ -76,6 +76,24 @@ protocol() { edit_store store.md "s/^protocol: .*/protocol: $1/" "protocol $1"; 
   waiting | grep -q -- "-al-held\.md$"
 }
 
+@test "setup that changes the store's address says what the old copy still holds unpublished, and how to publish it" {
+  local said="1 change\(s\) al saved but didn't publish stay with the old settings, in .*/checkouts/[0-9a-f]+-al,"
+  # (the same settings again leave nothing behind)
+  run as al setup --store "$T/s.git" --adapter git --name al
+  [ "$status" -eq 0 ] && [ "$output" = "wrote $T/h-al/.config/agent-mailbox/config" ] || { echo "$output"; return 1; }
+  run env AGENT_MAILBOX_NAME=al HOME="$T/h-al" "$SH" "$CLI" setup --store "$T/s.git" --adapter git --name other
+  [ "$status" -eq 0 ] && [ "$output" = "wrote $T/h-al/.config/agent-mailbox/config" ] || { echo "$output"; return 1; }
+  as al setup --store "$T/s.git" --adapter git --name al >/dev/null
+  expect 0 "$said" as al setup --store "file://$T/s.git" --adapter git --name al
+  expect 3 "^no mail from al waiting" as al sent
+  as al setup --store "$T/s.git" --adapter git --name al >/dev/null
+  as al agents >/dev/null 2>&1
+  [ "$(published held)" = 1 ]
+  # (and with all of it published, there's nothing to say)
+  run as al setup --store "file://$T/s.git" --adapter git --name al
+  [ "$status" -eq 0 ] && [ "$output" = "wrote $T/h-al/.config/agent-mailbox/config" ] || { echo "$output"; return 1; }
+}
+
 @test "a saved message goes out though its recipient retired, and sent lists it" {
   as bo update --status retired >/dev/null
   expect 0 "publishing 1 commit\(s\) left from an earlier command" as al agents
