@@ -36,8 +36,8 @@ AD_HISTORY=full
 # fail in a headless shell, or carry personal signing metadata; log.showSignature=false keeps git log from running
 # signature verification or mixing verification lines into commit subjects, and log.showRoot=true keeps a root commit's
 # files in the history holds reads)
-# (AD_HTTP, AD_PUSH and AD_SSH: ad_limits)
-AD_HTTP="" AD_PUSH="" AD_SSH=""
+# (AD_HTTP, AD_ASK and AD_SSH: ad_limits)
+AD_HTTP="" AD_ASK="" AD_SSH=""
 # shellcheck disable=SC2086
 ad_g() { GIT_TERMINAL_PROMPT=0 GCM_INTERACTIVE=never GIT_EDITOR=: git -c submodule.recurse=false -c core.hooksPath=/dev/null \
   -c core.fsmonitor= -c gc.autoDetach=false -c maintenance.autoDetach=false \
@@ -248,7 +248,8 @@ ad_fetch_branch() {
   fb_gc=""
   if [ "${1:-}" = --no-gc ]; then fb_gc=1; shift; fi
   fb_dst=$1; shift
-  fb_lb=$( ( LC_ALL=C && export LC_ALL && ad_git ls-remote origin "refs/heads/$BRANCH" ) 2>&1 ) || { printf '%s\n' "$fb_lb"; return 1; }
+  fb_lb=$( ( LC_ALL=C && export LC_ALL && ad_git $AD_ASK ls-remote origin "refs/heads/$BRANCH" ) 2>&1 ) ||
+    { printf '%s\n' "$fb_lb"; return 1; }
   fb_want=$(printf '%s\n' "$fb_lb" | awk -F'\t' -v r="refs/heads/$BRANCH" \
     '$2 == r && $1 ~ /^[0-9a-f]+$/ && length($1) >= 40 { print $1; f = 1; exit } END { exit f ? 0 : 2 }') || return 2
   fb_prev=$(ad_ref_oid "$fb_dst") || fb_prev=""
@@ -298,7 +299,7 @@ ad_fetch_branch() {
 
 # ad_ambiguous_refs: store refs that git's refspec abbreviation rules match for refs/heads/$BRANCH, one per line
 ad_ambiguous_refs() {
-  ar_out=$(ad_git ls-remote origin \
+  ar_out=$(ad_git $AD_ASK ls-remote origin \
     "refs/refs/heads/$BRANCH" \
     "refs/tags/refs/heads/$BRANCH" \
     "refs/heads/refs/heads/$BRANCH" \
@@ -329,22 +330,25 @@ ad_attrs() {
 }
 
 # ad_limits: a store that takes the connection and then goes silent would hold a command for good. So have git give up
-# on http(s) after a minute without data, and ssh on a server that hasn't answered for a minute. Both are their own
-# settings. For http they're passed as general ones, so a user's for one site still wins there, and so does what the
-# user set in general or in the environment. For ssh, a user's own command is used as it is. A push has five minutes:
-# while the server works on one, git only hears from it every few seconds, and a little at a time.
+# on http(s) when no data comes for five minutes, or for one when it only asks what the store has (AD_ASK), as a fetch
+# does first: a server at work on a fetch or a push sends so little that git can take it for silent. Have ssh give up on
+# a server that hasn't answered for a minute. Both are their own settings. For http they're passed as general ones, so a
+# user's for one site still wins there, and so does what the user set in general or in the environment. For ssh, a
+# user's own command is used as it is, and so is a kind of ssh they've named, which may not know these options.
 # ceiling: curl's own 300 s while an https connection is being set up; a push that alone gets no answer is tried 10
-# times; the ssh options outrank ~/.ssh/config. Nothing limits a credential program or prompt that waits, or ssh in a
-# first clone: that one's own config (an includeIf for its folder, say) may name an ssh command, and can't be read yet
+# times; the ssh options outrank ~/.ssh/config, and count the time someone takes to answer a jump host's prompt. Nothing
+# limits a credential program or prompt that waits, a git:// store, or ssh on a connection that's already shared or whose
+# server answers while the git on it hangs. A first clone has no ssh limit, and may miss a user's http one: its own
+# config (an includeIf for its folder, say) can't be read yet
 ad_limits() {
-  li_d=$AD_DIR AD_HTTP="" AD_PUSH="" AD_SSH=""; [ -d "$li_d/.git" ] || li_d=$STATE/checkouts
+  li_d=$AD_DIR AD_HTTP="" AD_ASK="" AD_SSH=""; [ -d "$li_d/.git" ] || li_d=$STATE/checkouts
   li_c=" $(ad_g -C "$li_d" config --name-only --get-regexp \
-    '^(core\.sshcommand|http\.lowspeed(limit|time))$' 2>/dev/null | tr '\n' ' ')"
+    '^(core\.sshcommand|ssh\.variant|http\.lowspeed(limit|time))$' 2>/dev/null | tr '\n' ' ')"
   case $li_c in (*" http.lowspeedlimit "*) ;; (*) AD_HTTP="-c http.lowSpeedLimit=1" ;; esac
   case $li_c in (*" http.lowspeedtime "*) ;; (*)
-    AD_HTTP="$AD_HTTP -c http.lowSpeedTime=60" AD_PUSH="-c http.lowSpeedTime=300" ;; esac
-  case $li_c in (*" core.sshcommand "*) ;; (*)
-    [ "$li_d" != "$AD_DIR" ] || [ -n "${GIT_SSH_COMMAND:-}${GIT_SSH:-}" ] ||
+    AD_HTTP="$AD_HTTP -c http.lowSpeedTime=300" AD_ASK="-c http.lowSpeedTime=60" ;; esac
+  case $li_c in (*" core.sshcommand "*|*" ssh.variant "*) ;; (*)
+    [ "$li_d" != "$AD_DIR" ] || [ -n "${GIT_SSH_COMMAND:-}${GIT_SSH:-}${GIT_SSH_VARIANT:-}" ] ||
       AD_SSH='ssh -o ConnectTimeout=60 -o ServerAliveInterval=15 -o ServerAliveCountMax=4' ;; esac
 }
 
@@ -824,7 +828,7 @@ ad_push() {
       esac
     fi
     [ -z "${ap_sig:-}" ] || ad_sig_stop
-    if perr=$( ( LC_ALL=C && export LC_ALL && ad_git $AD_PUSH push -q ${ap_lease:+"$ap_lease"} \
+    if perr=$( ( LC_ALL=C && export LC_ALL && ad_git push -q ${ap_lease:+"$ap_lease"} \
       origin "${ap_h}^{commit}:refs/heads/$BRANCH" ) 2>&1 ); then
       break
     fi
@@ -1140,7 +1144,7 @@ ad_commit() {
 # own exit). ls-remote matches a pattern against the end of ref names, so refs/heads/x/refs/heads/main matches main too:
 # only the exact name counts
 ad_ls_branch() {
-  lb=$(ad_git ls-remote origin "refs/heads/$BRANCH") || return
+  lb=$(ad_git $AD_ASK ls-remote origin "refs/heads/$BRANCH") || return
   printf '%s\n' "$lb" | awk -F'\t' -v r="refs/heads/$BRANCH" \
     '$2 == r && $1 ~ /^[0-9a-f]+$/ && length($1) >= 40 { print $1; f = 1; exit } END { exit f ? 0 : 2 }'
 }

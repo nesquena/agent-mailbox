@@ -4,6 +4,7 @@
 load helpers
 
 setup_file() {
+  unset GIT_SSH_COMMAND GIT_SSH GIT_SSH_VARIANT
   export BATS_NO_PARALLELIZE_WITHIN_FILE=true
   export T RG; T=$(workdir) RG=$(command -v git)
   git init -q --bare "$T/store.git"
@@ -12,6 +13,7 @@ setup_file() {
   # ssh, standing in for a server on this machine: notes how it was called, and runs what git asks for
   cat > "$T/bin/ssh" <<'EOF'
 #!/bin/sh
+[ "$1" != -G ] || exit 0  # (git asking a command it doesn't know whether it's OpenSSH)
 printf '%s|%s\n' "${0##*/}" "$*" >> "$T/calls"
 for c in "$@"; do :; done
 exec sh -c "$c"
@@ -23,9 +25,9 @@ EOF
   cp "$T/calls" "$T/first"
   PATH="$T/bin:$PATH" mail register --kind tester --about alice --no-key >/dev/null
 }
-setup() { rm -f "$T/calls" "$T/home/.gitconfig"; PATH="$T/bin:$PATH"; }
+setup() { unset GIT_SSH_COMMAND GIT_SSH GIT_SSH_VARIANT; rm -f "$T/calls" "$T/home/.gitconfig"; PATH="$T/bin:$PATH"; }
 
-mail() { HOME="$T/home" GIT_SSH_VARIANT=ssh "$SH" "$CLI" "$@"; }
+mail() { HOME="$T/home" "$SH" "$CLI" "$@"; }
 # calls <command...>: run it, and print each call of ssh it made
 calls() { "$@" >/dev/null 2>&1 || :; cat "$T/calls"; }
 
@@ -63,6 +65,17 @@ LIMIT='-o ConnectTimeout=60 -o ServerAliveInterval=15 -o ServerAliveCountMax=4'
   ! grep -v '^own-ssh|-4 ' "$T/got" || return 1
 }
 
+@test "a kind of ssh the user names gets no options added" {
+  git config --file "$T/home/.gitconfig" ssh.variant simple
+  calls mail list > "$T/got"
+  cat "$T/got"
+  [ "$(grep -c '^ssh|host ' "$T/got")" -eq "$(wc -l < "$T/got")" ]
+  rm "$T/home/.gitconfig" "$T/calls"
+  export GIT_SSH_VARIANT=simple
+  calls mail list > "$T/got"
+  [ "$(grep -c '^ssh|host ' "$T/got")" -eq "$(wc -l < "$T/got")" ]
+}
+
 @test "an ssh command set for the clone's folder alone is used as it is" {
   git config --file "$T/home/work" core.sshCommand own-ssh
   git config --file "$T/home/.gitconfig" "includeIf.gitdir:$(cd "$T/home" && pwd -P)/.path" "$T/home/work"
@@ -73,7 +86,7 @@ LIMIT='-o ConnectTimeout=60 -o ServerAliveInterval=15 -o ServerAliveCountMax=4'
 }
 
 @test "an ssh failure shows ssh's own reason" {
-  printf '#!/bin/sh\nprintf "Connection to host timed out\\r\\n" >&2\nexit 255\n' > "$T/bin/no-ssh"
+  printf '#!/bin/sh\nprintf "Connection to host timed out\\r\\n\\nsecond line\\n" >&2\nexit 255\n' > "$T/bin/no-ssh"
   chmod +x "$T/bin/no-ssh"
   export GIT_SSH=no-ssh
   run mail list
@@ -88,7 +101,7 @@ limits() {
   cat > "$T/bin/git" <<'EOF'
 #!/bin/sh
 c= i=0 k=0
-for a in "$@"; do [ "$c" ] || case $a in (ls-remote|push) c=$a ;; (*) i=$((i + 1)) ;; esac; done
+for a in "$@"; do [ "$c" ] || case $a in (ls-remote|fetch|push) c=$a ;; (*) i=$((i + 1)) ;; esac; done
 [ -z "$c" ] || (
   for a in "$@"; do k=$((k + 1)); [ "$k" -gt 1 ] || set --; [ "$k" -gt "$i" ] || set -- "$@" "$a"; done
   g() { "$RG" "$@" config --get-urlmatch "http.lowSpeed$w" "$U"; }
@@ -102,16 +115,16 @@ EOF
   sort -u "$T/http" | tr '\n' ' '
 }
 
-@test "over http, git gives up after a minute without data, and on a push after five" {
-  [ "$(limits https://store.example/x)" = "ls-remote 1/60 push 1/300 " ]
+@test "over http, git gives up after five minutes without data, and after one when it asks what the store has" {
+  [ "$(limits https://store.example/x)" = "fetch 1/300 ls-remote 1/60 push 1/300 " ]
 }
 
 @test "a user's own http limits win: general ones, each on its own, and one site's for that site alone" {
   git config --file "$T/home/.gitconfig" http.lowSpeedTime 500
-  [ "$(limits https://store.example/x)" = "ls-remote 1/500 push 1/500 " ]
+  [ "$(limits https://store.example/x)" = "fetch 1/500 ls-remote 1/500 push 1/500 " ]
   git config --file "$T/home/.gitconfig" --unset http.lowSpeedTime
   git config --file "$T/home/.gitconfig" http.lowSpeedLimit 10
   git config --file "$T/home/.gitconfig" http.https://slow.example/.lowSpeedTime 900
-  [ "$(limits https://store.example/x)" = "ls-remote 10/60 push 10/300 " ]
-  [ "$(limits https://slow.example/x)" = "ls-remote 10/900 push 10/900 " ]
+  [ "$(limits https://store.example/x)" = "fetch 10/300 ls-remote 10/60 push 10/300 " ]
+  [ "$(limits https://slow.example/x)" = "fetch 10/900 ls-remote 10/900 push 10/900 " ]
 }
