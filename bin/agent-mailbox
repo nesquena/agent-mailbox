@@ -1460,7 +1460,7 @@ JS_ESC='function esc(s,  i) { if (s !~ /[\001-\037"\\<\377]/) return s
 js() { js_o=$(printf '%s' "$1" | LC_ALL=C tr '\000' '\377' | LC_ALL=C awk "$JS_ESC"'
   BEGIN { printf "\"" } { printf "%s%s", (NR > 1 ? "\\u000a" : ""), esc($0) } END { printf "\"" }')
   case "$js_o" in (\"*\") printf '%s' "$js_o" ;; (*) return 1 ;; esac; }
-ex_redact() { printf '%s' "$1" | sed -E 's#([A-Za-z][A-Za-z0-9+.-]*://)[^/[:space:]]*@#\1#g; s#(^|[[:space:]'"'"'"])[^/:@[:space:]'"'"'"]+@([^/:[:space:]'"'"'"]+:)#\1\2#g'; }
+ex_redact() { printf '%s' "$1" | sed -E 's#([A-Za-z][A-Za-z0-9+.-]*://)[^][/:[:space:]]*:([0-9]*[^0-9/@[:space:]][^/@[:space:]]*|[0-9]{6,})/[^[:space:]]*@#\1#g; s#([A-Za-z][A-Za-z0-9+.-]*://)[^/[:space:]]*@#\1#g; s#(^|[[:space:]'"'"'"])[^/:@[:space:]'"'"'"]+@([^/:[:space:]'"'"'"]+:)#\1\2#g'; }
 ex_put() ( umask 077; ep_f=$1 ep_t="${1%/*}/.${1##*/}.tmp.$$"; rm -f "$ep_t" 2>/dev/null; [ ! -L "$ep_f" ] && [ ! -d "$ep_f" ] || exit 1
   ( trap '' XFSZ; set -C; cat > "$ep_t" ) 2>/dev/null && plain "$ep_t" && [ "$(tail -c 4 "$ep_t")" = '});' ] && mv -f "$ep_t" "$ep_f" 2>/dev/null || { rm -f "$ep_t" 2>/dev/null; exit 1; } )
 # ex_whole <file>: it was written to its end. Every piece of data.js ends with its only line break (in text, a line break
@@ -1515,6 +1515,9 @@ setup)
   keep_key=""
   [ -z "$old_name" ] || [ "$name" != "$old_name" ] || [ "$store" != "$old_store" ] || [ "$STORE" != "$old_store" ] ||
     case "$old_key" in (*"$NL"*|*"$CR"*) ;; (*) keep_key=$old_key ;; esac
+  gone_key=""
+  [ -z "$old_key" ] || [ -n "$keep_key" ] || gone_key=$(printf '%s' "$old_key" | clean) ||
+    die "can't work out the config's key line (did sed fail?), so $CONFIG is as it was"
   [ -z "$adapter" ] || adapter_ok "$adapter" "$adapter_src" 1
   [ -z "$root" ] || root_ok "$root" || die "root must be a relative path of letters, digits, '.', '_' and '-' (no part '..' or '.git' in any case, or starting with '-'), not '$root' $(val_note root "$root_src" 1)"
   [ -z "$branch" ] || branch_ok "$branch" || die "bad branch name '$branch' $(val_note branch "$branch_src" 1)"
@@ -1528,6 +1531,7 @@ setup)
 }${keep_key:+key = $keep_key
 }")"
   printf 'wrote %s\n' "$CONFIG"
+  [ -z "$gone_key" ] || warn "the config no longer names the signing key $gone_key, which belongs to the name and store it was set up for. If you set those up again, put this line back in the config: key = $gone_key"
   # pinned keys (and a strict store's pin) belong to the store's settings as written: new settings, even the same
   # mailbox spelled another way, start with none, so say so when the old settings had some (setup can't tell a
   # re-spelled address from another mailbox, so it carries nothing over)
@@ -1701,7 +1705,7 @@ register|update)
       if [ ! -f "$KEY" ]; then
         mkdir -p "$(dirname "$KEY")" && chmod 700 "$(dirname "$KEY")"
         ssh-keygen -q -t ed25519 -N '' -C "$NS:$ME" -f "$KEY" || die "ssh-keygen failed"
-        printf 'generated a signing key at %s (keep the private half on this machine only)\n' "$KEY"
+        printf 'generated a signing key at %s (keep the private half to yourself: never in the store, a message or a chat)\n' "$KEY"
       fi
       pub=$(own_pub)
       # (with none, the record would say the agent has no key)

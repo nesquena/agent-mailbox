@@ -270,6 +270,47 @@ EOF
   [ "$status" -eq 1 ]
   case "$output" in (*'secret123'*) echo "$output" >&2; return 1 ;; esac
   case "$output" in (*'alice:'*) echo "$output" >&2; return 1 ;; esac
+
+  # the same for an address git calls invalid (here, a / before the @)
+  for u in "alice:abc/def@ghi@" "alice@corp.invalid:abc/def@" "alice:1abc/def@" "alice:123456/def@"; do
+    HOME="$hc" "$SH" "$CLI" setup --store "https://${u}example.invalid/org/store.git" >/dev/null 2>&1
+    expect 0 "^$" env HOME="$hc" GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.$T/bare.git.insteadOf" \
+      GIT_CONFIG_VALUE_0="https://${u}example.invalid/org/store.git" "$SH" "$CLI" export "$out-3"
+    load_export "$out-3/data.js" "$out-3/status.js" "
+      if (data.store.address !== 'https://example.invalid/org/store.git')
+        throw new Error('unexpected address: ' + data.store.address);
+    "
+    for c in export agents; do
+      [ "$c" = agents ] || set -- "$out-2"
+      run env HOME="$hc" "$SH" "$CLI" "$c" "$@"
+      set --
+      [ "$status" -eq 1 ]
+      case "$output" in (*alice*|*corp*|*abc*|*def*|*ghi*|*123456*) echo "$output" >&2; return 1 ;; esac
+      printf '%s\n' "$output" | grep -q '//example.invalid/org/store.git' || { echo "$output" >&2; return 1; }
+    done
+  done
+}
+
+@test "a valid store address keeps its port and an @ in its path" {
+  local hc="$T/home-port" out="$T/exp-port" u c
+  mkdir -p "$hc"
+  for u in example.invalid:8443/org/team@box.git example.invalid/a:b/team@box.git "[::1]:8443/org/team@box.git"; do
+    for c in "" alice@ alice:tok@; do
+      HOME="$hc" "$SH" "$CLI" setup --store "https://$c$u" >/dev/null 2>&1
+      expect 0 "^$" env HOME="$hc" GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.$T/bare.git.insteadOf" \
+        GIT_CONFIG_VALUE_0="https://$c$u" "$SH" "$CLI" export "$out"
+      load_export "$out/data.js" "$out/status.js" "
+        if (data.store.address !== 'https://$u') throw new Error('unexpected address: ' + data.store.address);
+      "
+    done
+  done
+  # and in git's own error messages
+  for u in example.invalid:8443/org/team@box.git example.invalid:8443/org//a:b/team@box.git "[::1]:1/org/team@box.git"; do
+    HOME="$hc" "$SH" "$CLI" setup --store "https://$u" >/dev/null 2>&1
+    run env HOME="$hc" "$SH" "$CLI" agents
+    [ "$status" -eq 1 ]
+    printf '%s\n' "$output" | grep -Fq "https://$u" || { echo "$output" >&2; return 1; }
+  done
 }
 
 @test "export --watch rewrites only status.js when idle, preserves data.js on error, updates on new mail and pin change" {

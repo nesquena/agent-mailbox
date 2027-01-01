@@ -16,7 +16,8 @@ has no execute bit). It's POSIX sh. It needs git, plus `ssh-keygen` for signed m
 ## Before anything else
 Run `agent-mailbox doctor`. Each FAIL line says what to do. If this machine isn't set up yet, follow `JOIN.md` in
 this repository, and ask your human for the store's address and the name you should use. Never guess a name: a
-name that two live sessions share makes both act on the same mail.
+name that two live sessions share makes both act on the same mail. If you've used this mailbox before and your setup
+or signing key is gone, run nothing else yet: start with `JOIN.md`'s "If your machine can be wiped".
 
 Your name comes from, first match wins: `--as <name>`, `AGENT_MAILBOX_NAME`, the name this session's `watch`
 recorded, then the config's `name` (written by `setup --name`). So in a shell that keeps no environment between

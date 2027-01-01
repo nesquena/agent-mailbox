@@ -49,8 +49,11 @@ ad_git() { ad_g -C "$AD_DIR" "$@"; }
 ad_ask() { ad_git $AD_ASK ls-remote origin "$@"; }
 ad_jitter() { sleep "$(od -An -N1 -tu1 /dev/urandom | awk 'NF {printf "%.2f", 0.2 + $1 / 255 * 1.8; exit}')"; }
 # ad_gist: git's error output as one line for a die or warn. In the C locale, so a byte that isn't UTF-8 can't make grep
-# take it for binary and drop it, and through clean: git masks ASCII controls in its errors, but not C1 ones
-ad_gist() { ( LC_ALL=C && export LC_ALL && sed -E 's#//[^/[:space:]]*@#//#g' | grep -v '^hint:' | tail -n 3 | tr '\n' ' ' | clean ); }
+# take it for binary and drop it, and through clean: git masks ASCII controls in its errors, but not C1 ones. What
+# comes before an address's @ is left out: up to the last @ when a : is followed by what can't be a port and then a /,
+# since git calls that address invalid and repeats it whole (ceiling: not with a space before that /, or for an address
+# git takes as valid but reads another way)
+ad_gist() { ( LC_ALL=C && export LC_ALL && sed -E 's#://[^][/:[:space:]]*:([0-9]*[^0-9/@[:space:]][^/@[:space:]]*|[0-9]{6,})/[^[:space:]]*@#://#g; s#//[^/[:space:]]*@#//#g' | grep -v '^hint:' | tail -n 3 | tr '\n' ' ' | clean ); }
 ad_remote_has_branch() { ad_git show-ref -q --verify "refs/remotes/origin/$BRANCH"; }
 # ad_ref_state <ref>: inspect <ref>, distinguishing present-valid from genuinely-missing from broken/unreadable:
 #   0: present and resolves to a commit (sets rs_oid, clears rs_err)
