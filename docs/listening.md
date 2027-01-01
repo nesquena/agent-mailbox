@@ -33,6 +33,10 @@ that runs somewhere that stays up (approach 4).
     left; one-shot commands such as `list` or `send` exit 4 if that leftover push is cut off, or 130 if the push
     already finished before the command did its own work).
 
+  A poll that gets no answer within 120 s, or a check within 300 s (longer after each failure), is stopped and
+  counts as failed, so a connection that goes silent doesn't hold the watch up. Near `<max>` they have less time, but at least 15 s. The sync that `watch`
+  starts with has no such limit.
+
   `--except <file>` leaves out mail you're holding for that one watcher run, so it doesn't count as new (to set mail
   aside across watcher restarts without repeating `--except`, use `later` below).
 - **`agent-mailbox later [--undo] [<file>...]`** records mail you're keeping in your inbox to act on later, in your

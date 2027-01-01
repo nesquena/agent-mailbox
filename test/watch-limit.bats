@@ -1,0 +1,107 @@
+#!/usr/bin/env bats
+# test/watch-limit.bats: watch against a store that takes the connection and never answers.
+# Run with bats-core: `bats test/watch-limit.bats` (also picked up by `test/run.sh`'s bats section).
+
+load helpers
+BATS_NO_PARALLELIZE_WITHIN_FILE=true
+
+setup_file() {
+  T=$(workdir) BIN="$T/bin" REAL_GIT=$(command -v git) REAL_DATE=$(command -v date)
+  export T BIN REAL_GIT REAL_DATE
+  mkdir -p "$BIN"
+  git init -q --bare -b main "$T/store.git"
+  local a
+  for a in alice bob; do
+    mkdir -p "$T/$a"
+    run_as "$a" setup --store "$T/store.git" --name "$a"
+    [ "$a" = bob ] || run_as alice init
+    run_as "$a" register --kind test --about "$a" --no-key
+  done
+  printf 'hello\n' > "$T/msg.md"
+  # git, with a helper under it, hangs at the command named in hang, and the clock then runs 20 s ahead at each look
+  cat > "$BIN/git" <<'EOF'
+#!/bin/sh
+h=$(cat "$T/hang" 2>/dev/null)
+case " $* " in
+  (*" ${h:-none} "*) sleep 300 & echo "$!" >> "$T/helpers"; echo "$$" >> "$T/hung"; wait; exit 1 ;;
+esac
+exec "$REAL_GIT" "$@"
+EOF
+  cat > "$T/date" <<'EOF'
+#!/bin/sh
+[ "$*" = +%s ] || exec "$REAL_DATE" "$@"
+[ ! -e "$T/hang" ] && [ ! -e "$T/ahead" ] || echo >> "$T/ahead"
+echo $(( $("$REAL_DATE" +%s) + 20 * $(cat "$T/ahead" 2>/dev/null | wc -l) ))
+EOF
+  chmod +x "$BIN/git" "$T/date"
+}
+
+setup() { WATCH_PID=""; cp "$T/date" "$BIN/date"; rm -f "$T/hang" "$T/ahead" "$T/helpers" "$T/hung" "$T/out"; }
+
+teardown() {
+  local p
+  rm -f "$T/hang"
+  for p in $(cat "$T/helpers" "$T/hung" 2>/dev/null) $WATCH_PID; do kill "$p" 2>/dev/null || true; done
+  [ -z "$WATCH_PID" ] || wait "$WATCH_PID" 2>/dev/null || true
+}
+
+run_as() { local a=$1; shift; HOME="$T/$a" "$SH" "$CLI" "$@"; }
+
+# until_ok <seconds> <command...>: wait for it to succeed
+until_ok() { local n=$(( $1 * 5 )); shift; while ! "$@"; do n=$((n - 1)); [ "$n" -gt 0 ] || return 1; sleep 0.2; done; }
+started() { ls "$T"/alice/.local/state/agent-mailbox/run/alice@*.health >/dev/null 2>&1; }
+polled() { grep -Eq '^last_ok [1-9]' "$T"/alice/.local/state/agent-mailbox/run/alice@*.health 2>/dev/null; }
+gone() { ! kill -0 "$1" 2>/dev/null; }
+
+# watch <interval> <max>: start alice's, and wait until it's up (its first sync, which has no limit, is done)
+watch() {
+  rm -f "$T"/alice/.local/state/agent-mailbox/run/alice@*.health
+  PATH="$BIN:$PATH" HOME="$T/alice" "$SH" "$CLI" watch "$1" "$2" > "$T/out" 2>&1 3>&- &
+  WATCH_PID=$!
+  until_ok 30 started
+}
+
+# hangs_at <git command>: alice's watch reports mail sent while that command of its own hung, and leaves no helper
+hangs_at() {
+  watch 1 0
+  until_ok 30 polled
+  echo "$1" > "$T/hang"
+  run_as bob send alice "late-$1" "$T/msg.md"
+  until_ok 30 test -s "$T/hung"
+  rm -f "$T/hang"; echo >> "$T/ahead"
+  until_ok 40 gone "$WATCH_PID" || { echo "the watch is still waiting"; return 1; }
+  local rc=0; wait "$WATCH_PID" || rc=$?; WATCH_PID=""
+  cat "$T/out"
+  [ "$rc" -eq 0 ]
+  grep -q -- "-bob-late-$1\.md$" "$T/out"
+  local p; for p in $(cat "$T/helpers"); do until_ok 5 gone "$p" || { echo "helper $p was left"; return 1; }; done
+  run_as alice consume "$(run_as alice list | sed 's#.*/##')"
+}
+
+@test "a poll that never answers is given up, and the next one finds the mail" { hangs_at ls-remote; }
+
+@test "a check that never answers is given up, and the next one finds the mail" { hangs_at fetch; }
+
+@test "Ctrl-C ends a watch at once while a poll gets no answer" {
+  # (a job of its own, as at a terminal: the signal goes to the whole group, and the clock stays as it is)
+  rm "$BIN/date"
+  set -m; watch 1 0; set +m
+  echo ls-remote > "$T/hang"
+  until_ok 30 test -s "$T/hung"
+  kill -INT -- "-$WATCH_PID"
+  until_ok 10 gone "$WATCH_PID" || { echo "the watch is still waiting"; return 1; }
+  local rc=0; wait "$WATCH_PID" || rc=$?; WATCH_PID=""
+  [ "$rc" -eq 130 ]
+  local p; for p in $(cat "$T/helpers"); do until_ok 5 gone "$p" || { echo "helper $p was left"; return 1; }; done
+}
+
+@test "a store that never answers ends watch soon after its limit, saying so" {
+  watch 3 30
+  echo ls-remote > "$T/hang"
+  until_ok 60 gone "$WATCH_PID" || { echo "the watch is still waiting"; return 1; }
+  local rc=0; wait "$WATCH_PID" || rc=$?; WATCH_PID=""
+  cat "$T/out"
+  # (1 when no poll had succeeded before it hung, 2 when one had)
+  [ "$rc" -eq 1 ] || [ "$rc" -eq 2 ]
+  grep -q "can't reach the store" "$T/out"
+}
