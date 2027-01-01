@@ -203,6 +203,36 @@ EOF
   done
 }
 
+@test "setup says when it drops the config's key, and the line it gives brings the key back" {
+  local h="$T/home-keyline" c="$T/keyline.conf" k="$T/keyline key" line
+  mkdir -p "$h"
+  printf 'store = %s\nadapter = dir\nname = alice\nkey = %s\n' "$T/store" "$k" > "$c"
+  kl() { env HOME="$h" AGENT_MAILBOX_CONFIG="$c" AGENT_MAILBOX_NAME= "$SH" "$CLI" "$@"; }
+
+  # the same name and store keep the line, and say nothing of it
+  run kl setup --human jo
+  [ "$status" -eq 0 ]
+  [ "$output" = "wrote $c" ]
+  # another store drops it, and says so
+  run kl setup --store "$T/store-custom"
+  [ "$status" -eq 0 ]
+  line=$(printf '%s\n' "$output" | sed -n 's/.*put this line back in the config: //p')
+  [ "$line" = "key = $k" ] || { echo "$output" >&2; return 1; }
+  run grep '^key' "$c"
+  [ "$status" -eq 1 ]
+  # with no key line there's nothing to say
+  run kl setup --store "$T/store"
+  [ "$status" -eq 0 ]
+  [ "$output" = "wrote $c" ]
+  printf '%s\n' "$line" >> "$c"
+  run kl whoami
+  printf '%s\n' "$output" | grep -Fq "key:     $k" || { echo "$output" >&2; return 1; }
+  # another name drops it too
+  run kl setup --name bob
+  [ "$status" -eq 0 ]
+  printf '%s\n' "$output" | grep -Fq "no longer names the signing key $k" || { echo "$output" >&2; return 1; }
+}
+
 @test "session_name never needs tr" {
   local shims="$T/s-tr" hit="$T/s-tr.hit" state="$T/home-alice/.local/state/agent-mailbox" mode
   mkdir -p "$shims" "$state/sessions"

@@ -270,6 +270,17 @@ EOF
   [ "$status" -eq 1 ]
   case "$output" in (*'secret123'*) echo "$output" >&2; return 1 ;; esac
   case "$output" in (*'alice:'*) echo "$output" >&2; return 1 ;; esac
+
+  # the same for an address git calls invalid (here, a / before the @)
+  HOME="$hc" "$SH" "$CLI" setup --store "https://alice:abc/def@ghi@example.invalid/org/store.git" >/dev/null 2>&1
+  for c in export agents; do
+    [ "$c" = agents ] || set -- "$out-2"
+    run env HOME="$hc" "$SH" "$CLI" "$c" "$@"
+    set --
+    [ "$status" -eq 1 ]
+    case "$output" in (*alice:*|*abc*|*def*|*ghi*) echo "$output" >&2; return 1 ;; esac
+    printf '%s\n' "$output" | grep -q '//example.invalid/org/store.git' || { echo "$output" >&2; return 1; }
+  done
 }
 
 @test "export --watch rewrites only status.js when idle, preserves data.js on error, updates on new mail and pin change" {
