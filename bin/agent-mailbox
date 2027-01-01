@@ -1526,6 +1526,17 @@ setup)
   if [ -n "$STORE" ] && [ "$STORE|$ROOT|$BRANCH" != "$store|${root:-mailbox}|${branch:-main}" ] &&
     oid=$(printf '%s' "$STORE|$ROOT|$BRANCH" | sha) && [ -n "$oid" ] && [ -n "$(ls -A "$STATE/pins/$oid" 2>/dev/null)" ]; then
     warn "your pinned keys (and a strict store's pin) stay with the old store settings; for the same mailbox, keep its address as first written"
+  fi
+  # (a git store's clone goes by those settings and the agent's name, and so does what it holds that isn't published:
+  # no command under the new ones looks there. A push whose answer was lost leaves its change here too, published or not.
+  # ceiling: only this name's clone, and not when only the adapter changes; another name that uses this config through
+  # --as isn't looked up)
+  if [ -n "$STORE" ] && [ -n "$ME" ] && [ "$STORE|$ROOT|$BRANCH" != "$store|${root:-mailbox}|${branch:-main}" ] &&
+    oid=$(printf '%s' "$STORE|$ROOT|$BRANCH" | sha) && od="$STATE/checkouts/$oid-$ME" && [ -n "$oid" ] && [ -d "$od/.git" ]; then
+    # shellcheck disable=SC2046
+    un=$(unset $(git rev-parse --local-env-vars 2>/dev/null); git -C "$od" rev-list --count HEAD --not --remotes -- 2>/dev/null) || un=0
+    [ "${un:-0}" = 0 ] ||
+      warn "$un change(s) $ME saved stay with the old settings, in $od. They may not be published, and nothing run with the new settings publishes them: go back to the old settings, run agents, then change them again (if the old address can't push, see JOIN.md, step 2)"
   fi ;;
 init)
   req=false title="agent mailbox" seen=""
@@ -1847,6 +1858,8 @@ end of $$"}
   if [ -n "$replace" ]; then cm="replaces key"; else cm="${cmd}s"; fi
   # (said before it's published, so that one published later, by the next command, has said it too)
   [ -z "$replace" ] || printf 're-send any hold or release you still mean once this is published: in a store that requires signatures, some readers then stop counting the old ones\n'
+  [ -z "$replace" ] || [ -z "$old_pub" ] || printf '%s stops reading verified, unread mail too: run sent once this is published, and send again what is still waiting\n' \
+    "$([ -n "$samekey" ] && echo 'if this finishes a replacement, mail you signed with the key before this one' || echo 'mail you signed with the old key')"
   AD_UNCHANGED=; ad_commit "mailbox: $ME $cm" $paths
   # (the record and its signature are always written again, so a stale or missing one is replaced; when they come out
   # as they were, the adapter publishes nothing and says so, and so does update, below)
@@ -2365,7 +2378,8 @@ later)
     uc=$um
     keep=$(printf '%s\n' "$cur" | while IFS= read -r lb; do [ -n "$lb" ] || continue
       case " $uc " in (*" $lb "*) ;; (*) printf '%s\n' "$lb" ;; esac; done)
-    later_write "$keep" || die "can't write $(later_file)"
+    # (the hook's list first: stopped between the two, the mark is still there for the next try to take off, rather than
+    # gone with the message still on that list, which keeps the hook quiet about it)
     if [ -n "$SESSION" ]; then
       for wf in "$STATE/rewake/$ME/$SESSION@$STORE_ID/woke" "$STATE/rewake/$ME/$SESSION/woke"; do
         [ -f "$wf" ] && [ ! -L "$wf" ] || continue
@@ -2375,6 +2389,7 @@ later)
           done < "$wf" > "$wt" && mv -f "$wt" "$wf" ) >/dev/null 2>&1 || rm -f "$wt" 2>/dev/null
       done
     fi
+    later_write "$keep" || die "can't write $(later_file)"
     for b in $uc; do echo "unmarked $b"; done
   else
     ib=$(inbox_files "$ME") || exit 1
