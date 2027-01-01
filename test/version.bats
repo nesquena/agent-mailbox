@@ -105,6 +105,35 @@ setup_file() {
   done
 }
 
+@test "<command> --help and -h print that command's part of the usage and do nothing else" {
+  local c arg all; all=$("$SH" "$CLI" help)
+  for c in setup init register update agents trust send reply list sent read consume later verify holds watch export \
+    whoami doctor; do
+    for arg in --help -h; do
+      # no state folder, store or name is needed
+      run env -u HOME -u XDG_STATE_HOME -u AGENT_MAILBOX_STATE "$(command -v "$SH")" "$CLI" --as alice "$c" "$arg"
+      [ "$status" -eq 0 ] || { printf '%s %s: exit %s\n%s\n' "$c" "$arg" "$status" "$output" >&2; return 1; }
+      # its own entry, whole lines of the usage, and no other command's
+      printf '%s\n' "$output" | awk -v c="$c" '/^[^ ]/ { n++; if ($1 != c && !($2 == "|" && $3 == c)) bad = 1 }
+        END { exit !(n && NR > 0 && !bad) }' || { printf '%s %s:\n%s\n' "$c" "$arg" "$output" >&2; return 1; }
+      [ "${all#*"  ${output%%$'\n'*}"}" != "$all" ] && [ "${all#*"${output##*$'\n'}"}" != "$all" ] ||
+        { printf '%s %s: not from the usage:\n%s\n' "$c" "$arg" "$output" >&2; return 1; }
+    done
+  done
+  # one line, several lines, and two lines of the usage for one command
+  run "$SH" "$CLI" consume --help
+  [ "$output" = "$(printf '%s\n' "$all" | grep '^  consume ' | sed 's/^  //')" ]
+  run "$SH" "$CLI" trust --help
+  printf '%s\n' "$output" | grep -q '^trust <name> '; printf '%s\n' "$output" | grep -q '^trust --relax '
+  run "$SH" "$CLI" watch --help
+  printf '%s\n' "$output" | grep -q '^ .*`later`'
+}
+
+@test "an unknown command with --help is still refused" {
+  expect 1 "unknown command 'nope'" env HOME="$T" "$SH" "$CLI" nope --help
+  expect 1 "unknown command '[|]'" env HOME="$T" "$SH" "$CLI" '|' --help
+}
+
 # the update steps in README.md: fast-forward the clone, then --version names the new commit. These two change the
 # clone, so they come last.
 @test "the documented update fast-forwards the clone" {

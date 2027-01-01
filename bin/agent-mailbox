@@ -230,6 +230,11 @@ done
 case "${1:-help}" in
   help|-h|--help) sed -n '2,/^set -u$/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; exit 0 ;;
 esac
+# <command> --help (or -h) prints that command's part of the usage; a command it doesn't list goes on to its own error
+case "${2:-}" in (-h|--help)
+  c=$1 awk '!/^#/ { exit } /^#   [^ ]/ { on = $2 == ENVIRON["c"] || ($3 == "|" && $4 == ENVIRON["c"]) } /^#$/ { on = 0 }
+    on { n = 1; print substr($0, 5) } END { exit !n }' < "$0" && exit 0 ;;
+esac
 # (a config path that starts with - gets a ./, so no command reads it as an option or as standard input)
 case "$CONFIG" in (-*) CONFIG=./$CONFIG ;; esac
 [ -n "$STATE" ] || die "no state folder (set AGENT_MAILBOX_STATE, XDG_STATE_HOME or HOME)"
