@@ -42,8 +42,11 @@ ad_g() { GIT_TERMINAL_PROMPT=0 GCM_INTERACTIVE=never GIT_EDITOR=: git -c submodu
 ad_git() { ad_g -C "$AD_DIR" "$@"; }
 ad_jitter() { sleep "$(od -An -N1 -tu1 /dev/urandom | awk 'NF {printf "%.2f", 0.2 + $1 / 255 * 1.8; exit}')"; }
 # ad_gist: git's error output as one line for a die or warn. In the C locale, so a byte that isn't UTF-8 can't make grep
-# take it for binary and drop it, and through clean: git masks ASCII controls in its errors, but not C1 ones
-ad_gist() { ( LC_ALL=C && export LC_ALL && sed -E 's#//[^/[:space:]]*@#//#g' | grep -v '^hint:' | tail -n 3 | tr '\n' ' ' | clean ); }
+# take it for binary and drop it, and through clean: git masks ASCII controls in its errors, but not C1 ones. Without
+# the advice git ends any ssh failure with, which would push out ssh's own reason
+ad_gist() { ( LC_ALL=C && export LC_ALL && sed -E 's#//[^/[:space:]]*@#//#g' |
+  grep -vE '^(hint:.*|Please make sure you have the correct access rights|and the repository exists\.|)$' |
+  tail -n 3 | tr '\n' ' ' | clean ); }
 ad_remote_has_branch() { ad_git show-ref -q --verify "refs/remotes/origin/$BRANCH"; }
 # ad_ref_state <ref>: inspect <ref>, distinguishing present-valid from genuinely-missing from broken/unreadable:
 #   0: present and resolves to a commit (sets rs_oid, clears rs_err)
@@ -320,6 +323,23 @@ ad_attrs() {
   ad_attrs_put "${1:-}" || die "can't write $af"
 }
 
+# ad_limits: a store that takes the connection and then goes silent would hold a command for good. So have git give up
+# on http(s) after a minute without data, and ssh on a server that hasn't answered for a minute. Both are their own
+# settings, passed in the environment, and a user who has set either one keeps their own.
+# ceiling: nothing limits a credential program or prompt that waits, a user's own ssh command, or ssh in a first clone:
+# that one's own config (an includeIf for its folder, say) may name an ssh command, and can't be read before it exists
+ad_limits() {
+  li_d=$AD_DIR; [ -d "$li_d/.git" ] || li_d=$STATE/checkouts
+  li_c=$(ad_g -C "$li_d" config --name-only --get-regexp \
+    '^(core\.sshcommand|http\.(.*\.)?lowspeed(limit|time))$' 2>/dev/null)
+  case $li_c in (*.lowspeed*) ;; (*)
+    [ -n "${GIT_HTTP_LOW_SPEED_LIMIT:-}${GIT_HTTP_LOW_SPEED_TIME:-}" ] ||
+      export GIT_HTTP_LOW_SPEED_LIMIT=1 GIT_HTTP_LOW_SPEED_TIME=60 ;; esac
+  case $li_c in (*core.sshcommand*) ;; (*)
+    [ "$li_d" != "$AD_DIR" ] || [ -n "${GIT_SSH_COMMAND:-}${GIT_SSH:-}" ] ||
+      export GIT_SSH_COMMAND='ssh -o ConnectTimeout=60 -o ServerAliveInterval=15 -o ServerAliveCountMax=4' ;; esac
+}
+
 ad_open() {
   command -v git >/dev/null 2>&1 || die "the git adapter needs git"
   # git acts on this clone only, never on a repository the environment names (GIT_DIR and the like, as in a git hook);
@@ -356,6 +376,7 @@ ad_open() {
     [ "$gd" = .git ] || die "the clone $AD_DIR is damaged: remove it and run again; anything it hadn't published goes with it"
     ad_clean_refs
   fi
+  ad_limits
   if [ ! -d "$AD_DIR/.git" ]; then
     # set the clone up under a temporary name and move it into place once it's complete, so a command cut off
     # part-way never leaves a clone that later commands take as ready. ceiling: that cut-off one's .<id>.<pid> folder
