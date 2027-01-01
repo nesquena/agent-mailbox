@@ -44,6 +44,9 @@ ad_g() { GIT_TERMINAL_PROMPT=0 GCM_INTERACTIVE=never GIT_EDITOR=: git -c submodu
   -c commit.gpgsign=false -c push.gpgSign=false -c tag.gpgSign=false -c log.showSignature=false -c log.showRoot=true \
   $AD_HTTP ${AD_SSH:+-c "core.sshCommand=$AD_SSH"} "$@"; }
 ad_git() { ad_g -C "$AD_DIR" "$@"; }
+# ad_ask <ref pattern...>: what the store has for them
+# shellcheck disable=SC2086
+ad_ask() { ad_git $AD_ASK ls-remote origin "$@"; }
 ad_jitter() { sleep "$(od -An -N1 -tu1 /dev/urandom | awk 'NF {printf "%.2f", 0.2 + $1 / 255 * 1.8; exit}')"; }
 # ad_gist: git's error output as one line for a die or warn. In the C locale, so a byte that isn't UTF-8 can't make grep
 # take it for binary and drop it, and through clean: git masks ASCII controls in its errors, but not C1 ones. Without
@@ -248,7 +251,7 @@ ad_fetch_branch() {
   fb_gc=""
   if [ "${1:-}" = --no-gc ]; then fb_gc=1; shift; fi
   fb_dst=$1; shift
-  fb_lb=$( ( LC_ALL=C && export LC_ALL && ad_git $AD_ASK ls-remote origin "refs/heads/$BRANCH" ) 2>&1 ) ||
+  fb_lb=$( ( LC_ALL=C && export LC_ALL && ad_ask "refs/heads/$BRANCH" ) 2>&1 ) ||
     { printf '%s\n' "$fb_lb"; return 1; }
   fb_want=$(printf '%s\n' "$fb_lb" | awk -F'\t' -v r="refs/heads/$BRANCH" \
     '$2 == r && $1 ~ /^[0-9a-f]+$/ && length($1) >= 40 { print $1; f = 1; exit } END { exit f ? 0 : 2 }') || return 2
@@ -299,7 +302,7 @@ ad_fetch_branch() {
 
 # ad_ambiguous_refs: store refs that git's refspec abbreviation rules match for refs/heads/$BRANCH, one per line
 ad_ambiguous_refs() {
-  ar_out=$(ad_git $AD_ASK ls-remote origin \
+  ar_out=$(ad_ask \
     "refs/refs/heads/$BRANCH" \
     "refs/tags/refs/heads/$BRANCH" \
     "refs/heads/refs/heads/$BRANCH" \
@@ -1144,7 +1147,7 @@ ad_commit() {
 # own exit). ls-remote matches a pattern against the end of ref names, so refs/heads/x/refs/heads/main matches main too:
 # only the exact name counts
 ad_ls_branch() {
-  lb=$(ad_git $AD_ASK ls-remote origin "refs/heads/$BRANCH") || return
+  lb=$(ad_ask "refs/heads/$BRANCH") || return
   printf '%s\n' "$lb" | awk -F'\t' -v r="refs/heads/$BRANCH" \
     '$2 == r && $1 ~ /^[0-9a-f]+$/ && length($1) >= 40 { print $1; f = 1; exit } END { exit f ? 0 : 2 }'
 }
