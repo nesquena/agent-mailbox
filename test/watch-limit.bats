@@ -18,8 +18,8 @@ setup_file() {
     run_as "$a" register --kind test --about "$a" --no-key
   done
   printf 'hello\n' > "$T/msg.md"
-  # git, with a helper under it, hangs at the command named in hang (or takes 7 s at the one in slow); once it hangs, the
-  # clock goes 400 s ahead at each look at it
+  # git, with a helper under it, hangs at the command named in hang (or takes 7 s at the one in slow); once it hangs,
+  # the clock goes 400 s ahead at each look at it
   cat > "$BIN/git" <<'EOF'
 #!/bin/sh
 h=$(cat "$T/hang" 2>/dev/null)
@@ -54,7 +54,8 @@ run_as() { local a=$1; shift; HOME="$T/$a" "$SH" "$CLI" "$@"; }
 until_ok() { local n=$(( $1 * 5 )); shift; while ! "$@"; do n=$((n - 1)); [ "$n" -gt 0 ] || return 1; sleep 0.2; done; }
 started() { ls "$T"/alice/.local/state/agent-mailbox/run/alice@*.health >/dev/null 2>&1; }
 polled() { grep -Eq '^last_ok [1-9]' "$T"/alice/.local/state/agent-mailbox/run/alice@*.health 2>/dev/null; }
-gone() { ! kill -0 "$1" 2>/dev/null; }
+# (a zombie is gone: where the container's first process doesn't reap, one stays)
+gone() { case $(ps -o stat= -p "$1" 2>/dev/null) in (''|*Z*) ;; (*) return 1 ;; esac; }
 
 # watch <interval> <max>: start alice's, and wait until it's up (its first sync, which has no limit, is done)
 watch() {
@@ -79,7 +80,12 @@ hangs_at() {
   grep -q -- "-bob-late-$1\.md$" "$T/out"
   none_left
 }
-none_left() { local p; for p in $(cat "$T/helpers"); do until_ok 2 gone "$p" || { echo "helper $p was left"; return 1; }; done; }
+# none_left: every helper has ended, and the watch said nothing of the processes it stopped
+none_left() {
+  local p
+  for p in $(cat "$T/helpers"); do until_ok 2 gone "$p" || { echo "helper $p was left"; return 1; }; done
+  if grep -i terminated "$T/out"; then return 1; fi
+}
 
 @test "a poll that never answers is given up, and the next one finds the mail" { hangs_at ls-remote; }
 
@@ -110,6 +116,36 @@ none_left() { local p; for p in $(cat "$T/helpers"); do until_ok 2 gone "$p" || 
   [ "$rc" -eq 2 ]
   grep -q "last poll failed (can't reach the store)" "$T/out"
   none_left
+}
+
+@test "stopping a poll leaves other processes of the watch's own alone" {
+  # (started before the watch took over its shell, so they're its children too: its output goes through one of them)
+  rm "$BIN/date"
+  cat > "$T/wrap" <<'EOF'
+sleep 300 & echo "$!" > "$T/other"
+exec "$SH" "$CLI" watch 1 5
+EOF
+  PATH="$BIN:$PATH" HOME="$T/alice" SH="$SH" CLI="$CLI" sh "$T/wrap" > "$T/out" 2>&1 3>&- &
+  WATCH_PID=$!
+  rm -f "$T"/alice/.local/state/agent-mailbox/run/alice@*.health
+  until_ok 30 polled
+  echo ls-remote > "$T/hang"
+  until_ok 45 gone "$WATCH_PID" || { echo "the watch is still waiting"; return 1; }
+  cat "$T/out"
+  grep -q "last poll failed" "$T/out"
+  none_left
+  ! gone "$(cat "$T/other")" || { echo "the other process was stopped"; return 1; }
+  kill "$(cat "$T/other")"
+}
+
+@test "a watch started with TERM ignored reports waiting mail at once" {
+  rm "$BIN/date"
+  run_as bob send alice ignored "$T/msg.md"
+  ( trap '' TERM; HOME="$T/alice" exec "$SH" "$CLI" watch 1 30 ) > "$T/out" 2>&1 3>&- &
+  WATCH_PID=$!
+  until_ok 10 gone "$WATCH_PID" || { kill -9 "$WATCH_PID"; echo "the watch is still waiting"; return 1; }
+  WATCH_PID=""
+  grep -q -- '-bob-ignored\.md$' "$T/out"
 }
 
 @test "a poll slower than the watch's own limit isn't cut off" {

@@ -35,7 +35,8 @@ that runs somewhere that stays up (approach 4).
 
   A poll that gets no answer within 120 s, or a check within 300 s (more after failures), is stopped and counts as
   failed, so a connection that goes silent doesn't hold the watch up. Near `<max>` they have less time, but at least
-  15 s. This needs `pgrep`. The sync that `watch` starts with has no such limit.
+  15 s. This needs `pgrep`, and a watch that wasn't started with TERM ignored. The sync that `watch` starts with has no
+  such limit.
 
   `--except <file>` leaves out mail you're holding for that one watcher run, so it doesn't count as new (to set mail
   aside across watcher restarts without repeating `--except`, use `later` below).
