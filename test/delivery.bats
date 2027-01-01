@@ -37,7 +37,7 @@ real='$(command -v git)'
 rc=\$?
 if [ "\$rc" -eq 0 ] && [ ! -e "$T/race-sent" ]; then
   case "\$*" in
-    (*ls-tree*refs/agent-mailbox/peek*)
+    (*ls-tree*mailbox/inbox/bob/)
       : > "$T/race-sent"
       HOME="$T/home-git-alice" PATH="$PATH" "$SH" "$CLI" send bob race-arrival "$T/body.md" >/dev/null 2>&1
       ;;
@@ -51,6 +51,30 @@ EOF
   [ "$status" -eq 0 ] || { printf 'watch exit %s:\n%s\n' "$status" "$output" >&2; return 1; }
   printf '%s\n' "$output" | grep -q -- '-alice-race-arrival\.md$'
   local m; m=$(as git bob list | grep -- '-alice-race-arrival\.md$')
+  as git bob consume "$(basename "$m")" >/dev/null
+}
+
+@test "watch lists what its own look fetched, though another watch for the name puts an older state in between" {
+  local bin="$T/peek-bin" m
+  mkdir -p "$bin"; rm -f "$T/peek-moved"
+  # (the other watch's late fetch, as the ref it leaves: the store's state before the message)
+  cat > "$bin/git" <<EOF
+#!/bin/sh
+case "\$*" in
+  (*ls-tree*mailbox/inbox/bob/)
+    "$(command -v git)" -C "\$CLONE" update-ref refs/agent-mailbox/peek "\$OLD" && : > "$T/peek-moved" ;;
+esac
+exec "$(command -v git)" "\$@"
+EOF
+  chmod +x "$bin/git"
+  export OLD CLONE
+  OLD=$(git --git-dir="$SG" rev-parse main)
+  as git alice send bob late-peek "$T/body.md" >/dev/null
+  CLONE=$(find "$T/home-git-bob" -type d -path '*/checkouts/*-bob' | head -n 1)
+  run env HOME="$T/home-git-bob" PATH="$bin:$PATH" "$SH" "$CLI" watch 1 2
+  [ -e "$T/peek-moved" ]
+  [ "$status" -eq 0 ] || { printf 'watch exit %s:\n%s\n' "$status" "$output" >&2; return 1; }
+  m=$(printf '%s\n' "$output" | grep -- '-alice-late-peek\.md$')
   as git bob consume "$(basename "$m")" >/dev/null
 }
 

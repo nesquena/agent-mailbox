@@ -216,6 +216,29 @@ marks() { local f; f=$(find "$T/home-$1-$2/.local/state/agent-mailbox/later" -ty
   as dir bob consume "$id1" "$id2" >/dev/null
 }
 
+@test "--undo stopped part-way is finished by running it again, and the wake list loses the name" {
+  run as dir alice send bob k1 "$T/body.md"; id1=$(sent_id "$output")
+  run as dir alice send bob k2 "$T/body.md"; id2=$(sent_id "$output")
+  as dir bob later "$id1" "$id2" >/dev/null
+  local sid wd bin="$T/mv-bin"; sid=$(basename "$(find "$T/home-dir-bob/.local/state/agent-mailbox/later" -mindepth 1 -maxdepth 1 -type d)")
+  wd="$T/home-dir-bob/.local/state/agent-mailbox/rewake/bob/sess-k@$sid"
+  mkdir -p "$wd" "$bin"; printf '%s\n%s\n' "$id1" "$id2" > "$wd/woke"
+  # (mv that stops the whole command as soon as either list is in place)
+  cat > "$bin/mv" <<EOF
+#!/bin/sh
+"$(command -v mv)" "\$@" || exit
+case "\$*" in (*/later/*|*/woke*) kill -9 "\$(cat "$T/undo-pid")" ;; esac
+EOF
+  chmod +x "$bin/mv"
+  run env AGENT_MAILBOX_SESSION=sess-k HOME="$T/home-dir-bob" AGENT_MAILBOX_NAME= PATH="$bin:$PATH" \
+    sh -c 'echo $$ > "$1"; shift; exec "$@"' sh "$T/undo-pid" "$SH" "$CLI" later --undo "$id1"
+  [ "$status" -eq 137 ] || { printf 'the undo was not stopped (%s):\n%s\n' "$status" "$output" >&2; return 1; }
+  run env AGENT_MAILBOX_SESSION=sess-k HOME="$T/home-dir-bob" AGENT_MAILBOX_NAME= "$SH" "$CLI" later --undo "$id1"
+  [ "$status" -eq 0 ] || { printf 'undo again got (%s):\n%s\n' "$status" "$output" >&2; return 1; }
+  [ "$(cat "$wd/woke")" = "$id2" ] || { printf 'woke after undo:\n%s\n' "$(cat "$wd/woke")" >&2; return 1; }
+  as dir bob consume "$id1" "$id2" >/dev/null
+}
+
 @test "doctor counts later as activity, so deferred mail doesn't read as an agent that didn't wake" {
   run as dir alice send bob d1 "$T/body.md"; id1=$(sent_id "$output")
   expect 0 "$id1" as dir bob watch 1 1
