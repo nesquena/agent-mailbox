@@ -394,8 +394,9 @@ end_tree() { et_k=$(pgrep -P "$1" 2>/dev/null); kill "$1" 2>/dev/null
 # in $(...): a guard in the background stops that subshell and what runs under it, and nothing else. What it runs stays
 # in the foreground, so a Ctrl-C reaches it as always. The guard goes by the clock, so time a machine spent asleep
 # counts.
-# ceiling: no limit where TM_OK is empty (timed_ok), and a clock set back lengthens one by as much. A subshell that
-# can't be stopped, held up on a network folder that's gone, say, is waited for still. A fetch stopped part-way leaves
+# ceiling: no limit where TM_OK is empty (timed_ok), and a clock set back lengthens one by as much. A pgrep that's
+# there but fails leaves git and its helper running. A subshell that can't be stopped, held up on a network folder
+# that's gone, say, is waited for still. A fetch stopped part-way leaves
 # what it had in the clone (objects/pack/tmp_pack_*), as one stopped by a Ctrl-C does
 timed() { tm_n=$1; shift
   [ -n "${TM_OK:-}" ] && tm_t=$(exec sh -c 'echo "$PPID"') && [ -n "$tm_t" ] || { "$@"; return; }
@@ -2528,6 +2529,8 @@ watch)
   need_me
   case "$interval" in ''|*[!0-9]*) die "the interval must be whole seconds" ;; esac
   case "$max" in ''|*[!0-9]*) die "max must be whole seconds (0 for no limit)" ;; esac
+  # (without leading zeros: shell arithmetic takes 09 for octal)
+  max=${max#"${max%%[!0]*}"}; max=${max:-0}
   [ "$interval" -ge 1 ] && [ ${#interval} -le 6 ] && [ ${#max} -le 9 ] || die "the interval or max is out of range"
   load_adapter; AD_STOP_ON_SIG=1; ad_sync; AD_STOP_ON_SIG=; need_store
   need_active_me

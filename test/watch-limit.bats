@@ -139,6 +139,18 @@ EOF
   kill "$(cat "$T/other")"
 }
 
+@test "a watch limit written with leading zeros is the same number" {
+  # (shell arithmetic takes 09 for octal, and fails)
+  rm "$BIN/date"
+  run_as bob send alice zeros "$T/msg.md"
+  echo ls-remote > "$T/slow"
+  watch 1 09
+  until_ok 60 gone "$WATCH_PID" || { echo "the watch is still waiting"; return 1; }
+  cat "$T/out"
+  [ "$(wc -l < "$T/out")" -eq 2 ]
+  grep -q -- '-bob-zeros\.md$' "$T/out"
+}
+
 @test "a watch started with no stderr reports waiting mail" {
   # (with /bin/sh as dash, busybox or bash 3.2, a redirection that copies a closed stderr fails what it's on)
   rm "$BIN/date"
